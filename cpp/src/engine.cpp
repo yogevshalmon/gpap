@@ -792,10 +792,11 @@ std::string queue_key(int32_t shift, int wave) {
 namespace gpap {
 
 gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
-                              int64_t first_block) {
+                              int64_t first_block, int64_t fold_units) {
     gpap_engine *e = e_;
-    if (!e || rows_ > 0) {
-        set_error("QueuedCall::begin: %s", !e ? "engine must not be NULL" : "already begun");
+    if (!e || rows_ > 0 || fold_units < 0) {
+        set_error("QueuedCall::begin: %s", !e ? "engine must not be NULL"
+                                       : rows_ > 0 ? "already begun" : "fold_units < 0");
         return GPAP_ERR_ARG;
     }
     GPAP_TRY(refuse_while_queued(e, "QueuedCall::begin"));   /* one call holds the rows */
@@ -822,6 +823,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         return GPAP_ERR_MEMORY;
     }
     first_ = std::min<int64_t>(std::max<int64_t>(first_block, 1), kQueueMaxJobs);
+    fold_units_ = 0;
     /* A queued row restores itself with CLEAN mode's restore, so $GPAP_CLEAN=0, the escape
      * hatch from that restore, keeps the calls in chunks on the plain kernel too. */
     if (!e->queue_enabled || !e->clean_enabled || !e->fs->flush_ready) return GPAP_OK;
@@ -837,8 +839,12 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     const bool chunk_refit = e->refit_next;  /* a declined call runs as its chunk sizing said */
     const gpap_status chunk_status = e->sizing_status;
     const std::string chunk_error = get_error();
-    const int64_t fit =
-        engine_batch(e, kQueueRowBytes, 0, queue_call_bytes(n_sets, width), false);
+    /* A fold's units (QueuedCall::fold) are the one buffer a call may allocate besides the
+     * launch buffers: counted here, as every later allocation must be. */
+    const int64_t fit = engine_batch(e, kQueueRowBytes, 0,
+                                     queue_call_bytes(n_sets, width) +
+                                         fold_units * (int64_t)sizeof(int64_t),
+                                     false);
     if (fit <= 0) {                          /* and says nothing of a queue that does not fit */
         e->bound = chunk_bound;
         e->refit_next = chunk_refit;
@@ -908,6 +914,78 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         kQueueMaxJobs,
         std::max<int64_t>(e->dev->rows_in_one_buffer(4 * std::max<int64_t>(width, 1)), 1));
     first_ = std::min(first_, max_jobs_);
+    fold_units_ = fold_units;
+    return GPAP_OK;
+}
+
+bool QueuedCall::can_fold() const {
+    return rows_ > 0 && fold_units_ > 0 && e_->gpu->has_kernel("rebase");
+}
+
+gpap_status QueuedCall::fold(const int64_t *units, int32_t n, std::vector<int32_t> *fixed_out,
+                             bool *conflict_out) {
+    gpap_engine *e = e_;
+    if (!can_fold() || !units || n <= 0 || n > fold_units_ || !fixed_out || !conflict_out) {
+        set_error("QueuedCall::fold: bad arguments (n=%d of at most %lld, rows=%d, rebase "
+                  "kernel %s)", n, (long long)fold_units_, rows_,
+                  e && e->gpu->has_kernel("rebase") ? "present" : "absent");
+        return GPAP_ERR_ARG;
+    }
+    GPAP_TRY(use_ctx(e));
+    gpap::Gpu *g = e->gpu;
+    *conflict_out = false;
+    fixed_out->clear();
+    /* Dirty until the rebase has run: row 0 moves first, the others after it, and a failure in
+     * between leaves rows on two baselines. The next call then copies them, and until a reset
+     * a packed readout or recache_flush is refused (abits_diverged). */
+    e->packed_clean_rows = 0;
+    e->abits_diverged = 1;
+    GPAP_TRY(stage(e, e->fold_dec, units, (size_t)n * sizeof(int64_t)));
+    /* 1. The units on row 0 alone: the plain fixpoint kernel with one row of n decisions. Every
+     *    queued row is at the baseline between launches, so row 0 propagates from it. */
+    const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
+    const std::string key = fixpoint_key("fixpoint", e->fs->shift, e->mode == GPAP_MODE_WAVE ? 1 : 0);
+    GPAP_TRY(g->run(key.c_str(), 1, 1,
+                    {buf(e->packed), buf(e->abits), buf(e->active), buf(e->conflict),
+                     buf(e->fold_dec), buf(e->fs->occ_off), buf(e->fs->occ_mid), buf(e->fs->occ_cls),
+                     buf(e->trail), buf(e->nprops), buf(e->nops), buf(e->ndecs), i32(M), i32(NW),
+                     i32(n), i32(cap)}));
+    e->launches++;
+    GPAP_TRY(accumulate(e, e->nops, e->acc_ops, 1));
+    GPAP_TRY(accumulate(e, e->nprops, e->acc_props, 1));
+    GPAP_TRY(accumulate(e, e->ndecs, e->acc_decs, 1));
+    /* 2. Row 0 is the new baseline, cached as gpap_engine_recache_flush caches it. */
+    if (M) GPAP_TRY(g->copy(e->fs->packed_flushed.ptr, e->packed.ptr, (size_t)M * sizeof(int32_t)));
+    GPAP_TRY(g->copy(e->fs->abits_flushed.ptr, e->abits.ptr, (size_t)NW * sizeof(int32_t)));
+    /* 3. Every row to the new baseline, rewriting what the fold's trail reached (bcp.py,
+     *    _bcp_rebase_kernel, says why that is all that differs). It reads the trail's length on
+     *    the device, so the host waits once per fold, below. After a conflict it rewrites rows
+     *    from a conflicting baseline, which the call then leaves unclaimed. */
+    GPAP_TRY(g->run("rebase", rows_, 1,
+                    {buf(e->packed), buf(e->abits), buf(e->trail), buf(e->nprops),
+                     buf(e->fs->occ_off), buf(e->fs->occ_mid), buf(e->fs->occ_cls),
+                     buf(e->fs->packed_flushed), buf(e->fs->abits_flushed), i32(M), i32(NW)}));
+    e->launches++;
+    int8_t c0 = 0;
+    int32_t tail = 0;
+    GPAP_TRY(g->download(&c0, e->conflict.ptr, 0, 1));
+    GPAP_TRY(g->download(&tail, e->nprops.ptr, 0, sizeof(int32_t)));
+    e->fs->flush_conflict = c0 ? 1 : 0;
+    if (c0) {
+        /* The root conflicts: the rows are left unclaimed, and a packed readout or a recache
+         * is refused until a reset (abits_diverged stays set). */
+        *conflict_out = true;
+        return GPAP_OK;
+    }
+    fixed_out->resize((size_t)tail);
+    if (tail) GPAP_TRY(g->download(fixed_out->data(), e->trail.ptr, 0, (size_t)tail * sizeof(int32_t)));
+    /* The per-row counters describe no job, as a queued call leaves them. */
+    GPAP_TRY(e->nprops.zero());
+    GPAP_TRY(e->nops.zero());
+    GPAP_TRY(e->ndecs.zero());
+    /* Exactly the call's rows: a row past them, kept from a larger reset, is on the old one. */
+    e->packed_clean_rows = rows_;
+    e->abits_diverged = 0;
     return GPAP_OK;
 }
 
@@ -987,7 +1065,7 @@ QueuedCall::~QueuedCall() {
     if (!e->gpu) return;
     e->gpu->make_current();
     for (DevBuf *b : {&e->queue_dec, &e->queue_next, &e->queue_conf, &e->queue_impl,
-                      &e->queue_sums})
+                      &e->queue_sums, &e->fold_dec})
         b->release();
     if (e->auto_mode && e->K > 0) e->mode = resolve_mode(e, e->K);   /* as gpap_engine_reset */
 }

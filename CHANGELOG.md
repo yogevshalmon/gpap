@@ -35,6 +35,22 @@ change does not.
   Every other buffer stays under the limit, the queue's job blocks and readout slices included.
   Where nothing is split, the kernels are the one-piece build, as before.
   `GPAP_OPENCL_MAX_BUFFER` lowers the limit, for tests. CUDA is unchanged.
+- `gpap_probe_fixpoint` runs the width-1 failed-literal fixpoint in the core (issue 74): every
+  free literal probed and the negation of each failed one folded into the baseline, until no
+  free literal fails. A fold happens between launches, in place on the queue's rows (a new
+  `rebase` kernel rewrites what the fold changed), and is followed by the literals it can have
+  made fail. Same root as the old rounds on 47 formulas, 1.45 times as fast over them (geometric
+  mean): 26 times on `1-ZC-1024-K-117` and 23 on `rook-42-0-1`, where chains of failed literals
+  took a round per link; up to half as fast where many small folds, or one large one, cost more
+  than the probes they save
+  ([docs/findings/FIXPOINT_FINDINGS.md](docs/findings/FIXPOINT_FINDINGS.md) §5). The failed list is
+  a function of the formula, the same on every device, batch and memory limit. C++
+  `Prober::fixpoint`, Python `LiteralProbe.fixpoint`; `gpap_probe_fixpoint_stats_get` reports
+  passes and folds. On OpenCL it runs in chunks until the kernel is ported. Additive ABI, same
+  soname.
+- Mining's width 1 is that call. Its units are a different list than the rounds found (the same
+  root), so a run's mined counts change; `rounds[1]` counts passes, and `candidates[1]` equals
+  `probed[1]`.
 - The WAVE kernel's atomics are relaxed, and two barriers per propagate order a row's threads
   instead of a GPU-wide fence around every atomic. With WAVE running, the sampler is 1.4 to 1.5
   times as fast on an A100 and 1.2 times on a T4, and the queued sweeps 1.1 times on the A100;

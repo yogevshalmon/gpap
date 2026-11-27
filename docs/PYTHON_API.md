@@ -72,6 +72,14 @@ private `_core.Engine.add_clauses`) adds DIMACS clauses, and the probe then answ
 on all of them would, every `assume`d unit still assumed. It costs one upload of the grown
 formula per call, so pass clauses in batches ([ENGINE.md](ENGINE.md) §3).
 
+`LiteralProbe.fixpoint(budget=None)` runs width 1 to its fixpoint in the core
+(`gpap_probe_fixpoint`, the loop the C++ face shares): every free literal probed, the negation of
+each failed one folded in, until no free literal fails. It returns a `FixpointResult`: the
+`failed` literals in the order found, their `units`, the probes, passes and folds, and
+`exhausted` when the fixpoint was reached. Afterwards the probe's baseline is the fixpoint's
+root. The root is unique, and the failed list is a function of the formula: the same on every
+device and batch, unless the budget cuts the call ([ENGINE.md](ENGINE.md) §3).
+
 Everything else is readout. Hot paths use the selection API (`make_pair_mask` +
 `select_complete` + `var_bits` / `check_sound` — counts and small matrices cross the bus, never
 row state); the tensor-shaped accessors (`assignment`, `conflict`, `active`) are copies for

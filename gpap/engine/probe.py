@@ -83,6 +83,36 @@ class ProbeResult:
                    stopped=_core.PROBE_STOP.get(int(st.stop), "") if not st.exhausted else "")
 
 
+@dataclass
+class FixpointResult:
+    """The width-1 failed-literal fixpoint (`LiteralProbe.fixpoint`): `failed` are the literals
+    whose assumption drove BCP to a conflict, in the order found, so the formula entails each
+    one's negation (`units`). Which literals fail depends on the schedule, whose blocks are
+    fixed counts, so the list is a function of the formula alone unless a budget cuts it."""
+
+    failed: np.ndarray                      # (m,) int32 DIMACS
+    probed: int                             # probes made, every pass and chase together
+    passes: int = 0                         # sweeps over the literals not yet shown; the last found nothing
+    folds: int = 0                          # times failed literals were folded into the baseline
+    chased: int = 0                         # probes of a fold's neighbourhood (part of `probed`)
+    launches: int = 0
+    seconds: float = 0.0
+    stopped: str = ""
+
+    @property
+    def units(self) -> np.ndarray:
+        return (-self.failed).astype(np.int32)
+
+    @property
+    def exhausted(self) -> bool:
+        """True iff the fixpoint was reached: a proof that no free literal of the final root
+        fails, where a budget-cut call proves nothing beyond its units."""
+        return not self.stopped
+
+    def __len__(self) -> int:
+        return int(self.failed.shape[0])
+
+
 class LiteralProbe:
     """BCP-probe combinations of literals against one formula, on the GPU (CUDA + libgpap). The
     engine is built once and reused; its post-units-flush state is every sweep's baseline."""
@@ -204,6 +234,26 @@ class LiteralProbe:
             distinct_vars=distinct_vars, refuse_over_max=b.refuse_over_max)
         with sweep:
             return ProbeResult._from_sweep(sweep)
+
+    def fixpoint(self, *, budget: ProbeBudget | None = None) -> FixpointResult:
+        """The width-1 failed-literal fixpoint, in the core (`gpap_probe_fixpoint`, the loop both
+        faces share): every free literal probed, the negation of each failed one folded in
+        between launches, until no free literal fails. Afterwards the probe's baseline is the
+        fixpoint's root, as if every unit had been `assume`d. `budget.max_tuples` bounds the
+        probes over every pass; `refuse_over_max` is not read."""
+        b = budget or ProbeBudget()
+        if self.unsat:
+            return FixpointResult(failed=np.empty(0, np.int32), probed=0, stopped="unsat")
+        sweep = self._engine.probe_fixpoint(seconds=b.remaining(), max_tuples=b.max_tuples)
+        with sweep:
+            st, fx = sweep.stats, sweep.fixpoint_stats()
+            res = FixpointResult(
+                failed=sweep.conflicts().reshape(-1), probed=int(st.probed),
+                passes=int(fx.passes), folds=int(fx.folds), chased=int(fx.chased),
+                launches=int(fx.launches), seconds=float(st.seconds),
+                stopped=_core.PROBE_STOP.get(int(st.stop), "") if not st.exhausted else "")
+        self._refresh()
+        return res
 
     def probe_tuples(self, tuples, *, budget: ProbeBudget | None = None) -> ProbeResult:
         """Probe an explicit (n, k) array of DIMACS literals (callers with own candidates)."""

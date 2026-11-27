@@ -1,6 +1,7 @@
 /* gpap::Prober — BCP-probe every k-subset of a literal set.
  *
  *   build/gpap_probe formula.cnf [width [add]]
+ *   build/gpap_probe formula.cnf fixpoint
  *
  * Assuming a set of literals and propagating to a conflict PROVES the formula entails the
  * negation of that set — a clause. Sweeping every k-subset of a pool therefore finds every
@@ -8,6 +9,8 @@
  * binary implications, and so on. This is the primitive; deciding which pools and widths are
  * worth sweeping is an application's job (see gpap.mining on the Python side). With `add`, the
  * clauses found are added to the prober's formula in place, as mining does between widths.
+ * `fixpoint` runs width 1 to its fixpoint instead (Prober::fixpoint): every failed literal's
+ * negation folded in, until no free literal fails.
  */
 #include <gpap/gpap.hpp>
 
@@ -18,7 +21,7 @@
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: %s formula.cnf [width [add]]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s formula.cnf [width [add] | fixpoint]\n", argv[0]);
         return 2;
     }
     const std::int32_t width = argc > 2 ? std::atoi(argv[2]) : 1;
@@ -32,6 +35,22 @@ int main(int argc, char **argv) {
         const auto free = prober.free_literals();
         std::printf("%d variables, %d clauses, %zu free literals\n",
                     prober.formula().num_vars(), prober.formula().num_clauses(), free.size());
+
+        if (argc > 2 && std::string(argv[2]) == "fixpoint") {
+            gpap::ProbeBudget budget;
+            budget.seconds = 60.0;
+            const gpap::Probe r = prober.fixpoint(budget);
+            const gpap_fixpoint_stats &fx = r.fixpoint_stats();
+            std::printf("fixpoint: %lld failed literal(s), %lld probes over %lld pass(es), "
+                        "%lld fold(s) in %.2fs%s\n",
+                        static_cast<long long>(r.size()), static_cast<long long>(r.probed()),
+                        static_cast<long long>(fx.passes), static_cast<long long>(fx.folds),
+                        r.seconds(), r.exhausted() ? "  [reached]" : "  [cut short]");
+            for (std::int64_t i = 0; i < r.size(); ++i)
+                std::printf("  unit: (%d)\n", r.clause(i)[0]);
+            std::printf("%zu free literals at the fixpoint\n", prober.free_literals().size());
+            return 0;
+        }
 
         // Ask what the sweep COSTS before running it: at width 3 over a large formula the
         // enumeration is astronomically large, and this is how you find that out cheaply.

@@ -911,6 +911,8 @@ class Probe {
      *  BCP can see), where a budget-truncated sweep proves nothing. */
     bool exhausted() const { return stats_.exhausted != 0; }
     gpap_probe_stop stop() const { return static_cast<gpap_probe_stop>(stats_.stop); }
+    /** Passes, folds, chased probes and launches of a Prober::fixpoint (zeros otherwise). */
+    const gpap_fixpoint_stats &fixpoint_stats() const { return fixpoint_; }
 
   private:
     friend class Prober;
@@ -919,6 +921,7 @@ class Probe {
         h_ = h;
         k_ = k;
         gpap_probe_stats_get(h_, &stats_);
+        gpap_probe_fixpoint_stats_get(h_, &fixpoint_);
         tuples_.assign(static_cast<std::size_t>(stats_.conflicts) * static_cast<std::size_t>(k_), 0);
         if (stats_.conflicts > 0)
             check(gpap_probe_conflicts(h_, tuples_.data(), stats_.conflicts),
@@ -926,11 +929,12 @@ class Probe {
     }
     void swap(Probe &o) noexcept {
         std::swap(h_, o.h_); std::swap(k_, o.k_);
-        std::swap(stats_, o.stats_); tuples_.swap(o.tuples_);
+        std::swap(stats_, o.stats_); std::swap(fixpoint_, o.fixpoint_); tuples_.swap(o.tuples_);
     }
     gpap_probe *h_ = nullptr;
     std::int32_t k_ = 0;
     gpap_probe_stats stats_{};
+    gpap_fixpoint_stats fixpoint_{};
     std::vector<std::int32_t> tuples_;
 };
 
@@ -940,9 +944,10 @@ class Probe {
  *      gpap::ProbeBudget b; b.seconds = 5; b.max_tuples = 200000;
  *      auto pairs = prober.probe(support_literals, 2, b);
  *  `probe(k)` with no pool sweeps every literal the formula's own unit propagation left
- *  undetermined. This is the primitive, not a mining strategy: which widths to sweep, over which
- *  pool, whether to fold proven units back in, and which clauses to keep are an application's
- *  decisions (`gpap.mining` in Python is one such).
+ *  undetermined, and `fixpoint()` runs width 1 to its fixpoint, folding each failed literal in.
+ *  Beyond that this is the primitive, not a mining strategy: which wider widths to sweep, over
+ *  which pool, and which clauses to keep are an application's decisions (`gpap.mining` in Python
+ *  is one such).
  *  Not thread-safe (it owns an Engine): one Prober per thread. */
 class Prober {
   public:
@@ -1003,6 +1008,22 @@ class Prober {
                                 &h), "gpap_probe_tuples");
         Probe p;
         p.adopt(h, k);
+        return p;
+    }
+
+    /** The width-1 failed-literal fixpoint (gpap_probe_fixpoint): every free literal probed and
+     *  the negation of each failed one folded in, until no free literal fails. The result's
+     *  tuples are the failed literals, so each clause(i) is an entailed unit, and afterwards the
+     *  engine's baseline is the fixpoint's root: later sweeps see the narrowed formula. The
+     *  failed literals, like the root, are a function of the formula, whatever the device or the
+     *  budget's `batch`, unless the budget cuts the call. `exhausted()` = the fixpoint was
+     *  reached. */
+    Probe fixpoint(const ProbeBudget &budget = ProbeBudget()) {
+        const gpap_probe_options o = to_options(budget);
+        gpap_probe *h = nullptr;
+        check(gpap_probe_fixpoint(engine_.handle(), &o, &h), "gpap_probe_fixpoint");
+        Probe p;
+        p.adopt(h, 1);
         return p;
     }
 

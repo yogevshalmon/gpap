@@ -214,7 +214,8 @@ class QueuedCall {
      * rows are counted in warps, and only a WAVE row fills one on both backends. Not the
      * dispatch rule, which chooses for a chunk; the call's end gives the engine that rule's
      * kernel back. */
-    gpap_status begin(int32_t requested, int64_t n_sets, int64_t width, int64_t first_block);
+    gpap_status begin(int32_t requested, int64_t n_sets, int64_t width, int64_t first_block,
+                      int64_t fold_units = 0);
     /* Whether begin started a call: the caller then launches, else it runs its chunk loop. */
     bool engaged() const { return rows_ > 0; }
     /* Sets the next launch takes, with `seconds_left` of the call's deadline (infinity without
@@ -232,6 +233,18 @@ class QueuedCall {
      * baseline after the launch as before it, so launches follow each other with no reset. */
     gpap_status launch(const int32_t *jobs, int64_t n, int32_t L, int8_t *conflict_out,
                        int32_t *implied_out);
+    /* Fold proven units into the call's baseline between launches (gpap_probe_fixpoint). The
+     * plain fixpoint kernel propagates `units` (literal indices, at most the `fold_units` begin
+     * was given) on row 0 alone; row 0 becomes the baseline, as gpap_engine_recache_flush caches
+     * it; the `rebase` kernel then moves every other row to it from the fold's trail. Afterwards
+     * every row is at the new baseline, as after a launch, and `*fixed_out` holds the literals
+     * the fold set true. `*conflict_out` = the units conflict at the root: the baseline is then
+     * that state (flush_conflict set, as gpap_assume_units leaves it) and no claim covers the
+     * rows, so the caller ends the call. Only where can_fold(). */
+    gpap_status fold(const int64_t *units, int32_t n, std::vector<int32_t> *fixed_out,
+                     bool *conflict_out);
+    /* The call is engaged, begin reserved room for folds, and the plug has the rebase kernel. */
+    bool can_fold() const;
 
   private:
     gpap_engine *e_;
@@ -242,7 +255,14 @@ class QueuedCall {
     int64_t max_jobs_ = kQueueMaxJobs;
     double took_ = 0.0;              /* seconds the last launch took */
     bool watchdog_ = false;          /* a watchdog bounds the call's launches (begin) */
+    int64_t fold_units_ = 0;         /* the most units one fold may take (begin's sizing) */
 };
+
+/* Tuples one chunk of a probe sweep holds, which is also the queue's first block where time
+ * matters (queue_blocks.hpp): the engine's per-row state plus the (batch, k) decision matrix only
+ * the chunk loop allocates. One model, the shared one (probe.cpp). 0 when not even one tuple
+ * fits, the message set. */
+int32_t probe_batch(gpap_engine *e, int32_t k, int64_t n_tuples, int32_t requested);
 
 /* A clause carries a packed word (per-row state) iff it has this many literals; shorter ones
  * are implication edges or flush-cache facts. The one definition. */
@@ -333,8 +353,9 @@ struct Device {
 
 /* What a formula puts on the device, and its host side: the occurrence lists, the baseline
  * after the unit flush, the soundness pairs and the readout maps. Counted (std::shared_ptr), and
- * NEVER WRITTEN ONCE AN ENGINE RUNS ON IT, except its baseline by gpap_assume_units and
- * gpap_engine_recache_flush, which touch only the engine that owns it: gpap_engine_add_clauses
+ * NEVER WRITTEN ONCE AN ENGINE RUNS ON IT, except its baseline by gpap_assume_units,
+ * gpap_engine_recache_flush and a fixpoint's fold (QueuedCall::fold), which touch only the
+ * engine that owns it: gpap_engine_add_clauses
  * builds a new one beside it and swaps. Its buffers go on its own holder, under the same device
  * account as its engine's, so a formula is counted once, whoever runs on it. */
 struct FormulaState {
@@ -489,8 +510,9 @@ struct gpap_engine {
     gpap::DevBuf nprops, nops, ndecs, nrounds;
     gpap::FormulaBuf acc_ops, acc_props, acc_decs;   /* int64 accumulators, no host sync */
     /* one queued launch: the jobs, the shared counter, a flag and an implied count per job,
-       three int64 sums per row; released when a queued call ends (~QueuedCall) */
-    gpap::DevBuf queue_dec, queue_next, queue_conf, queue_impl, queue_sums;
+       three int64 sums per row; and a fold's units (QueuedCall::fold). Released when a queued
+       call ends (~QueuedCall). */
+    gpap::DevBuf queue_dec, queue_next, queue_conf, queue_impl, queue_sums, fold_dec;
 
     gpap::FormulaBuf scratch_i32;       /* scratch: small results (counts) */
     gpap::DevBuf staging_a, staging_b;  /* staging: uploads and readout buffers */
@@ -498,6 +520,15 @@ struct gpap_engine {
     Selection slots[GPAP_SLOTS];
 
     ~gpap_engine();
+};
+
+/* One sweep's conflicting tuples (probe.cpp) or a fixpoint's failed literals (fixpoint.cpp).
+ * Opaque to callers; freed with gpap_probe_free. */
+struct gpap_probe {
+    std::vector<int32_t> conflicts;   /* (n, k) row-major DIMACS literals */
+    int32_t k = 0;
+    gpap_probe_stats stats{};
+    gpap_fixpoint_stats fixpoint{};   /* zeros unless gpap_probe_fixpoint made it */
 };
 
 namespace gpap {

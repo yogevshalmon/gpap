@@ -89,6 +89,7 @@ add_library(gpap SHARED
   src/calibrate.cpp
   src/memory.cpp
   src/probe.cpp
+  src/fixpoint.cpp
   src/check.cpp
   src/queue_blocks.cpp
   src/sample.cpp

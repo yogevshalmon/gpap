@@ -96,8 +96,9 @@ from that state, so `reset(K)` is a broadcast of one cached row, never a per-chu
 occurrence lists, the baseline the flush leaves, the soundness pairs) is a formula state of its
 own; the rows are the engine's; and the plug belongs to a device object that every formula
 state and engine holds, so it outlives every buffer (`cpp/src/gpap_internal.hpp`). A formula in
-use is never written, except its baseline, which `gpap_assume_units` and
-`gpap_engine_recache_flush` move for the one engine that owns it. `gpap_engine_add_clauses`
+use is never written, except its baseline, which `gpap_assume_units`,
+`gpap_engine_recache_flush` and the fixpoint's folds move for the one engine that owns it.
+`gpap_engine_add_clauses`
 builds the grown formula beside it, from the
 clauses the engine keeps on the host plus the new ones, extends the baseline (the new clauses'
 words read off its assignment, and what they force propagated on row 0), and swaps it in. The
@@ -112,6 +113,25 @@ is propagated to fixpoint in one launch. `check_sets` wraps it for any number of
 loop is `cpp/src/check.cpp`, shared by both faces), and the probe (`cpp/src/probe.cpp`) feeds it
 every k-subset of a literal pool under a work budget — the primitive behind failed-literal
 detection and entailed-clause mining.
+
+**The width-1 fixpoint** (`gpap_probe_fixpoint`, `cpp/src/fixpoint.cpp`; GitHub issue 74) runs
+failed-literal detection to its end in the core, for both faces: probe every free literal, fold
+the negation of each failed one into the baseline, until every free literal has been probed from
+the final root without a conflict. The root is unique; the schedule only decides how soon it is
+reached:
+- **Versions.** A fold moves the root, and a literal is probed again only if it has not been
+  shown at the current one.
+- **The chase.** After a fold the literals it can have made fail come first: ring 0, the
+  negations of the free literals of every long clause that lost a literal; once ring 0 finds
+  nothing, a walk back from it along binary implications. A chain of failed literals, each
+  failing only once the last is folded, is followed inside one pass instead of a round per link.
+  The clause table this needs is built on the host from the engine's host copy, at the first
+  fold: the device holds no clause-to-literal table.
+- **Fixed counts.** Blocks are counts, never the rows, the batch or a time, and folds happen
+  only between blocks, so the failed literals and their order are a function of the formula.
+
+On the queue, a fold happens in place between launches (§6b); elsewhere it is
+`gpap_assume_units` between chunks. Measured: [findings/FIXPOINT_FINDINGS.md](findings/FIXPOINT_FINDINGS.md).
 
 **Entry point 2 — fused trajectory sampling.** Each row runs a whole randomized
 decide-and-propagate trajectory: take the next `B` free variables in a caller-supplied order,
@@ -218,6 +238,13 @@ queued call):
   sweep copies it at every chunk.
 - **Launches.** Each one takes a block of sets and leaves every row at the baseline again, so
   the next follows with no reset. A launch that fails drops the claim, and the next call copies.
+- **Folds** (the fixpoint's, §3). Between launches the baseline itself may move: the units
+  propagate on row 0 alone, row 0 becomes the baseline, and the `rebase` kernel rewrites every
+  other row from the fold's trail. That is complete by CLEAN mode's argument (§6): a fold that
+  ended without a conflict popped every literal on its trail, so the two baselines differ only
+  in the packed words of those literals' long occurrence lists and the bitmap words holding
+  them. No row is broadcast, and the host waits once per fold. A backend whose plug lacks the
+  kernel runs the fixpoint in chunks instead.
 - **End.** The engine is as `gpap_engine_reset` leaves it for the queue's rows: every row at the
   baseline, its kernel the one §4's rule gives for them, and no selection. A readout then reads
   the baseline.

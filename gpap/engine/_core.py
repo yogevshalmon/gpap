@@ -121,6 +121,12 @@ class ProbeStats(ctypes.Structure):
                 ("exhausted", c_int32), ("stop", c_int32), ("seconds", ctypes.c_double)]
 
 
+class FixpointStats(ctypes.Structure):
+    """Mirror of `gpap_fixpoint_stats`: what only a fixpoint (`gpap_probe_fixpoint`) reports."""
+    _fields_ = [("passes", c_int64), ("folds", c_int64), ("chased", c_int64),
+                ("launches", c_int64)]
+
+
 #: `gpap_probe_stop` — why a sweep ended.
 PROBE_STOP = {0: "", 1: "max_tuples", 2: "deadline", 3: "unsat"}
 
@@ -247,6 +253,8 @@ def _declare(lib: ctypes.CDLL) -> None:
          [c_void_p, _I32P, c_int64, c_int32, POINTER(ProbeOptions), POINTER(c_void_p)], c_int),
         ("gpap_probe_count",
          [c_void_p, _I32P, c_int32, c_int32, POINTER(ProbeOptions)], c_int64),
+        ("gpap_probe_fixpoint", [c_void_p, POINTER(ProbeOptions), POINTER(c_void_p)], c_int),
+        ("gpap_probe_fixpoint_stats_get", [c_void_p, POINTER(FixpointStats)], None),
         ("gpap_probe_free", [c_void_p], None),
         ("gpap_probe_stats_get", [c_void_p, POINTER(ProbeStats)], None),
         ("gpap_probe_conflicts", [c_void_p, _I32P, c_int64], c_int),
@@ -482,6 +490,12 @@ class ProbeSweep:
             check(load().gpap_probe_conflicts(self._h, out.ctypes.data_as(_I32P), n),
                   "gpap_probe_conflicts")
         return out
+
+    def fixpoint_stats(self) -> FixpointStats:
+        """What only a fixpoint reports (zeros for any other sweep)."""
+        st = FixpointStats()
+        load().gpap_probe_fixpoint_stats_get(self._h, byref(st))
+        return st
 
     def free(self) -> None:
         if getattr(self, "_h", None):
@@ -819,6 +833,15 @@ class Engine:
                                        byref(_probe_options(**kw)), byref(h)),
               "gpap_probe_tuples")
         return ProbeSweep(h, k)
+
+    def probe_fixpoint(self, *, seconds=None, max_tuples=None, batch=0) -> ProbeSweep:
+        """The width-1 failed-literal fixpoint (`gpap_probe_fixpoint`): the sweep's tuples are
+        the failed literals, and afterwards the engine's baseline is the fixpoint's root."""
+        h = c_void_p()
+        check(load().gpap_probe_fixpoint(
+            self._h, byref(_probe_options(seconds=seconds, max_tuples=max_tuples, batch=batch)),
+            byref(h)), "gpap_probe_fixpoint")
+        return ProbeSweep(h, 1)
 
     def probe_count(self, pool, k: int, distinct_vars: bool = True) -> int:
         """Exact k-subset count of `pool` (None = all free literals) WITHOUT generating it."""

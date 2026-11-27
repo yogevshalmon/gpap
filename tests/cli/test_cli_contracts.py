@@ -89,17 +89,17 @@ def test_max_tuples_binds_at_width_1(tmp_path):
 
 @pytest.mark.gpu
 def test_width_1_totals_are_reconcilable_with_the_pool(tmp_path):
-    """`candidates[1]` sums over fixpoint rounds, so it can exceed one round's pool; the round
-    count is reported with it."""
+    """`candidates[1]` and `probed[1]` are both the probes of the whole fixpoint (the core's,
+    gpap_probe_fixpoint), so they can exceed the pool; the passes are reported with them, and a
+    reached fixpoint is exhaustive."""
     from gpap.mining import mine_entailed
     from gpap.engine import read_dimacs
-    from gpap.engine.probe import LiteralProbe
     nv, cls, _ = read_dimacs(_cnf(tmp_path, SMALL))
     dev = torch.device("cuda")
     r = mine_entailed(nv, cls, dev, widths=(1,), seconds=None)
-    per_round = LiteralProbe(nv, cls, dev).count(None, 1)
     assert r.rounds[1] >= 1
-    assert r.candidates[1] <= per_round * r.rounds[1]
+    assert r.candidates[1] == r.probed[1] > 0
+    assert r.exhausted[1]
     # the summary line has no cross-width total (it would mix incomparable counts)
     assert "of" not in r.summary().split("probed")[-1].split("in")[0]
 
