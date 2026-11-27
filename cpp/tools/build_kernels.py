@@ -124,6 +124,10 @@ def kernel_specs():
             # queue (docs/ENGINE.md). Appended after everything else, for the same reason.
             out.append((f"queue.s{shift}.w{wave}", "bcp", "_bcp_queue_kernel",
                         _QUEUE_PTRS + ["i32"] * 5 + [shift, wave, WAVE_W], 1))
+    # _bcp_rebase_kernel(st, ab, trail, tail, occ_off, occ_mid, occ_cls, init, ab_init, M, NW, W)
+    # — a fold's rewrite of the queued rows (QueuedCall::fold). It reads no packed word's split,
+    # so one binary serves both shifts. Appended last, for the same reason.
+    out.append(("rebase", "bcp", "_bcp_rebase_kernel", [_PTR_I32] * 9 + ["i32"] * 2 + [WAVE_W], 1))
     return out
 
 

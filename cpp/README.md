@@ -158,6 +158,14 @@ Prober built on the grown formula would, every assumed unit still assumed. One u
 grown formula per call, so add clauses in batches ([`docs/ENGINE.md`](../docs/ENGINE.md) §3);
 [`examples/probe.cpp`](examples/probe.cpp) does it when given `add`.
 
+`prober.fixpoint(budget)` (C `gpap_probe_fixpoint`) runs width 1 to its fixpoint: every free
+literal probed and the negation of each failed one folded in, between launches, until no free
+literal fails. The result's tuples are the failed literals (each `clause(i)` an entailed unit),
+`fixpoint_stats()` gives the passes and folds, and afterwards the engine's baseline is the
+fixpoint's root. The failed list, like the root, is a function of the formula, whatever the
+device or the batch ([`docs/ENGINE.md`](../docs/ENGINE.md) §3); `examples/probe.cpp` runs it
+when given `fixpoint`.
+
 ## Getting answers out: the selection API
 
 `gpap::Sampler` does all of this for you; read it if you drive `gpap::Engine`. A chunk ends with K

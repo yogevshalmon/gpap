@@ -495,8 +495,8 @@ def _cmd_mine(args):
         # and needs no GPU work. These are UPPER BOUNDS, since width 1's units narrow the formula
         # first. Printed from INSIDE the sweep (on_plan) so it reuses that engine.
         def _plan(w, n, ceiling):
-            # Width 1's count is ONE round of a fixpoint over a shrinking pool, never a bound.
-            per = " per fixpoint round" if w == 1 else ""
+            # Width 1's count is ONE pass of a fixpoint over a shrinking pool, never a bound.
+            per = " per fixpoint pass" if w == 1 else ""
             # For wider widths the count is an UPPER BOUND, so a flat "> --max-tuples N" would
             # assert a truncation the same run can contradict. A plan line may warn, not conclude.
             over = (f"  > --max-tuples {ceiling:,} unless an earlier width shrinks the pool"
@@ -519,10 +519,10 @@ def _cmd_mine(args):
             cover = f"{100.0 * done / cand:.3g}%" if cand else "-"
             mark = ("exhaustive — nothing of this width escaped" if res.exhausted.get(w)
                     else res.skipped.get(w, "incomplete"))
-            # Width 1's numbers are SUMS over its fixpoint rounds; name the rounds so the total
-            # reconciles with the pool it started from.
+            # Width 1's numbers are the probes of its whole fixpoint; name the passes so the
+            # total reconciles with the pool it started from.
             rnd = res.rounds.get(w, 1)
-            over_rounds = f" over {rnd} fixpoint rounds" if rnd > 1 else ""
+            over_rounds = f" over {rnd} fixpoint passes" if rnd > 1 else ""
             print(f"    width {w}: {res.by_width.get(w, 0):,} clause(s)   "
                   f"probed {done:,}/{cand:,} ({cover}){over_rounds}   [{mark}]")
         if not res.clauses:
@@ -954,7 +954,7 @@ def main(argv=None):
                         "200k). A width with more candidates than this probes the first "
                         "--max-tuples of them and is reported as not exhaustive — the clauses it "
                         "finds are still entailed. 0 = unbounded. Width 1 is iterated to a "
-                        "fixpoint and spends this budget ACROSS its rounds. Cost is the PROBE, "
+                        "fixpoint and spends this budget ACROSS its passes. Cost is the PROBE, "
                         "not the enumeration: probing n tuples initializes n x M clause words")
     m.add_argument("--drop", choices=["none", "subsumed", "derivable"], default="subsumed",
                    help="which REDUNDANT clauses to leave out. 'subsumed' (default) drops a clause "

@@ -619,3 +619,32 @@ def _bcp_queue_kernel(
     tl.store(rowsum_ptr + k * 3, sum_ops)
     tl.store(rowsum_ptr + k * 3 + 1, sum_props)
     tl.store(rowsum_ptr + k * 3 + 2, sum_decs)
+
+
+@triton.jit
+def _bcp_rebase_kernel(
+    st_ptr,        # (R, M)  int32 packed rows: at the OLD baseline in, at the new one out
+    ab_ptr,        # (R, NW) int32 bitmap rows: likewise
+    trail_ptr,     # (tail,) int32 the fold's trail: the literals it set true, popped to the end
+    tail_ptr,      # (1,) int32 its length (the fold's nprops[0]), read here: no host round trip
+    occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+    init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the NEW baseline
+    ab_init_ptr,
+    M, NW,
+    W: tl.constexpr,
+):
+    """Move every row from the old baseline to the new one after a fold (QueuedCall::fold): rewrite
+    from the new baseline every packed word in the long occurrence lists of the fold's trail, and
+    every bitmap word holding one of its literals. One program per row.
+
+    Complete: the fold propagated the units from the old baseline without a conflict, so it
+    popped every literal on its trail, and propagation writes packed words only in the occ walk
+    of a popped literal and bitmap words only at its trail's literals. The two baselines differ
+    in those words alone, which is CLEAN mode's argument (_clean_packed, _clean_bitmap) run with
+    the fold's trail instead of a job's. Every store writes the new baseline's value, so the row
+    that holds the trail being read is rewritten to what it already holds."""
+    k = tl.program_id(0).to(tl.int64)
+    tail = tl.load(tail_ptr)
+    _clean_packed(st_ptr + k * M, init_ptr, trail_ptr, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+                  tail, M, W)
+    _clean_bitmap(ab_ptr + k * NW, ab_init_ptr, trail_ptr, tail, NW, W)

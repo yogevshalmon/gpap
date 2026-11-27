@@ -480,14 +480,14 @@ def test_no_row_fits_is_an_error_without_a_limit_too(monkeypatch):
 
 
 @pytest.mark.engine
-@pytest.mark.parametrize("call", ["assignments", "flags", "probe1", "probe2"])
+@pytest.mark.parametrize("call", ["assignments", "flags", "probe1", "probe2", "fixpoint"])
 def test_without_a_limit_a_call_stays_inside_the_default_budget(monkeypatch, call):
     """The default rule counts what a call allocates after it is sized, as a limit does: under
     a default budget of 2 MiB (GPAP_VRAM_BUDGET_MIB caps it), a fresh engine's call takes no more
     than that beside what GPAP held before: checking with assignments and sat counts, flags-only
-    checking, probe sweeps of width 1 and 2. Before, the default rule left a call's readout
-    slices (up to 256 MiB) and selection lists to its 20% margin, and the check with assignments
-    took 15% more than its budget."""
+    checking, probe sweeps of width 1 and 2, the width-1 fixpoint. Before, the default rule left
+    a call's readout slices (up to 256 MiB) and selection lists to its 20% margin, and the check
+    with assignments took 15% more than its budget."""
     monkeypatch.setenv("GPAP_VRAM_BUDGET_MIB", "2")
     f = _formula(nv=400, nc=1200, seed=9)
     e = _core.Engine(f)
@@ -498,6 +498,8 @@ def test_without_a_limit_a_call_stays_inside_the_default_budget(monkeypatch, cal
         e.check_sets(lits, off, chunk=0, assignments=True, sat_count=True)
     elif call == "flags":
         e.check_sets(lits, off, chunk=0)
+    elif call == "fixpoint":
+        e.probe_fixpoint().conflicts()
     else:
         e.probe_combinations(None, int(call[-1]), max_tuples=20_000).conflicts()
     assert e.batch_bound == "memory"
@@ -666,10 +668,10 @@ def test_the_checkers_results_leave_the_engine_a_fifth_of_the_budget(monkeypatch
 @pytest.mark.parametrize("rows", [1, 3, 40, 1000])
 def test_every_entry_point_stays_under_a_tight_limit(rows):
     """Sizing covers what each call allocates afterwards: under a limit of the device plus a few
-    rows, checking with assignments and sat counts, flags-only checking and probe sweeps of
-    width 1 and 2, all in chunks (the queue's launch buffers do not fit), run, and GPAP's peak
-    never passes the limit. A buffer the batch rule misses (engine.cpp, exact_terms) fails one
-    of these."""
+    rows, checking with assignments and sat counts, flags-only checking, probe sweeps of width 1
+    and 2 and the width-1 fixpoint, all in chunks (the queue's launch buffers do not fit), run,
+    and GPAP's peak never passes the limit. A buffer the batch rule misses (engine.cpp,
+    exact_terms) fails one of these."""
     f = _formula(nv=400, nc=1200, seed=9)
     e = _core.Engine(f)
     nv = f.info.num_vars
@@ -682,6 +684,7 @@ def test_every_entry_point_stays_under_a_tight_limit(rows):
     for k in (1, 2):
         sweep = e.probe_combinations(None, k, max_tuples=20_000)
         sweep.conflicts()
+    e.probe_fixpoint().conflicts()
     assert _core.mem_peak(0) <= limit
 
 
@@ -770,6 +773,32 @@ def test_the_queue_runs_under_a_limit_that_holds_only_what_its_calls_take():
     assert after_check > before, "the flags-only check did not run on the queue"
     e.probe_combinations(None, 2, max_tuples=20_000).conflicts()
     assert e.queue_stats()[0] > after_check, "the probe sweep did not run on the queue"
+    assert _core.mem_peak(0) <= limit
+
+
+@pytest.mark.gpu
+def test_the_fixpoint_folds_on_the_queue_under_a_limit_that_holds_its_units():
+    """A fixpoint's queued call also holds a fold's units (at most one block's literals, int64),
+    which QueuedCall::begin takes off the budget with the launch buffers. Under a limit of the
+    device plus a few rows plus exactly those, the fixpoint runs on the queue, folds 16,384
+    failed literals at once (128 KiB of units), and GPAP's peak never passes the limit. Leaving
+    the units out of begin's sizing would not fail this: every sizing also keeps a readout
+    slice of 32 rows of 2N bytes (exact_terms), which a fixpoint does not use and which always
+    holds a fold's at most 16N bytes."""
+    n = 20_000
+    nv = 2 * n
+    clauses = [c for v in range(1, n + 1) for c in ([-v, n + v], [-v, -(n + v)])]  # x_v fails
+    f = _core.Formula.from_clauses(nv, clauses)
+    e = _core.Engine(f)
+    n_free = int(e.free_literals().size)               # the readouts' staging, warmed
+    calls = _queue_call_bytes(n_free, 1) + 8 * min(n_free, 1 << 20)
+    _core.set_mem_limit(_settled_held() + calls + 24 * (_row_bytes(e) + 24 + 64) + (1 << 16), 0)
+    _core.mem_reset_peak(0)
+    limit = _core.mem_limit(0)
+    with e.probe_fixpoint() as s:                      # unpinned: it takes every row that fits
+        assert s.fixpoint_stats().folds >= 1 and s.stats.exhausted
+        assert s.stats.conflicts == n
+    assert e.queue_stats()[0] > 0, "the fixpoint did not run on the queue"
     assert _core.mem_peak(0) <= limit
 
 

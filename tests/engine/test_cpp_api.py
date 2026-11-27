@@ -175,6 +175,29 @@ def test_probe_finds_the_same_failed_literals_as_python(tmp_path):
     assert "exhaustive" in out, "a complete width-1 sweep must report itself as a proof"
 
 
+def test_the_cpp_prober_runs_the_fixpoint_python_runs(tmp_path):
+    """Prober::fixpoint and LiteralProbe.fixpoint are one core call (gpap_probe_fixpoint): on a
+    chain where each failed literal fails only after the last is folded, they find the same
+    units in the same order, and reach the same free literals."""
+    from gpap.engine.probe import LiteralProbe
+
+    # x1 fails at the root; x3 fails once ~x1 holds; x5 once ~x3 holds. Each link is a pair of
+    # long clauses, so no round of one sweep finds two links.
+    clauses = [[-1, 2], [-1, -2], [1, -3, 4], [1, -3, -4], [3, -5, 6], [3, -5, -6], [7, 8, 9]]
+    cnf = tmp_path / "f.cnf"
+    cnf.write_text("p cnf 9 %d\n" % len(clauses)
+                   + "".join(" ".join(map(str, c)) + " 0\n" for c in clauses))
+    out = _probe(cnf, "fixpoint")
+    cpp_units = [int(m) for m in re.findall(r"unit: \((-?\d+)\)", out)]
+    free_after = int(re.search(r"(\d+) free literals at the fixpoint", out).group(1))
+    probe = LiteralProbe(9, clauses, DEV)
+    r = probe.fixpoint()
+    assert cpp_units == [int(u) for u in r.units], (out, r.units)
+    assert {-1, -3, -5} <= set(cpp_units), out
+    assert free_after == probe.free_literals().size, out
+    assert "[reached]" in out, out
+
+
 def test_the_cpp_prober_adds_what_it_found(tmp_path):
     """Prober::add_clauses (Engine::add_clauses over gpap_engine_add_clauses) grows the engine's
     formula in place: with `add`, the example adds the units its sweep proved, and the engine

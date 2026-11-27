@@ -16,6 +16,7 @@ again before relying on it, or before calling the direction closed.
 
 | topic | file |
 |---|---|
+| the width-1 failed-literal fixpoint in the core: folds and the chase (2026-11-26) | [FIXPOINT_FINDINGS.md](FIXPOINT_FINDINGS.md) |
 | the WAVE kernel's relaxed atomics, and the dispatch threshold re-measured (2026-11-26) | [KERNEL_AB_FINDINGS.md](KERNEL_AB_FINDINGS.md) |
 | what the default batch takes of a GPU (2026-11-25) | [MEMORY_FINDINGS.md](MEMORY_FINDINGS.md) |
 | the job queue: many sets on few rows (2026-11-20), and its launch sizes (2026-12-02) | [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) |
@@ -156,6 +157,19 @@ again before relying on it, or before calling the direction closed.
   `occ[lit]` is decremented twice. Gated by a regression test.
 
 ## Sampler, mining and uniformity
+
+- **The width-1 fixpoint chases its folds (2026-11-26):** probing a fold's neighbourhood first
+  (ring 0, then back along binary implications) follows chains of failed literals in two or
+  three passes instead of a round per link: `rook-42` 372 rounds to 2 passes, 23 times faster;
+  folding between launches alone barely helps. Blocks are fixed counts, so the failed list is
+  the formula's. [FIXPOINT](FIXPOINT_FINDINGS.md), §2 to §4
+
+- **Where CaDiCaL's probing is slow, the fixpoint wins most on the slower GPU (2026-11-27):** on
+  41 large formulas that take one CaDiCaL core 10 s or more, the fixpoint beats one core on
+  every formula it finished, on a T4 and on an A100. Against the rounds it is ahead on both,
+  but further on the T4 than on the A100, where it loses on 15. A fold and a launch each wait
+  for the device, and a faster GPU shortens only the probes. [FIXPOINT](FIXPOINT_FINDINGS.md),
+  §6
 
 - **Mining keeps one probe engine (2026-11-26):** a width's clauses added to it in place mine
   what a rebuilt engine mined (clause sets and implications, 29 CNFs, three cards) in the same

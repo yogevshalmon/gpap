@@ -21,13 +21,6 @@
 
 using gpap::set_error;
 
-/* One sweep's conflicting tuples. Opaque to callers; freed with gpap_probe_free. */
-struct gpap_probe {
-    std::vector<int32_t> conflicts;   /* (n, k) row-major DIMACS literals */
-    int32_t k = 0;
-    gpap_probe_stats stats{};
-};
-
 namespace {
 
 constexpr int64_t kInfinite = std::numeric_limits<int64_t>::max();
@@ -130,11 +123,10 @@ class Combinations {
 
 const gpap_probe_options kDefaults = {};   /* every field's default IS 0 — see the header */
 
-/* Tuples one chunk holds, which is also the queue's first block where time matters
- * (queue_blocks.hpp): the engine's per-row state plus the (batch, k) decision matrix only this
- * entry point allocates. One model, the shared one. 0 when not even one tuple fits, the
- * message set. */
-int32_t probe_batch(gpap_engine *e, int32_t k, int64_t n_tuples, int32_t requested) {
+}  // namespace
+
+/* gpap_internal.hpp says what it sizes. */
+int32_t gpap::probe_batch(gpap_engine *e, int32_t k, int64_t n_tuples, int32_t requested) {
     if (requested > 0) {
         e->bound = GPAP_BOUND_PIN;
         return static_cast<int32_t>(std::min<int64_t>(requested, n_tuples));
@@ -144,6 +136,8 @@ int32_t probe_batch(gpap_engine *e, int32_t k, int64_t n_tuples, int32_t request
     if (n_tuples < b) e->bound = GPAP_BOUND_WORK;
     return static_cast<int32_t>(std::max<int64_t>(1, std::min<int64_t>(b, n_tuples)));
 }
+
+namespace {
 
 /* Append the conflicting tuples of one launch to `out`, in launch order. No redundancy filter,
  * on purpose: redundancy is a property of a CLAUSE against a FORMULA (gpap.mining's job).
@@ -282,7 +276,7 @@ gpap_status run_sweep(gpap_engine *e, int32_t k, int64_t total, const gpap_probe
         out->stats.stop = GPAP_PROBE_CEILING;
     }
 
-    const int32_t batch = probe_batch(e, k, std::max<int64_t>(limit, 1), o.batch);
+    const int32_t batch = gpap::probe_batch(e, k, std::max<int64_t>(limit, 1), o.batch);
     if (batch <= 0) return e->sizing_status;   /* no tuple fits: engine_batch said why */
     {
         /* On the queue when it engages, else in chunks; `options.batch` pins the rows of

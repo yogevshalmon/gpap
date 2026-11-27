@@ -117,7 +117,11 @@ The engine:
   that goes round `DevBuf` is invisible to the memory limit.
 - A formula in use is never written: `gpap_engine_add_clauses` builds a new `FormulaState` beside
   it and swaps it in, so a failed add leaves the old one whole (`cpp/src/formula_state.cpp`).
-  Only `gpap_assume_units` and `gpap_engine_recache_flush` write a baseline, the engine's own.
+  Only `gpap_assume_units`, `gpap_engine_recache_flush` and the fixpoint's fold
+  (`QueuedCall::fold`) write a baseline, the engine's own.
+- A fixpoint's blocks are fixed counts, never the rows, the batch or a time, and its folds fall
+  only between blocks (`cpp/src/fixpoint.cpp`): which literals fail is then a function of the
+  formula, and mining's units with it (`tests/engine/test_fixpoint.py`).
 - The `Device` owns the plug, and every `FormulaState` and engine holds it, declared before their
   buffers: every buffer frees through the plug before the plug goes.
 - On every bound, a call's sizing counts everything the call allocates afterwards

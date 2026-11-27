@@ -341,6 +341,36 @@ void gpap_probe_stats_get(const gpap_probe *p, gpap_probe_stats *out);
  *  min(conflicts, capacity) TUPLES; `capacity` is in tuples, not ints. */
 gpap_status gpap_probe_conflicts(const gpap_probe *p, int32_t *out, int64_t capacity);
 
+/** The width-1 failed-literal fixpoint, the BCP-visible backbone: probe every free literal, fold
+ *  the negation of each one that fails into the baseline as a unit, and go on until every free
+ *  literal has been probed from the final root without a conflict. A fold happens between
+ *  blocks of probes, so later probes start from the stronger root, and is followed by the
+ *  literals it can have made fail (its neighbourhood) before the rest. The ROOT reached is
+ *  unique: no order, batch or schedule changes it. Afterwards the engine's baseline is that root,
+ *  every unit assumed as gpap_assume_units would leave it.
+ *  The result is a gpap_probe of width 1 whose tuples are the FAILED literals, in the order they
+ *  were found; the formula entails each one's negation. Which literals fail (a fold can settle a
+ *  literal before it is probed) depends on the schedule, whose blocks are fixed counts: the list
+ *  is a function of the formula, the same on every device, batch and memory limit, unless a
+ *  budget cuts the call. Options: `seconds` and `max_tuples` bound the whole call, `max_tuples`
+ *  counting probes over every pass; `batch` pins the rows; `same_var` and `refuse_over_max` are
+ *  not read. Stats: `probed` = `total` = probes made, `conflicts` = failed
+ *  literals, `exhausted` = 1 iff the fixpoint was reached (a proof that no free literal fails),
+ *  `stop` as for a sweep, GPAP_PROBE_UNSAT also when the folded units conflict.
+ *  On the queue (docs/ENGINE.md) every row ends at the baseline, as gpap_engine_reset(e, R)
+ *  leaves an engine; in chunks the engine ends as gpap_probe_combinations leaves it. */
+gpap_status gpap_probe_fixpoint(gpap_engine *e, const gpap_probe_options *opts, gpap_probe **out);
+
+/** What only a fixpoint reports; zeros for a gpap_probe from any other call. */
+typedef struct {
+    int64_t passes;    /* sweeps over the literals not yet shown at the current root; the last
+                        * one found nothing */
+    int64_t folds;     /* times failed literals were folded into the baseline */
+    int64_t chased;    /* probes of a fold's neighbourhood, included in `probed` */
+    int64_t launches;  /* launches of probes (a fold's own two launches are not counted) */
+} gpap_fixpoint_stats;
+void gpap_probe_fixpoint_stats_get(const gpap_probe *p, gpap_fixpoint_stats *out);
+
 /** DIMACS literals whose variable the unit flush left undetermined. `count` is IN/OUT when `out`
  *  is non-NULL (capacity in, written out; too small is GPAP_ERR_ARG); out=NULL queries the count. */
 gpap_status gpap_free_literals(gpap_engine *e, int32_t *out, int32_t *count);

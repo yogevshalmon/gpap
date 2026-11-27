@@ -50,8 +50,9 @@ class MiningResult:
     #: is entailed here" and "we barely started" look identical.
     candidates: dict[int, int] = field(default_factory=dict)
     probed: dict[int, int] = field(default_factory=dict)
-    #: sweeps per width: 1 for width >= 2, more for width 1 (a FIXPOINT), whose
-    #: `candidates`/`probed` are therefore SUMS over rounds and NOT comparable to the pool size.
+    #: sweeps per width: 1 for width >= 2, and for width 1 (a FIXPOINT) the passes over the
+    #: literals not yet shown at the current root, whose `candidates` and `probed` are both the
+    #: probes made over every pass, NOT comparable to the pool size.
     rounds: dict[int, int] = field(default_factory=dict)
     #: BCP implications derived across every sweep — the hardware-work metric, independent of how
     #: many clauses were entailed, so it is what compares across instances or engines.
@@ -129,8 +130,8 @@ def mine_entailed(num_vars: int, clauses: list, device, *, pool: list | None = N
         """Record a clause unless something already known SUBSUMES it (see `_Subsumption`), on
         the conflicts the sweep REPORTED and never on candidates. `check=False` skips the test
         where it is provably vacuous, which is width 1: a mined unit (u) comes from probing ~u,
-        and ~u was probed only because it was FREE, so had (u) been a formula unit or one mined in
-        an earlier fixpoint round (both folded in by `assume`), ~u would not have been free."""
+        and ~u was probed only because it was FREE, so had (u) been a formula unit or one the
+        fixpoint found earlier (folded into the baseline at once), ~u would not have been free."""
         if check and drop != "none" and sub.subsumes(clause):
             return False
         sub.add(clause)
@@ -355,39 +356,23 @@ class _WidthResult(NamedTuple):
 
 def _mine_units(probe: LiteralProbe, budget: ProbeBudget, keep,
                 max_tuples: int = 0) -> _WidthResult:
-    """Width 1, to a fixpoint: a proven unit can expose further failed literals. `max_tuples` is
-    the width's WHOLE budget, spent ACROSS the fixpoint's rounds (0 = unbounded), since a
-    per-round ceiling would let a many-round sweep spend an unbounded multiple of it. A caller
-    passing a per-width DICT must give width 1 an explicit `0`, or the DEFAULT_MAX_TUPLES fallback
-    caps the backbone fixpoint (see pipeline.STAGE1_MAX_TUPLES)."""
-    found, exhausted = 0, True
-    cand = done = rounds = 0
-    stopped = ""
-    left = int(max_tuples)
-    while not probe.unsat:
-        if probe.free_literals().size == 0:
-            break
-        if max_tuples > 0 and left <= 0:
-            exhausted = False                 # budget spent mid-fixpoint: NOT a proof of absence
-            stopped = stopped or "max_tuples"
-            break
-        r = probe.probe(size=1, budget=_budget_with(budget, left))  # pool None = every free literal
-        exhausted = exhausted and r.exhausted
-        stopped = stopped or r.stopped
-        cand += r.total
-        done += r.probed
-        rounds += 1
-        left -= r.probed
-        fresh = []
-        for lits in r.conflicting:
-            unit = -int(lits[0])                             # assuming l conflicts => ~l holds
-            if keep((unit,), check=False):               # provably cannot be subsumed — see keep()
-                fresh.append(unit)
-        found += len(fresh)
-        if not fresh or not r.exhausted:
-            break
-        probe.assume(fresh)
-    return _WidthResult(found, exhausted, cand, done, rounds, stopped)
+    """Width 1, to a fixpoint, in the core (`LiteralProbe.fixpoint`, gpap_probe_fixpoint): a
+    proven unit can expose further failed literals, and the core folds each one in between
+    launches. Afterwards the probe's baseline holds every unit found. `max_tuples` is the width's
+    WHOLE budget, spent ACROSS the fixpoint's passes (0 = unbounded). A caller passing a
+    per-width DICT must give width 1 an explicit `0`, or the DEFAULT_MAX_TUPLES fallback caps the
+    backbone fixpoint (see pipeline.STAGE1_MAX_TUPLES). `candidates` and `probed` are both the
+    probes made, and `rounds` the passes."""
+    r = probe.fixpoint(budget=_budget_with(budget, max_tuples))
+    found = 0
+    for lit in r.failed:
+        # assuming l conflicts => ~l holds; provably cannot be subsumed (see keep())
+        found += keep((-int(lit),), check=False)
+    # Units that made the root conflict end the search as the old rounds did: the width is
+    # done (the formula is unsat, which the next width reads from the probe), not cut short.
+    unsat = r.stopped == "unsat"
+    return _WidthResult(found, r.exhausted or unsat, r.probed, r.probed, r.passes,
+                        "" if unsat else r.stopped)
 
 
 def _mine_width(probe: LiteralProbe, width: int, pool, budget: ProbeBudget, max_tuples: int,
