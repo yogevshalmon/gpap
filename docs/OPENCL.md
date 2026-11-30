@@ -103,14 +103,19 @@ Two sizing rules differ from CUDA, because OpenCL cannot answer the questions CU
   ([ENGINE.md](ENGINE.md) §7): on OpenCL the limit takes the place of the share of the total.
   GPAP's own engines on the device are counted either way: what the others hold comes out of
   the total before the share is taken, so two engines never both plan on the whole device.
-- **One buffer's size.** A device limits a single allocation (`CL_DEVICE_MAX_MEM_ALLOC_SIZE`),
-  so the batch is also bounded by the widest per-row buffer (`engine_batch` in
-  `cpp/src/engine.cpp`). An explicit batch is not clamped; one that is too large fails at the
-  allocation with the device's limit in the message. A raw-ABI caller sizing its own batch
-  should take it from `gpap_check_chunk_size`, which applies this limit. On a big formula this
-  bound, not the memory, can set the batch, and the smaller batch, not the kernel, is then why
-  probing runs slower than on CUDA ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md)
-  §12).
+- **One buffer's size.** A device limits a single allocation (`CL_DEVICE_MAX_MEM_ALLOC_SIZE`;
+  NVIDIA's is a quarter of the card). The row state (the packed words, the bitmap and the
+  trail, K rows each) is held in as many buffers of whole rows as it takes to hold the whole
+  device, at most 16, so memory sets the batch, not this limit ("row buffers" below). Every
+  other buffer is one buffer under the limit: a caller's per-row buffers (the decision matrix)
+  bound the batch at the rows one buffer holds (`engine_batch` in `cpp/src/engine.cpp`), a
+  readout is read in slices under it, a queued launch takes no more sets than its job matrix
+  fits, and a formula whose own occurrence lists are past it is refused, with the limit in the
+  message. An explicit batch is not clamped; one that is too large fails at the allocation with
+  the device's limit in the message. A raw-ABI caller sizing its own batch should take it from
+  `gpap_check_chunk_size`, which applies these bounds. Before the row state was split, this
+  limit set the batch on big formulas, and probing ran slower than on CUDA for that reason
+  ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §12).
 
 **On a CPU** (PoCL's CPU driver, which `scripts/setup_opencl.sh` installs) the backend gives the
 same answers, and two settings matter. Pin `GPAP_KERNEL=scalar`: the automatic choice is made
@@ -132,7 +137,20 @@ measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §
   above it names no GPU library.
 - **The plug.** `cpp/src/gpu_opencl.cpp` owns the list of kernels the backend ships, how an
   extent becomes a launch, and the parameter block. It opens the OpenCL library with `dlopen`.
-  One context and one compiled program per device are shared by every engine in the process.
+  One context and its two compiled programs per device are shared by every engine in the
+  process.
+- **Row buffers.** The engine allocates the row state as row buffers (`Gpu::alloc_rows`): K
+  rows of one width. Where they pass the device's one-buffer limit, the plug holds each in
+  pieces of whole rows, behind one handle that its copies, reads and writes map onto the
+  pieces. A kernel argument that indexes rows takes every piece (`GPAP_ROW_PARAMS` in
+  `bcp.cl`, marked in the plug's `kSpecs`, the two checked against each other) and finds a
+  row's piece once, before any loop, so the kernels' inner loops are unchanged. The number of
+  pieces is compiled into the program (`GPAP_PIECES`): as many as hold the whole device, at
+  most 16. The plug builds that program beside the one for one piece when it first opens the
+  device, and a launch whose row buffers are each one buffer runs the one-piece program, so a
+  formula whose row state fits one buffer runs the kernels as they were before the split. A
+  device whose pieces program does not compile takes one piece, bounded as before. CUDA sets no
+  such limit, and the Triton kernels index one buffer.
 - **The kernels.** `cpp/kernels/bcp.cl` is plain OpenCL C 1.2. CMake embeds it in the library,
   so the source a library compiles is always the one it was built with. It ships as source
   because an OpenCL binary belongs to one device and one driver: the driver compiles it once per
@@ -175,6 +193,10 @@ pytest tests/engine/test_opencl_backend.py     # the backend's own tests
 GPAP_BACKEND=opencl pytest                     # the whole suite on the OpenCL backend
 scripts/setup_opencl.sh oclgrind pytest tests/engine tests/mining -m "(engine or opencl) and not gpu and not slow"
 ```
+
+`GPAP_OPENCL_MAX_BUFFER=<bytes>` lowers the plug's one-buffer limit, for tests only: it is read
+once, when the plug first lists its devices, and `tests/engine/test_opencl_pieces.py` uses it to
+run small formulas with their row state in many pieces on any device.
 
 The last line runs every engine and mining test that needs no CUDA on the Oclgrind simulator
 (the mode sets `GPAP_BACKEND=opencl`), which reports out-of-bounds accesses and data races; the

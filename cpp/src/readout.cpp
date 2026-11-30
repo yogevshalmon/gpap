@@ -28,9 +28,9 @@ namespace {
 
 /* Rows one readout slice takes, for `per_row` bytes a row: the slice's bytes, or what the bound
  * in force leaves where that is less (a memory limit, a host's grant, the default budget;
- * staging_b's own bytes count back: a grow frees it first). Never under 32, which keeps the
- * row-pointer offset 16-byte aligned; every bound sets that much aside when it sizes the batch
- * (engine.cpp, exact_terms). */
+ * staging_b's own bytes count back: a grow frees it first). Never under 32 where no device
+ * limit on one buffer forbids it, which keeps the row-pointer offset 16-byte aligned; every
+ * bound sets that much aside when it sizes the batch (engine.cpp, exact_terms). */
 int32_t slice_rows(gpap_engine *e, int64_t per_row) {
     const int64_t bytes = std::min<int64_t>(
         (int64_t)engine_readout_slice_bytes(),
@@ -38,6 +38,13 @@ int32_t slice_rows(gpap_engine *e, int64_t per_row) {
     int64_t step = std::max<int64_t>(32, bytes / std::max<int64_t>(per_row, 1));
     step = std::min<int64_t>(step, INT32_MAX);
     step = (step / 32) * 32;
+    /* A device that limits one buffer (OpenCL) can have 32 rows past it, now that the batch is
+     * not bounded by one buffer of row state: there the slice is what one buffer holds. The
+     * alignment the 32 keeps is not needed there: the OpenCL plug passes an offset argument as
+     * a copy (gpu_opencl.cpp, `view`). */
+    if (e->dev->max_buffer > 0)
+        step = std::min<int64_t>(step, std::max<int64_t>(e->dev->max_buffer /
+                                                              std::max<int64_t>(per_row, 1), 1));
     return step > 0 ? (int32_t)step : 32;
 }
 
@@ -190,8 +197,8 @@ extern "C" gpap_status gpap_assignment_rows(gpap_engine *e, int32_t slot, int8_t
     if (n_rows == 0 || two_n == 0) return GPAP_OK;
     if (!out_host) return GPAP_ERR_ARG;
     const int32_t step = slice_rows(e, two_n);
-    /* No single-buffer check needed: these rows are the batch's, and a row's 2N bytes here are
-     * fewer than its trail's 4N, a buffer engine_batch already keeps under the device's limit. */
+    /* One buffer, under the device's one-buffer limit: slice_rows cuts the slice to it (the row
+     * state may span pieces, so the batch alone does not). */
     GPAP_TRY(e->staging_b.reserve(e->mem, (size_t)std::min(step, n_rows) * (size_t)two_n));
 
     for (int32_t r0 = 0; r0 < n_rows; r0 += step) {
