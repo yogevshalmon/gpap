@@ -59,6 +59,9 @@ struct GpuMemory {
     int64_t free = 0;           /* bytes for new allocations, read as `source` says */
     Source source = TOTAL;
     int64_t max_buffer = 0;     /* the largest single buffer; 0 = the device sets no limit */
+    /* How many buffers of at most `max_buffer` one ROW BUFFER (Gpu::alloc_rows) may span; 0 or
+     * 1 = one. Read only where `max_buffer` is set. */
+    int32_t max_pieces = 0;
 };
 
 /* One open device. Not thread-safe, like the engine that owns it. Every call that can fail
@@ -75,6 +78,14 @@ class Gpu {
     virtual gpap_status memory(GpuMemory *out) = 0;
 
     virtual gpap_status alloc(size_t bytes, GpuMem *out) = 0;
+    /* A ROW BUFFER: `rows` rows of `row_bytes` each, row r at byte r * row_bytes, as from
+     * alloc. A plug whose device limits one buffer may hold it in up to GpuMemory::max_pieces
+     * buffers of whole rows; it is still one GpuMem to every other call, each of which maps its
+     * byte range onto the pieces, and its kernels find a row's piece (the OpenCL plug and
+     * bcp.cl). Only a kernel argument written for a row buffer may take a split one. */
+    virtual gpap_status alloc_rows(size_t rows, size_t row_bytes, GpuMem *out) {
+        return alloc(rows * row_bytes, out);
+    }
     virtual void free(GpuMem m) = 0;
     virtual gpap_status zero(GpuMem m, size_t bytes) = 0;
     virtual gpap_status upload(GpuMem dst, const void *src, size_t bytes) = 0;

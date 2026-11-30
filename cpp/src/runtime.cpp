@@ -36,22 +36,36 @@ const GpuDriver *gpu_driver() {
     return nullptr;
 }
 
-/* Counted before the plug is asked, so a refusal costs no allocation, and uncounted if the plug
- * then fails: the ledger is never ahead of the device for longer than one call. */
-gpap_status DevBuf::reserve(MemHolder &h, size_t n) {
-    if (n <= bytes) return GPAP_OK;
-    release();
-    GPAP_TRY(mem_take(h, kind, (int64_t)n));
-    const gpap_status st = h.gpu->alloc(n, &ptr);
+/* The one allocation path of reserve and reserve_rows. Counted before the plug is asked, so a
+ * refusal costs no allocation, and uncounted if the plug then fails: the ledger is never ahead
+ * of the device for longer than one call. */
+static gpap_status take(DevBuf &b, MemHolder &h, size_t n, size_t rows, size_t row_bytes) {
+    b.release();
+    GPAP_TRY(mem_take(h, b.kind, (int64_t)n));
+    const gpap_status st =
+        row_bytes ? h.gpu->alloc_rows(rows, row_bytes, &b.ptr) : h.gpu->alloc(n, &b.ptr);
     if (st != GPAP_OK) {
-        mem_give(h, kind, (int64_t)n);
-        ptr = 0;
+        mem_give(h, b.kind, (int64_t)n);
+        b.ptr = 0;
         return st;
     }
     mem_got(h);
-    owner = &h;
-    bytes = n;
+    b.owner = &h;
+    b.bytes = n;
+    b.row_bytes = row_bytes;
     return GPAP_OK;
+}
+
+gpap_status DevBuf::reserve(MemHolder &h, size_t n) {
+    if (n == 0 || (n <= bytes && row_bytes == 0)) return GPAP_OK;
+    return take(*this, h, n, 0, 0);
+}
+
+gpap_status DevBuf::reserve_rows(MemHolder &h, size_t rows, size_t width) {
+    const size_t n = rows * width;
+    if (n == 0) return GPAP_OK;           /* no row to hold: a formula with no long clause */
+    if (n <= bytes && row_bytes == width) return GPAP_OK;
+    return take(*this, h, n, rows, width);
 }
 
 gpap_status DevBuf::zero() {
@@ -66,6 +80,7 @@ void DevBuf::release() {
     }
     ptr = 0;
     bytes = 0;
+    row_bytes = 0;
 }
 
 }  // namespace gpap

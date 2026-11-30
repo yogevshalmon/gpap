@@ -22,6 +22,15 @@ change does not.
   keeps the 50 ms rule. So mining at its default budget is unchanged until a stop inside the
   kernel lands. `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports; any other value
   refuses the call.
+- On OpenCL the row state (packed words, bitmap, trail) is held in as many buffers of whole
+  rows as the device's one-buffer limit requires, up to 16, so memory, not that limit, sets the
+  batch on big formulas (issue 68). Probe sweeps on 16 SAT Competition formulas past the limit
+  run 1.55 times as fast on an A100 (geometric mean; one formula, spg_200_316, slower), chunked
+  sweeps 1.10 times, with the same results
+  ([docs/findings/OPENCL_FINDINGS.md](docs/findings/OPENCL_FINDINGS.md) §17). Every other
+  buffer stays under the limit, the queue's job blocks and readout slices included. Where
+  nothing is split, the kernels are the one-piece build, as before. `GPAP_OPENCL_MAX_BUFFER`
+  lowers the limit, for tests. CUDA is unchanged.
 - The WAVE kernel's atomics are relaxed, and two barriers per propagate order a row's threads
   instead of a GPU-wide fence around every atomic. With WAVE running, the sampler is 1.4 to 1.5
   times as fast on an A100 and 1.2 times on a T4, and the queued sweeps 1.1 times on the A100;

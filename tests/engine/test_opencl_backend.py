@@ -558,6 +558,99 @@ def test_the_kernel_list_matches_bcp_cl():
     assert {"gpap_" + k.replace(".", "_") for k in keys} == defined
 
 
+def _row_marks_in_the_plug(plug: str) -> dict:
+    """{key: positions of its row-buffer arguments} from kSpecs and its rows_at constants."""
+    consts = {m.group(1): set() if m.group(2) is None else
+              {int(x) for x in m.group(2).split(",")}
+              for m in re.finditer(r"constexpr uint32_t (k\w+Rows) = (?:rows_at\(\{([\d, ]+)\}\)|0);",
+                                   plug)}
+    table = plug[plug.index("kSpecs[] = {"):plug.index("constexpr size_t kGroup")]
+    return {m.group(1): consts[m.group(2)]
+            for m in re.finditer(r'\{"([a-z0-9_.]+)",\s*\w+,\s*\w+,\s*(k\w+Rows)\}', table)}
+
+
+def _row_params_in_bcp_cl(src: str) -> dict:
+    """{kernel function: (positions of its GPAP_ROW_PARAMS arguments among its buffers, the
+    names of those arguments in order, {name: the row slot its GPAP_ROW_SET reads})}, for the
+    kernels written out and for the ones a kernel macro defines. Every argument after the
+    parameter block is a buffer."""
+    def split_params(params: str) -> list:
+        params = params.replace("\\\n", " ")
+        parts, depth, cur = [], 0, ""
+        for ch in params:
+            if ch == "," and depth == 0:
+                parts.append(cur.strip())
+                cur = ""
+                continue
+            depth += ch == "("
+            depth -= ch == ")"
+            cur += ch
+        parts.append(cur.strip())
+        return parts[1:]
+
+    def params_after(text: str, at: int) -> "tuple[str, int]":
+        depth, i = 1, at
+        while depth:
+            depth += text[i] == "("
+            depth -= text[i] == ")"
+            i += 1
+        return text[at:i - 1], i
+
+    def slots(body: str) -> dict:
+        out = {m.group(1): int(m.group(2))
+               for m in re.finditer(r"GPAP_ROW_SET\((\w+), (\d+)\)", body)}
+        if "GPAP_STATE_ROWS" in body:
+            out.update(state)
+        return out
+
+    def describe(params: str, body: str) -> tuple:
+        parts = split_params(params)
+        rows = [re.match(r"GPAP_ROW_PARAMS\((\w+)\)", p) for p in parts]
+        return ({i for i, m in enumerate(rows) if m}, [m.group(1) for m in rows if m], slots(body))
+
+    state_def = re.search(r"^#define GPAP_STATE_ROWS((?:.*\\\n)+.*)$", src, re.M).group(1)
+    state = {m.group(1): int(m.group(2))
+             for m in re.finditer(r"GPAP_ROW_SET\((\w+), (\d+)\)", state_def)}
+    out = {}
+    for m in re.finditer(r"^__kernel void (gpap_\w+)\(", src, re.M):
+        params, after = params_after(src, m.end())
+        body_end = src.index("\n}\n", after)
+        out[m.group(1)] = describe(params, src[after:body_end])
+    macros = {}
+    for m in re.finditer(r"^#define (GPAP_\w+_KERNEL)\(NAME, SHIFT\)((?:.*\\\n)+.*)$", src,
+                         re.M):
+        text = m.group(2)
+        params, after = params_after(text, text.index("NAME(") + len("NAME("))
+        macros[m.group(1)] = describe(params, text[after:])
+    for m in re.finditer(r"^(GPAP_\w+_KERNEL)\((gpap_\w+),", src, re.M):
+        out[m.group(2)] = macros[m.group(1)]
+    return out
+
+
+def test_the_plugs_row_marks_match_bcp_cls_row_parameters():
+    """A row buffer argument is several kernel arguments, one per piece (bcp.cl, "A ROW BUFFER
+    MAY COME IN PIECES"), so the plug must expand exactly the arguments bcp.cl declares as row
+    buffers: a mark missing on either side shifts every argument after it, a mismatch no
+    launch reports. Every kernel the plug lists marks the positions bcp.cl declares, reads the
+    j-th one's rows per piece from the slot the plug fills for it, and every kernel that indexes
+    rows declares at least one. No device needed."""
+    plug = open(os.path.join(REPO_ROOT, "cpp", "src", "gpu_opencl.cpp")).read()
+    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    marks = _row_marks_in_the_plug(plug)
+    declared = _row_params_in_bcp_cl(src)
+    assert len(marks) >= 21, marks
+    for key, want in marks.items():
+        positions, names, slot_of = declared["gpap_" + key.replace(".", "_")]
+        assert positions == want, key
+        # The plug fills prm[3 + j] for the j-th marked argument: the kernel must read its
+        # rows per piece from that slot, and gather every row argument it declares.
+        assert {n: slot_of.get(n) for n in names} == {n: j for j, n in enumerate(names)}, key
+    for key in ("fixpoint.s16.w0", "fixpoint_clean.s8.w1", "queue.s16.w1", "bcast_rows",
+                "complete_mask", "sound_rows.s8", "var_bits", "unpack_rows"):
+        assert marks[key], key
+    assert not marks["fill_i8"] and not marks["sum_i8_to"] and not marks["sum_i32_acc"]
+
+
 def _launch_sizes(plug: str, src: str) -> dict:
     """The group sizes the plug launches with and the ones bcp.cl is written for, and the
     WAVE kernel macros' headers."""

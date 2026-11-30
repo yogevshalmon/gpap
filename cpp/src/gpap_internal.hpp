@@ -75,11 +75,18 @@ struct DevBuf {
     GpuMem ptr = 0;
     size_t bytes = 0;
     MemKind kind = MemKind::ROWS;            /* the count it goes on (memory.hpp, MemKind) */
+    size_t row_bytes = 0;                    /* a row buffer's row width; 0: a plain buffer */
 
-    /* Grows only; keeps the allocation if big enough. It frees the old buffer before it takes
-     * the new one, so a grow never holds both. GPAP_ERR_MEMORY when the device's limit, or the
-     * device, has no room. */
+    /* Grows only; keeps the allocation if big enough and plain (one last taken as a row buffer
+     * is taken again: its pieces would not be one range). It frees the old buffer before it
+     * takes the new one, so a grow never holds both. GPAP_ERR_MEMORY when the device's limit,
+     * or the device, has no room. */
     gpap_status reserve(MemHolder &h, size_t n);
+    /* The same for a ROW BUFFER of `rows` rows of `row_bytes` (Gpu::alloc_rows), which a plug
+     * may hold in pieces of whole rows. Kept only at the same row width: its pieces were cut
+     * for rows of that width, and rows of any other would sit at other offsets than the ones a
+     * kernel and a transfer compute from the pieces (a wider one would even span two). */
+    gpap_status reserve_rows(MemHolder &h, size_t rows, size_t row_bytes);
     gpap_status zero();
     void release();
     ~DevBuf() { release(); }
@@ -133,8 +140,10 @@ int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
 /* Bytes a call's transients may take now on the engine's device: what the limit, or a host's
  * grant, leaves beside everything GPAP holds, and on a measured device what the reserve leaves
  * of free memory (under GPAP_VRAM_BUDGET_MIB, the cap less the engine's row-kind buffers), with
- * `reuse` bytes the transient frees before it grows counted back. INT64_MAX where none applies
- * (an unmeasured total without a limit). readout.cpp sizes its slices from it. */
+ * `reuse` bytes the transient frees before it grows counted back; at most the device's
+ * one-buffer limit, a transient being one buffer. INT64_MAX where none applies (an unmeasured
+ * total without a limit, on a device that limits no buffer). readout.cpp sizes its slices
+ * from it. */
 int64_t engine_transient_room(gpap_engine *e, int64_t reuse);
 /* gpap_engine_reset(e, K) for a caller that will take `keep` rows again (keep > K): under an
  * exact bound, or where the last sizing found no room beside the kept rows (refit_next), a
@@ -215,8 +224,8 @@ class QueuedCall {
      * the last launch, and the watchdog. The deadline is checked between launches, so a sweep
      * ends within about one launch of it. Results never depend on the sizes. */
     int64_t next_block(double seconds_left) const;
-    /* What next_block gives the block rule: the call's first block, its last launch, and
-     * whether a watchdog bounds it. */
+    /* What next_block gives the block rule: the call's first block, its last launch, the most
+     * sets one launch may take, and whether a watchdog bounds it. */
     QueueWork work() const;
     /* One launch on the call's rows, timed for next_block: `n` jobs (<= kQueueMaxJobs) of up
      * to `L` literal INDICES each, row-major int32 with -1 padding; a caller keeps n * L within
@@ -230,6 +239,9 @@ class QueuedCall {
     gpap_engine *e_;
     int32_t rows_ = 0;
     int64_t first_ = 1, last_ = 0;   /* the first block, and the sets the last launch took */
+    /* The most sets a launch takes: kQueueMaxJobs, or fewer where the device limits one
+     * buffer, so the job matrix of the call's widest sets stays one buffer under it. */
+    int64_t max_jobs_ = kQueueMaxJobs;
     double took_ = 0.0;              /* seconds the last launch took */
     bool watchdog_ = false;          /* a watchdog bounds the call's launches (begin) */
 };
@@ -312,6 +324,7 @@ struct Device {
      * the engine opens the device: the driver does not cache it, and a queued call is short.
      * Until asked, the safe answer: a device never asked keeps short launches. */
     bool kernel_watchdog = true;
+    int64_t max_buffer = 0;            /* the plug's one-buffer limit (GpuMemory); 0: none */
 };
 
 /* What a formula puts on the device, and its host side: the occurrence lists, the baseline
