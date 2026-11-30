@@ -49,6 +49,12 @@ again before relying on it, or before calling the direction closed.
   measured and lost: a launch's length does not follow from the work it holds. Budgeted calls
   keep the 50 ms rule until a stop inside the kernel.
   [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §13
+- **OpenCL holds the row state in pieces (2026-11-26).** A device caps one buffer (NVIDIA: a
+  quarter of the card), which set OpenCL's batch on big formulas; the packed words, bitmap and
+  trail now span up to 16 buffers of whole rows, so memory sets it. Probing on the queue runs
+  1.55× main on 16 SAT Competition formulas past the limit (1.04–2.90 on 15; spg_200_316, an
+  OpenCL slowdown at its higher row counts, 0.54–0.63, issue 89), chunked sweeps 1.10×, identical answers.
+  The kernels for one piece run wherever nothing is split. [OPENCL](OPENCL_FINDINGS.md) §17
 - **A WAVE row's atomics are relaxed (2026-11-26).** Triton's default fenced each one GPU-wide
   and flushed the L1; a row belongs to one program, so two barriers per propagate order its
   threads instead. The sampler runs 1.42–1.52× faster on an A100 and 1.17–1.24× on a T4 with
@@ -90,7 +96,8 @@ again before relying on it, or before calling the direction closed.
   [OPENCL](OPENCL_FINDINGS.md) §13
 - **Past 100k clauses the OpenCL kernel is at 0.95 of CUDA's; the batch is the gap
   (2026-11-15).** One buffer's size limit caps the trail, so OpenCL gets 0.59 of CUDA's rows and
-  0.83 to 0.86 of its rate. Kept as is. [OPENCL](OPENCL_FINDINGS.md) §12
+  0.83 to 0.86 of its rate. Kept as is. [OPENCL](OPENCL_FINDINGS.md) §12 *Lifted 2026-11-26:
+  the row state is split, see above (§17).*
 - **A probe chunk waits for its deepest row (2026-11-14).** Sorting tuples by depth gains up to
   5.5 on OpenCL and 2.4 on CUDA; a per-row probe queue measured 2 to 9 times CUDA in chunks.
   Built on both backends on 2026-11-19 (the entry above). [OPENCL](OPENCL_FINDINGS.md) §10

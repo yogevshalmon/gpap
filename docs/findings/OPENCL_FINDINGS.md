@@ -5,12 +5,14 @@
 > [OPENCL.md](../OPENCL.md).
 >
 > **Status:** current. Correct on CPU OpenCL devices, through PoCL's CUDA driver and on NVIDIA's
-> own driver. The current rates are §12 (an L4) and §13 (a laptop CPU); §14 shows the CUDA path
-> lost nothing. §7 to §10 are the steps that led there. §15 and §16: why the `cpu` mode
-> installs PoCL 7.2, not PyPI's 3.0.
-> **Measured:** 2026-11-13 to 2026-11-16. A WSL2 laptop with an RTX 4080 Laptop (12 GB) and an
-> i7-13800H: CUDA, PoCL 3.0 and 7.2 (CPU and CUDA drivers), Oclgrind 21.10, and Intel SDE
-> 10.13 for §15. Colab L4s with NVIDIA's driver 580.82 (OpenCL 3.0) for §8, §9, §10 and §12.
+> own driver. The current rates are §17 (formulas past one buffer, an A100), §12 (an L4, before
+> the row state was split) and §13 (a laptop CPU); §14 shows the CUDA path lost nothing. §7 to
+> §10 are the steps that led there. §15 and §16: why the `cpu` mode installs PoCL 7.2, not
+> PyPI's 3.0.
+> **Measured:** 2026-11-13 to 2026-11-16, and 2026-11-26 for §17. A WSL2 laptop with an RTX 4080
+> Laptop (12 GB) and an i7-13800H: CUDA, PoCL 3.0 and 7.2 (CPU and CUDA drivers), Oclgrind
+> 21.10, and Intel SDE 10.13 for §15. Colab L4s with NVIDIA's driver 580.82 (OpenCL 3.0) for §8,
+> §9, §10 and §12. An Athena A100-SXM4-40GB with NVIDIA's driver 595.71.05 for §17.
 > **Rule lives in:** `cpp/src/gpu_api.hpp` (the socket), `cpp/src/gpu_cuda.cpp` and
 > `cpp/src/gpu_opencl.cpp` (the plugs), `cpp/kernels/bcp.cl` (the kernels).
 > **Gated by:** `tests/engine/test_opencl_backend.py`, and every `engine` test under
@@ -202,6 +204,8 @@ buffer at 4 bytes per variable. CUDA run at that batch keeps 0.86 to 0.90 of its
 
 **Kept as is (decided 2026-11-15).** Two ways past the gap are untried: the trail in more than
 one buffer, and the probe queue (issue 58), after which the batch matters little (§10).
+*2026-11-26: both are built. The row state is held in pieces (§17), and on formulas past one
+buffer the queue's rows were still the limit's: 1.55× on 16 SAT Competition formulas.*
 
 Data, scripts and logs: `$GPAP_RESULTS/opencl_l4_perf_20261115/`.
 
@@ -293,3 +297,98 @@ AVX-512 processor it passes the WAVE tests with its default settings (§15).
 conda-forge, and `env cpu` sets nothing else.
 
 Data and logs: `$GPAP_RESULTS/pocl_avx512_20261116/`.
+
+## 17. The row state in pieces (2026-11-26, issue 68, Athena A100)
+
+**What changed.** A device limits one buffer's size, and NVIDIA's limit is a quarter of the
+card, so the OpenCL batch was the rows one buffer holds of the widest per-row buffer, often far
+below what memory holds (§12). The row state (packed words, bitmap, trail) is now allocated as
+row buffers (`Gpu::alloc_rows`), which the plug holds in up to as many buffers of whole rows as
+it takes to hold the whole device, at most 16 (4 on NVIDIA). A kernel takes every piece and
+finds a row's piece once, before any loop. Every other buffer stays one buffer under the limit:
+a caller's per-row buffers bound the batch at one buffer's rows, a readout slice and a queued
+launch's job matrix are cut to fit. The Triton kernels and the CUDA plug are unchanged.
+
+Two costs showed on the first runs and were removed. A 64-bit division to find a row's piece
+cost 8 to 19% on chunked sweeps whose batch did not change, where a row is one short probe and
+every reset's broadcast pays it once per work item: the piece is now found by compares the
+compiler unrolls. The kernels built for four pieces still cost 2 to 9% there, so the plug
+builds bcp.cl twice when it first opens the device: for one piece, which every launch whose row
+buffers are each one buffer runs, and for the device's pieces (a device where that build fails
+takes one piece).
+
+**Same answers.** On the final code: on the A100 (NVIDIA's driver 595.71.05) the host
+suite (664 passed), CUDA (892 passed, 1 skipped), NVIDIA's OpenCL (735 passed, 158 skipped) and
+the pieces and backend tests three more times (45 passed each); on the laptop PoCL 7.2's CPU
+driver (CI's selection, 369 passed) and Oclgrind (the pieces and backend tests, 26 passed, no
+report). `tests/engine/test_opencl_pieces.py` lowers the limit (`GPAP_OPENCL_MAX_BUFFER`) until
+a batch spans many pieces and compares every answer with the same calls in one buffer; planted
+bugs in the kernels' piece arithmetic, the plug's transfers, its kernel-argument marks and slots
+and its choice of program each fail it. Its children run in processes of their own, and
+Oclgrind empties its report whenever a process creates a context, so each child writes a report
+of its own, which the test reads: a planted off-by-one in the piece arithmetic is reported
+there as an invalid write. Every rate comparison below also compared the conflicts of the first
+16,384 tuples across the arms: identical in all of them.
+
+**Probing on the queue** (the default; `$GPAP_RESULTS/rowpieces_20261126/`, `perf68.py`). The
+16 SAT Competition 2024 formulas where the one-buffer bound left OpenCL's queue fewer rows than
+memory, estimated from the census of issue 68. Random tuples of the free literals, width 1 and
+2, an 8 s budget after a 1 s warm-up, OpenCL main against the branch and CUDA (branch) beside,
+2 runs each alternated (dev profile); medians:
+
+| formula | long clauses | OpenCL rows, main → branch | branch / main (w1, w2) | branch / CUDA (w1, w2) |
+|---|---:|---|---|---|
+| REGRandom-K4-L3-Seed40 | 11.15M | 237 → 733 | 2.90, 2.70 | 0.95, 0.93 |
+| test_v7_r17_vr5_c1_s25451 | 1.56M | 1,694 → 3,794 | 1.22, 1.26 | 0.82, 0.86 |
+| bmc_QICE_snp_vld_30 | 9.50M | 279 → 488 | 1.43, 1.42 | 0.56, 0.54 |
+| Timetable_C_392_E_62_Cl_26_S_28 | 1.36M | 1,951 → 4,096 | 1.34, 1.34 | 1.01, 0.92 |
+| REGRandom-K4-L2-Seed35 | 2.79M | 949 → 2,925 | 2.60, 2.25 | 0.96, 0.96 |
+| g2-T93.2.1 | 6.72M | 394 → 789 | 1.68, 1.04 | 0.66, 0.41 |
+| circuit_32in32out_with_500gates | 2.02M | 1,314 → 4,058 | 2.12, 2.08 | 0.44, 0.50 |
+| FmlaEquivChain_4_8_8 | 1.87M | 1,419 → 3,810 | 1.26, 1.20 | 1.01, 1.03 |
+| oisc-subrv-sll-nested-11 | 17.46M | 151 → 324 | 2.05, 2.01 | (a few thousand tuples) |
+| hwmcc17miters-oski15a08b00s | 1.72M | 1,539 → 2,507 | 1.30, 1.21 | 0.81, 0.91 |
+| T105.2.0 | 5.97M | 443 → 884 | 1.82, 1.59 | 0.69, 0.63 |
+| Nb13T165 | 3.45M | 767 → 1,662 | 1.25, 1.20 | 0.96, 0.98 |
+| hwmcc17miters-6s281b35 | 6.67M | 397 → 916 | 2.13, 2.10 | 0.75, 0.76 |
+| Kakuro-easy-097 | 16.65M | 159 → 488 | 2.39, 2.40 | 0.77, 0.78 |
+| spg_200_316 | 1.59M | 1,663 → 4,096 | **0.63, 0.54** | 0.23, 0.12 |
+| 64_25 | 4.08M | 547 → 886 | 1.44, 1.05 | 0.62, 0.47 |
+
+The branch over main: geometric mean **1.55×** over the 32, from 1.04 to 2.90 on 15 of the 16
+formulas. Main's rows were bounded by one buffer on all 16, the branch's by memory, or by the
+queue's 4,096 rows where OpenCL cannot say how many the device runs.
+
+**spg_200_316 is the exception, and an OpenCL one.** Pinning the queue's rows on the branch
+(width 1, then 2): 3,072 rows 2.75M and 0.42M tuples/s, 3,456 3.35M and 0.48M, 3,840 3.41M and
+0.53M, 4,096 1.15M and 0.57M; 4,096 rows with a 5 GiB limit (5 smaller pieces of the packed
+words, 2 of the trail) 2.79M and 0.57M; main at 1,663 rows 1.81M and 1.06M. CUDA at the same
+3,072 and 4,096 rows runs 3.0M at width 1 and 3.4M to 3.8M at width 2. So at width 2 NVIDIA's OpenCL queue slows on
+this formula once about 3,000 rows run, and at width 1 only at 4,096 rows in the default
+layout; the pieces themselves cost nothing there (3,072 rows in 4 pieces ran as in 2). No
+smaller row count is a general fix: at 2,048 rows `circuit_32in32out` and
+`REGRandom-K4-L2` run 0.67 and 0.75 of their memory batch (campaign `r68_diag`). Not explained;
+open as GitHub issue 89.
+
+**Chunks** (`GPAP_QUEUE=0`, the path of checks that read row state), 11 cells of
+`relaxed_20261126/cnf/`: where main's batch was bound by one buffer (the `seq` and `hw` cells,
+`epfl_mem_ctrl`) the branch's is bound by memory, at 1.01 to 1.45× main's rate (b14 1.41 and
+1.40, b15 1.45 and 1.31); where the cap bound both (`comb_c6288`, `texasifetch1p8`,
+`ProcessBean`), 1.00 but for `comb_c6288` at width 1: 0.94 in each of three campaigns (1.00 at
+width 2), though it runs the one-piece kernels, which compute as main's do; the cause is not
+found. Geometric mean 1.10×.
+
+OpenCL against CUDA on the queue is now 0.72 (geometric mean, 0.47 on main): what is left is
+the kernel on these formulas, not the rows.
+
+**Bigger formulas.** The row state no longer bounds the batch at one buffer on a device whose
+total is at most 16 times its limit. In order, what stops a bigger formula next: the packed
+envelope (issue 49: 2N up to 2^24, 8.4M variables, with clauses up to 255 literals); the memory
+a row takes (issue 50: the trail is its largest term on many formulas); one row in one piece
+(4 bytes a long clause: 1.4 billion on an L4); and the formula's own buffers, still one buffer
+each: the occurrence lists at 4 bytes an entry (1.47 billion on an L4, 1 billion on a T4), under
+the int32 CSR's 2^31 on every card, where a formula leaves room for about ten rows.
+
+Data, scripts and logs: `$GPAP_RESULTS/rowpieces_20261126/` (campaigns `r68_smoke`, `r68_main`,
+`r68_diag`, `r68_final`, `r68_last2`; the rates above are `r68_final`'s unless marked, and
+`r68_last2` ran the suites and six of them again on the final code, within 3% of them).
