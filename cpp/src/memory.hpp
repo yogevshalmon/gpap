@@ -134,7 +134,12 @@ struct SizeRequest {
     int64_t memory_fixed = 0;
     int32_t cap = 0;            /* the batch cap; <= 0: none */
     int64_t max_buffer = 0;     /* the device's one-buffer limit; 0: none */
-    int64_t widest = 1;         /* the widest per-row buffer, which max_buffer bounds */
+    /* The two kinds of per-row buffer max_buffer bounds. The row state (packed words, bitmap,
+     * trail) is held in ROW BUFFERS, which a plug may split into up to `pieces` buffers of whole
+     * rows (Gpu::alloc_rows); every other per-row buffer is one buffer. */
+    int64_t widest = 1;         /* the widest per-row buffer held whole: one buffer's rows */
+    int64_t widest_rows = 1;    /* the widest row-state row: `pieces` buffers' rows */
+    int64_t pieces = 1;         /* GpuMemory::max_pieces; <= 1: one buffer */
 };
 
 struct Sizing {
@@ -146,8 +151,10 @@ struct Sizing {
 
 /* THE batch rule. Each memory bound that applies gives rows = (its bytes - the call's fixed
  * bytes) / per-row bytes; the batch is the smallest, then the batch cap, then the one-buffer
- * limit. The bound reported is the one that set it; at a tie the cap, then LIMIT, GRANT and
- * MEMORY, so "CAP" means more memory would not raise the batch. Pure: no device, no ledger. */
+ * limit: the rows `pieces` buffers hold of the widest row-state row, and the rows one buffer
+ * holds of the widest buffer kept whole. The bound reported is the one that set it; at a tie
+ * the cap, then LIMIT, GRANT and MEMORY, so "CAP" means more memory would not raise the batch.
+ * Pure: no device, no ledger. */
 Sizing size_rows(const SizeRequest &r);
 
 }  // namespace gpap

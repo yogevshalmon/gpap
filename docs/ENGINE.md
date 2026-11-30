@@ -273,7 +273,9 @@ cap       = 64 · resident warps                   (262,144 where they are unkno
 
 Each bound's bytes, less what the call allocates once (a queued call's launch buffers, for its
 own sets and its widest set), divided by the bytes of a row, gives its rows; the batch is the
-smallest, then the cap, then the device's one-buffer limit (OpenCL). `gpap_engine_batch_bound`
+smallest, then the cap, then the device's one-buffer limit (OpenCL: the rows one buffer holds
+of a per-row buffer kept whole, and of the row state the rows of as many buffers as the plug
+splits it into; [OPENCL.md](OPENCL.md)). `gpap_engine_batch_bound`
 (Python `batch_bound`) says which one set it. Every bound also counts what a call allocates
 after it is sized: selected-row lists, soundness flags, the smallest readout slice, pair masks
 (`exact_terms` in `cpp/src/engine.cpp`); a readout slice then grows only into the room the bound

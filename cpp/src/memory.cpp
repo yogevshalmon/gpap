@@ -333,10 +333,14 @@ Sizing size_rows(const SizeRequest &r) {
         best.rows = r.cap;
         best.bound = GPAP_BOUND_CAP;
     }
-    /* Each per-row buffer holds `rows` rows, so the widest one bounds them; 0 means one row's
-     * widest buffer is already past the device's limit. */
+    /* Each per-row buffer holds `rows` rows: one held whole bounds them at the rows one buffer
+     * holds, the row state at the rows its pieces hold (a piece holds whole rows, so a row
+     * never spans two). 0 means one row is already past the device's limit. */
     if (r.max_buffer > 0 && best.rows > 0) {
-        const int64_t fit = r.max_buffer / std::max<int64_t>(r.widest, 1);
+        const int64_t whole = r.max_buffer / std::max<int64_t>(r.widest, 1);
+        const int64_t split = std::max<int64_t>(r.pieces, 1) *
+                              (r.max_buffer / std::max<int64_t>(r.widest_rows, 1));
+        const int64_t fit = std::min(whole, split);
         if (fit < best.rows) {
             best.rows = fit;
             best.bound = GPAP_BOUND_BUFFER;
