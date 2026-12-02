@@ -8,6 +8,7 @@ chunked sweeps report, in the same order. `GPAP_QUEUE=0` is the chunked sweep.
 Each test also asserts that the queue ran (`queue_stats`): two chunked sweeps agree trivially.
 """
 import itertools
+import os
 import random
 import subprocess
 
@@ -122,7 +123,13 @@ def test_queued_sweep_reports_the_reference_and_restores_every_row(monkeypatch, 
 
 def _host_slice_lits() -> int:
     """How many literals the host draws from a sweep's source at a time while it fills a
-    queued launch (gpap::kQueueHostSliceLits), read off the block rule's driver."""
+    queued launch (gpap::kQueueHostSliceLits), read off the block rule's driver. Under Oclgrind
+    (docs/OPENCL.md) the tests that need it skip: their launch of two slices' sets takes more
+    memory to simulate than a laptop has, and what they check, the slicing, is host code, which
+    they check on every other device."""
+    if os.environ.get("OCLGRIND_LOG"):
+        pytest.skip("a launch of two host slices' sets is past what Oclgrind simulates in a "
+                    "laptop's memory; the slicing is host code, checked on every other device")
     driver = example_binary("gpap_test_queue_blocks")
     need_binary(driver)
     out = subprocess.run([str(driver), "--constants"], capture_output=True, text=True,
