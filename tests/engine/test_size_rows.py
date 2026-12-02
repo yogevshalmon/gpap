@@ -130,10 +130,10 @@ def test_no_bound_is_no_batch():
 
 
 def test_the_row_state_spans_pieces_and_a_buffer_kept_whole_does_not():
-    """Issue 68: on a device that limits one buffer, the row state (packed words, bitmap, trail)
-    may span `pieces` buffers of whole rows, so it bounds the batch at pieces times the rows one
-    buffer holds; a buffer kept whole (the caller's per-row buffers) still bounds it at one
-    buffer's rows. A row-state row wider than one buffer fits no row, and memory still binds
+    """Issue 68: on a device that limits one buffer, the row buffers (packed words, trail) may
+    span `pieces` buffers of whole rows, so they bound the batch at pieces times the rows one
+    buffer holds; a buffer kept whole (the bitmap, the caller's per-row buffers) still bounds it
+    at one buffer's rows. A row-state row wider than one buffer fits no row, and memory still binds
     first where it leaves fewer rows."""
     common = {"per_row": 10, "memory": 10_000, "max_buffer": 40}
     out = _rule({**common, "widest_state": 10, "pieces": 4},

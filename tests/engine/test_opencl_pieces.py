@@ -20,6 +20,19 @@ from tests.conftest import REPO_ROOT
 
 pytestmark = pytest.mark.opencl
 
+def _promised(c, p, a=None) -> list:
+    """What a check promises (gpap.h, gpap_check_sets): every conflict flag, and the implied
+    count and assignment of each set that did not conflict. On a set that conflicted those are a
+    snapshot of where propagation stopped, which the batch may move, so they are masked out."""
+    import numpy as np
+
+    keep = ~np.asarray(c, dtype=bool)
+    out = [np.asarray(c).astype(int).tolist(), np.where(keep, p, -1).tolist()]
+    if a is not None:
+        out.append(np.where(keep[:, None], a, -1).astype(int).tolist())
+    return out
+
+
 # A row of the first formula below: 4 bytes a long clause (677) in the packed words, 4 a variable
 # in the trail. Under this limit a piece holds six packed rows and fifteen trail rows, so a batch
 # of 91 spans sixteen packed pieces, the last of one row, and every other buffer stays under it.
@@ -78,13 +91,16 @@ def _main_workload(mode: str, shift: int) -> dict:
         off.append(len(lits))
     lits, off = np.array(lits, np.int32), np.array(off, np.int64)
     c, p, a, _ = e.check_sets(lits, off, assignments=True)
-    out["check"] = [c.astype(int).tolist(), p.tolist(), a.astype(int).tolist()]
+    out["check"] = _promised(c, p, a)
+    launches = e.queue_stats()[0]
     c, p, _, _ = e.check_sets(lits, off)
-    out["check_queued"] = [c.astype(int).tolist(), p.tolist()]
+    out["check_queued"] = _promised(c, p)
+    out["check_queued_launches"] = e.queue_stats()[0] - launches
     # Small enough for the Oclgrind selection (docs/OPENCL.md), past the queue's rows.
+    launches = e.queue_stats()[0]
     with e.probe_combinations(e.free_literals()[:48], 2) as sweep:
         out["probe2"] = sweep.conflicts().tolist()
-    out["queue_mode"] = e.queue_mode()
+    out["probe2_launches"] = e.queue_stats()[0] - launches
 
     # The calls that copy row 0 out of the row state into the baseline while it is in pieces:
     # units folded into the flush, then clauses added; the baseline and a check on it after each.
@@ -96,7 +112,7 @@ def _main_workload(mode: str, shift: int) -> dict:
     e.add_clauses([[int(free[2]), int(free[3]), -int(free[4])]])
     out["flushed_added"] = e.flushed_assignment().astype(int).tolist()
     c, p, _, _ = e.check_sets(lits, off)
-    out["check_after"] = [c.astype(int).tolist(), p.tolist()]
+    out["check_after"] = _promised(c, p)
     return out
 
 
@@ -125,7 +141,7 @@ def _wide_workload(mode: str, shift: int) -> dict:
         lits += s
         off.append(len(lits))
     c, p, a, _ = e.check_sets(np.array(lits, np.int32), np.array(off, np.int64), assignments=True)
-    out["check"] = [c.astype(int).tolist(), p.tolist(), a.astype(int).tolist()]
+    out["check"] = _promised(c, p, a)
     return out
 
 
@@ -149,8 +165,57 @@ def _queue_workload(mode: str, shift: int) -> dict:
         off.append(len(lits))
     c, p, _, _ = e.check_sets(np.array(lits, np.int32), np.array(off, np.int64))
     return {"n": len(off) - 1, "width": max(b - a for a, b in zip(off, off[1:])),
-            "conflict": c.astype(int).tolist(), "propagated": p.tolist(),
-            "queue_mode": e.queue_mode(), "launches": list(e.queue_stats())}
+            "check": _promised(c, p), "queue_mode": e.queue_mode(),
+            "launches": list(e.queue_stats())}
+
+
+WIDE = (5, 10, 20, 50)
+
+
+def _wide_sets_workload(mode: str, shift: int) -> dict:
+    """Probe tuples and assumption sets of 5 to 50 literals on a formula with a planted model:
+    per width, 600 tuples of distinct variables, half the model's literals (which never
+    conflict) and half random, probed, checked flags-only, and checked with every row's
+    assignment read back. The launches of each queued call are counted."""
+    import random
+
+    import numpy as np
+
+    from gpap.engine import _core
+    from tests.support import random_cnf
+
+    rng = random.Random(71)
+    nv = 240
+    model = [v if rng.random() < 0.5 else -v for v in range(1, nv + 1)]
+    clauses = [c if any(lit == model[abs(lit) - 1] for lit in c)
+               else [model[abs(c[0]) - 1]] + c[1:]
+               for c in random_cnf(rng, nv, 900, kmin=2, kmax=5)]
+    e = _core.Engine(_core.Formula.from_clauses(nv, clauses), mode=mode, force_shift=shift)
+    out = {"n": 600, "launches": {}}
+    for k in WIDE:
+        sets = []
+        for i in range(out["n"]):
+            vs = rng.sample(range(1, nv + 1), k)
+            sets.append([model[v - 1] if i % 2 else (v if rng.random() < 0.5 else -v)
+                         for v in vs])
+        rng.shuffle(sets)
+        tuples = np.array(sets, np.int32)
+        before = e.queue_stats()
+        with e.probe_tuples(tuples) as sweep:
+            out[f"probe{k}"] = sweep.conflicts().tolist()
+        after = e.queue_stats()
+        out["launches"][f"probe{k}"] = [after[0] - before[0], after[1] - before[1]]
+        lits = tuples.reshape(-1)
+        off = np.arange(out["n"] + 1, dtype=np.int64) * k
+        before = e.queue_stats()
+        c, p, _, _ = e.check_sets(lits, off)
+        after = e.queue_stats()
+        out["launches"][f"check{k}"] = [after[0] - before[0], after[1] - before[1]]
+        out[f"check{k}"] = _promised(c, p)
+        out[f"chunk{k}"] = e.check_chunk_size(out["n"], k)
+        c, p, a, _ = e.check_sets(lits, off, assignments=True)
+        out[f"check{k}_rows"] = _promised(c, p, a)
+    return out
 
 
 def _child(args: list, limit: "int | str | None", tmp_path,
@@ -164,17 +229,19 @@ def _child(args: list, limit: "int | str | None", tmp_path,
     it found, and its own findings with the next child's."""
     env = dict(os.environ, GPAP_BACKEND="opencl", PYTHONPATH=str(REPO_ROOT),
                GPAP_QUEUE_WATCHDOG="0")
-    for name in ("GPAP_KERNEL", "GPAP_QUEUE", "GPAP_CLEAN", "GPAP_MEM_LIMIT",
-                 "GPAP_OPENCL_MAX_BUFFER"):
-        env.pop(name, None)
+    for switch in ("GPAP_KERNEL", "GPAP_QUEUE", "GPAP_CLEAN", "GPAP_MEM_LIMIT",
+                   "GPAP_OPENCL_MAX_BUFFER"):
+        env.pop(switch, None)
     if limit:
         env["GPAP_OPENCL_MAX_BUFFER"] = str(limit)
     report = None
     if env.get("OCLGRIND_LOG"):
         report = tmp_path / f"oclgrind-{name}.log"
         env["OCLGRIND_LOG"] = str(report)
+    # A hung child (a planted off-by-one can deadlock PoCL) fails in minutes, not a quarter hour,
+    # off Oclgrind, which runs a child many times slower.
     p = subprocess.run([sys.executable] + args, cwd=REPO_ROOT, env=env, capture_output=True,
-                       text=True, timeout=900)
+                       text=True, timeout=900 if report is not None else 180)
     if report is not None and report.exists() and report.stat().st_size:
         pytest.fail(f"Oclgrind reported in {name}:\n" + report.read_text()[:3000])
     return p
@@ -191,7 +258,8 @@ def _run(workload: str, mode: str, shift: int, limit: "int | None", tmp_path) ->
 @pytest.mark.parametrize("shift", [16, 8])
 def test_row_buffers_in_pieces_answer_as_one_buffer(mode, shift, tmp_path):
     """Under a limit that holds a few rows a buffer, every call answers as it does in one
-    buffer: flags, implied counts, assignments, every packed word of every row (so every piece
+    buffer: flags, implied counts, assignments (a check's where its set did not conflict, all
+    that gpap.h promises when the batch differs), every packed word of every row (so every piece
     boundary is read, and a last piece of one row), the CLEAN restore, selections and soundness,
     the chunked check with its assignments, the flags-only check and a width-2 probe sweep,
     which run on the queue under the limit, and the baseline after units are folded in and
@@ -204,9 +272,9 @@ def test_row_buffers_in_pieces_answer_as_one_buffer(mode, shift, tmp_path):
     assert 91 > 3 * split["rows_per_buffer"]
     # Under the limit the queue has fewer rows than the sweep has sets, so it runs there; with
     # its batch in one buffer the sweep has fewer sets than the queue's rows and runs in chunks.
-    assert split["queue_mode"] is not None
+    assert split["check_queued_launches"] > 0 and split["probe2_launches"] > 0, split
     for key in whole:
-        if key in ("auto_batch", "queue_mode"):
+        if key in ("auto_batch", "check_queued_launches", "probe2_launches"):
             continue                     # the batch, and with it the path, differ: the answers not
         assert split[key] == whole[key], key
     assert 0 < whole["complete"] < 91 and whole["unsound"] == 0
@@ -239,9 +307,33 @@ def test_the_queues_job_blocks_are_cut_to_one_buffer(mode, tmp_path):
     assert split["queue_mode"] is not None
     assert split["launches"] == [-(-split["n"] // per_launch), split["n"]]
     assert split["launches"][0] > 1
-    for key in ("conflict", "propagated"):
-        assert split[key] == whole[key], key
-    assert 0 < sum(whole["conflict"]) < whole["n"]
+    assert split["check"] == whole["check"]
+    assert 0 < sum(whole["check"][0]) < whole["n"]
+
+
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_wide_probes_and_checks_answer_as_one_buffer(mode, tmp_path):
+    """Probe tuples and assumption sets of 5, 10, 20 and 50 literals under the limit: each queued
+    launch holds as many as one buffer of their literals takes (81 at 50 literals), so a
+    sweep or a flags-only check runs in exactly ceil(n / (limit / (4 bytes x the width)))
+    launches; a chunked check's batch is what one buffer of its decision matrix holds (8 bytes a
+    literal: 40 rows at 50), and it reads every row's assignment back across the pieces; and
+    every answer the check promises is the one given in one buffer. The planted model's half
+    never conflicts and some of the random half does, at every width."""
+    split = _run("wide_sets", mode, 16, LIMIT, tmp_path)
+    whole = _run("wide_sets", mode, 16, None, tmp_path)
+    n = split["n"]
+    assert split["chunk50"] == LIMIT // (8 * 50)         # the decision matrix sets the batch
+    for k in WIDE:
+        per_launch = LIMIT // (4 * k)
+        for call in (f"probe{k}", f"check{k}"):
+            assert split["launches"][call] == [-(-n // per_launch), n], (call, split["launches"])
+        assert split[f"chunk{k}"] <= LIMIT // (8 * k), (k, split[f"chunk{k}"])
+        for key in (f"probe{k}", f"check{k}", f"check{k}_rows"):
+            assert split[key] == whole[key], key
+        conflicts = sum(whole[f"check{k}"][0])
+        assert 0 < conflicts <= n // 2, (k, conflicts)
+        assert len(whole[f"probe{k}"]) == conflicts
 
 
 def test_a_buffer_past_the_limit_is_refused_as_memory_with_the_limit_named(tmp_path):
@@ -266,6 +358,47 @@ def test_a_buffer_past_the_limit_is_refused_as_memory_with_the_limit_named(tmp_p
     assert "past the 4096 bytes this device allows in one buffer" in p.stdout, p.stdout
 
 
+@pytest.mark.parametrize("chunk", [0, 100])
+def test_a_set_wider_than_one_buffer_is_refused_before_any_launch(chunk, tmp_path):
+    """A queued launch's job matrix is one buffer, so a check whose widest set alone passes the
+    limit can never run that set. It is refused before any set runs, whether the batch is the
+    engine's or pinned (which skips the chunk sizing), not after the narrower sets before it ran,
+    and the engine answers the next call."""
+    code = (
+        "import random\n"
+        "import numpy as np\n"
+        "from gpap.engine import _core\n"
+        "from tests.support import random_assumptions, random_cnf\n"
+        "rng = random.Random(72)\n"
+        "e = _core.Engine(_core.Formula.from_clauses(240, random_cnf(rng, 240, 900, kmin=2,"
+        " kmax=5)))\n"
+        "sets = random_assumptions(rng, 240, 3000, wmax=4)\n"
+        "sets[1500] = [1] * 5000\n"
+        "lits = np.array([x for s in sets for x in s], np.int32)\n"
+        "off = np.cumsum([0] + [len(s) for s in sets]).astype(np.int64)\n"
+        "try:\n"
+        f"    e.check_sets(lits, off, chunk={chunk})\n"
+        "except _core.GpapMemoryError as ex:\n"
+        "    print('refused:', ex)\n"
+        "print('launches:', list(e.queue_stats()))\n"
+        "c, p, _, _ = e.check_sets(lits[:off[1500]], off[:1501])\n"
+        "print('after:', int(c.sum()), len(c))\n"
+    )
+    p = _child(["-c", code], LIMIT, tmp_path, f"wide-set-{chunk}")
+    assert p.returncode == 0, p.stderr[-2000:]
+    assert "refused:" in p.stdout and "allows in one buffer" in p.stdout, p.stdout
+    assert "launches: [0, 0]" in p.stdout, p.stdout
+    assert "after:" in p.stdout and p.stdout.split("after:")[1].split()[1] == "1500", p.stdout
+
+
+def test_each_child_writes_an_oclgrind_report_of_its_own(monkeypatch, tmp_path):
+    """Under Oclgrind each child's report is a file named for that child, so a finding names the
+    child that made it and no child's report is another's (_child)."""
+    monkeypatch.setenv("OCLGRIND_LOG", str(tmp_path / "parent.log"))
+    p = _child(["-c", "import os; print(os.environ['OCLGRIND_LOG'])"], None, tmp_path, "who")
+    assert p.stdout.strip() == str(tmp_path / "oclgrind-who.log"), p.stdout
+
+
 def test_a_malformed_limit_is_an_error(tmp_path):
     """GPAP_OPENCL_MAX_BUFFER is bytes: anything else fails the device listing, never runs
     unlimited."""
@@ -275,5 +408,6 @@ def test_a_malformed_limit_is_an_error(tmp_path):
 
 
 if __name__ == "__main__":
-    work = {"main": _main_workload, "wide": _wide_workload, "queue": _queue_workload}[sys.argv[1]]
+    work = {"main": _main_workload, "wide": _wide_workload, "queue": _queue_workload,
+            "wide_sets": _wide_sets_workload}[sys.argv[1]]
     print(json.dumps(work(sys.argv[2], int(sys.argv[3]))))

@@ -27,18 +27,20 @@
  *         prm[6 + i]       the i-th scalar of the Triton signature
  *     The buffers of the Triton signature follow, in its order.
  *   * A ROW BUFFER MAY COME IN PIECES. A device limits one buffer's size, and the row state
- *     (packed words, bitmap, trail: K rows each) may be larger, so the plug holds each of them
- *     in up to GPAP_PIECES buffers of whole rows (Gpu::alloc_rows, cpp/src/gpu_api.hpp). Such an
- *     argument is GPAP_PIECES parameters (GPAP_ROW_PARAMS); the kernel gathers them with their
- *     rows per piece (GPAP_ROW_SET) and finds a row's piece once, through gpap_row, before any
- *     loop. A kernel takes at most three row buffers, and the plug's kernel list marks the same
- *     arguments (`kSpecs` in gpu_opencl.cpp; tests/engine/test_opencl_backend.py checks the two
- *     agree). Its other arguments that index rows (flags, counters) are one buffer each. The
- *     plug compiles this file for one piece, which every launch whose row buffers are each one
- *     buffer runs, and on a device that takes more, for its pieces too. With one piece gpap_row
- *     is the base plus the row's offset and the struct folds away: the code it compiles to was
- *     checked against the kernels' before the split (docs/findings/OPENCL_FINDINGS.md §18). The
- *     Triton kernels index one buffer: CUDA sets no such limit.
+ *     (K rows each) may be larger, so the plug may hold a row buffer in up to GPAP_PIECES
+ *     buffers of whole rows (Gpu::alloc_rows, cpp/src/gpu_api.hpp). The engine splits the packed
+ *     words and the trail; the bitmap, narrower than a sixteenth of a trail row, comes as one
+ *     piece. Such an argument is GPAP_PIECES parameters (GPAP_ROW_PARAMS); the kernel gathers
+ *     them with their rows per piece (GPAP_ROW_SET) and finds a row's piece once, through
+ *     gpap_row, before any loop. A kernel takes at most three row buffers, and the plug's
+ *     kernel list marks the same arguments (`kSpecs` in gpu_opencl.cpp;
+ *     tests/engine/test_opencl_backend.py checks the two agree). Its other arguments that index
+ *     rows (flags, counters) are one buffer each. The plug compiles this file for one piece,
+ *     which every launch whose row buffers are each one buffer runs, and on a device that takes
+ *     more, for its pieces too. With one piece gpap_row is the base plus the row's offset and
+ *     the struct folds away: the code it compiles to was checked against the kernels' before the
+ *     split (docs/findings/OPENCL_FINDINGS.md §18). The Triton kernels index one buffer: CUDA
+ *     sets no such limit.
  *   * EVERY LAUNCH IS ONE-DIMENSIONAL. A row-x-column kernel numbers its work items
  *     row * blocks + block (GPAP_GRID_ITEM), because a second launch dimension is limited to
  *     65,535 groups on implementations built over CUDA, and a batch has more rows than that.

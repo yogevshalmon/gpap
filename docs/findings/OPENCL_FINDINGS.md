@@ -13,11 +13,12 @@
 > §18. A WSL2 laptop with an RTX 4080
 > Laptop (12 GB) and an i7-13800H: CUDA, PoCL 3.0 and 7.2 (CPU and CUDA drivers), Oclgrind
 > 21.10, and Intel SDE 10.13 for §15. Colab L4s with NVIDIA's driver 580.82 (OpenCL 3.0) for §8,
-> §9, §10 and §12. An Athena A100-SXM4-40GB with NVIDIA's driver 595.71.05 for §17.
+> §9, §10 and §12. An Athena A100-SXM4-40GB with NVIDIA's driver 595.71.05 for §17 and §18.
 > **Rule lives in:** `cpp/src/gpu_api.hpp` (the socket), `cpp/src/gpu_cuda.cpp` and
 > `cpp/src/gpu_opencl.cpp` (the plugs), `cpp/kernels/bcp.cl` (the kernels).
-> **Gated by:** `tests/engine/test_opencl_backend.py`, and every `engine` test under
-> `GPAP_BACKEND=opencl` (in CI on PoCL's CPU driver, with no NVIDIA driver).
+> **Gated by:** `tests/engine/test_opencl_backend.py`, `tests/engine/test_opencl_pieces.py`, and
+> every `engine` test under `GPAP_BACKEND=opencl` (in CI on PoCL's CPU driver, with no NVIDIA
+> driver).
 
 Origin: running entailed-clause mining inside a host that loads OpenCL C source and cannot load
 Triton's binaries. [PORTABILITY.md](PORTABILITY.md) §6 had proposed the interface.
@@ -390,7 +391,7 @@ the kernel on these formulas, not the rows.
 total is at most 16 times its limit. In order, what stops a bigger formula next: the packed
 envelope (issue 49: 2N up to 2^24, 8.4M variables, with clauses up to 255 literals); the memory
 a row takes (issue 50: the trail is its largest term on many formulas); one row in one piece
-(4 bytes a long clause: 1.4 billion on an L4); and the formula's own buffers, still one buffer
+(4 bytes a long clause: 1.47 billion on an L4); and the formula's own buffers, still one buffer
 each: the occurrence lists at 4 bytes an entry (1.47 billion on an L4, 1 billion on a T4), under
 the int32 CSR's 2^31 on every card, where a formula leaves room for about ten rows.
 
@@ -406,7 +407,8 @@ them).
 595.71.05) turned each of the 21 kernels of the one-piece build into PTX with main's
 instruction mix and register count, and no stack: with one piece `gpap_row` is the base pointer
 plus the row's offset, and its struct folds away. The builds for four and sixteen pieces add the
-compares and some registers (the queue's WAVE kernel: 64 registers and 8 bytes of stack at four).
+compares and, in some kernels, registers; the queue's WAVE kernel keeps main's 64 registers and
+spills 8 bytes to the stack at four.
 So `comb_c6288`'s 0.94 at width 1 (§17) was not the code: in six alternated runs of three
 timings each the branch ran 0.993 of main at width 1 and 1.001 at width 2, and both arms' runs
 spread from 65M to 77M tuples a second at width 1. (Campaign `r68_why`, `scripts/ptx68.py`.)
@@ -445,13 +447,15 @@ branch with the fixes above, on the A100 of §17:
   passed, 159 skipped), and the pieces and backend tests three more times (48 passed each).
   Every comparison below found the same conflicts in every arm.
 - Without a time budget (`qt_ab.py`: random tuples of up to 8,192 free literals, a call that
-  ends on its count; 262,144 tuples and two runs, and 4,194,304 tuples and five runs on the six
-  formulas whose calls were shortest, where a stall of a few milliseconds set the median): the
+  ends on its count; 262,144 tuples, 16,384 on the four formulas past 13M clauses, and two runs,
+  and 4,194,304 tuples and five runs on the six formulas whose calls were shortest, where a
+  stall of a few milliseconds set the median): the
   branch ran **1.52×** main over the 32 cells of §17's table (geometric mean), 0.99 to 2.22;
   `spg_200_316` 1.17 at width 1 and 1.43 at width 2. OpenCL against CUDA: 0.80.
 - Under §17's 8 s budget, where §5's rule still holds launches to 50 ms: 1.53× (§17: 1.55), and
   `spg_200_316` still 0.63 and 0.54, the rule's cost. A budgeted call is freed by a stop inside
-  the kernel (issue 94), not by the pieces. OpenCL against CUDA: 0.69.
+  the kernel (issue 94), not by the pieces. OpenCL against CUDA: 0.72, main 0.47, counted over
+  all 32 cells as §17 counts it.
 - Chunks: 1.10× over §17's 22 cells. `comb_c6288` at width 1 read 0.94 again there, and 0.994
   and 1.000 in two cells of its own with the arms' order changed. Its rate at width 1 moves
   between about 64M and 77M tuples a second from run to run on both arms, while the control,
@@ -460,4 +464,5 @@ branch with the fixes above, on the A100 of §17:
   itself is not explained.
 
 Data, scripts and logs: `$GPAP_RESULTS/rowpieces_20261126/` (campaigns `r68_why`, `r68_why2`,
-`r90`, `r90b`; `scripts/athena90.sh`, `scripts/qab_cmp.py`).
+`r90`, `r90b`; `scripts/athena90.sh`, `scripts/qab_cmp.py`, and `scripts/qt_ab.py`, a copy of
+issue 89's harness).

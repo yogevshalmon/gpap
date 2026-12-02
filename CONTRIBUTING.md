@@ -158,10 +158,13 @@ The engine:
   does not list is refused by name, never replaced by another.
 - On OpenCL the packed words and the trail may be held in pieces of whole rows
   (`Gpu::alloc_rows`). A kernel's row-buffer argument is declared with `GPAP_ROW_PARAMS` in
-  `bcp.cl` and marked in the plug's `kSpecs`, at most three a kernel
-  (`test_the_plugs_row_marks_match_bcp_cls_row_parameters`), and a host transfer on one stays
-  inside a piece (the plug refuses one that crosses). One that misses either is wrong only past
-  the one-buffer limit, so it shows only under `GPAP_OPENCL_MAX_BUFFER`
+  `bcp.cl` and marked in the plug's `kSpecs`
+  (`test_the_plugs_row_marks_match_bcp_cls_row_parameters`), at most three a kernel (a
+  `static_assert`, `test_the_plugs_row_slots_and_piece_bounds_match_bcp_cl`), and a host
+  transfer on one stays inside a piece (the plug refuses one that crosses). Every other buffer
+  is one buffer under the limit: a per-row one is counted whole by the batch rule
+  (`widest_whole`) or cut to what one buffer holds (`Device::rows_in_one_buffer`). A slip there
+  is wrong only past the one-buffer limit, so it shows under `GPAP_OPENCL_MAX_BUFFER`
   (`tests/engine/test_opencl_pieces.py`).
 
 Sampling and measurement:
