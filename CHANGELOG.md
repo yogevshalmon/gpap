@@ -27,8 +27,11 @@ change does not.
   formulas (issue 68); the bitmap, always narrower, stays one buffer. Probe sweeps on 16 SAT
   Competition formulas past the limit run 1.52 times as fast on an A100 without a time budget
   (geometric mean, 0.99 to 2.22) and 1.53 times under one, where one formula, spg_200_316, stays
-  slower until a budgeted launch can stop inside the kernel; chunked sweeps 1.10 times; the same
-  results ([docs/findings/OPENCL_FINDINGS.md](docs/findings/OPENCL_FINDINGS.md) §17, §18).
+  slower until a budgeted launch can stop inside the kernel; chunked sweeps 1.10 times; probes
+  and checks of 5 to 50 literals 1.37 times; the same results. A queued call of a few
+  milliseconds on a formula with a large bitmap can run up to a quarter slower: each call copies
+  the bitmap into all of the queue's rows, which are now more
+  ([docs/findings/OPENCL_FINDINGS.md](docs/findings/OPENCL_FINDINGS.md) §17, §18).
   Every other buffer stays under the limit, the queue's job blocks and readout slices included.
   Where nothing is split, the kernels are the one-piece build, as before.
   `GPAP_OPENCL_MAX_BUFFER` lowers the limit, for tests. CUDA is unchanged.
