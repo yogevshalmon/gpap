@@ -104,10 +104,11 @@ Two sizing rules differ from CUDA, because OpenCL cannot answer the questions CU
   GPAP's own engines on the device are counted either way: what the others hold comes out of
   the total before the share is taken, so two engines never both plan on the whole device.
 - **One buffer's size.** A device limits a single allocation (`CL_DEVICE_MAX_MEM_ALLOC_SIZE`;
-  NVIDIA's is a quarter of the card). The row state (the packed words, the bitmap and the
-  trail, K rows each) is held in as many buffers of whole rows as it takes to hold the whole
-  device, at most 16, so memory sets the batch, not this limit ("row buffers" below). Every
-  other buffer is one buffer under the limit: a caller's per-row buffers (the decision matrix)
+  NVIDIA's is a quarter of the card). The packed words and the trail (K rows each) are held in
+  as many buffers of whole rows as it takes to hold the whole device, at most 16, so memory
+  sets the batch, not this limit ("row buffers" below). Every other buffer is one buffer under
+  the limit: the bitmap, which fits wherever the trail does, a caller's per-row buffers (the
+  decision matrix)
   bound the batch at the rows one buffer holds (`engine_batch` in `cpp/src/engine.cpp`), a
   readout is read in slices under it, a queued launch takes no more sets than its job matrix
   fits, and a formula whose own occurrence lists are past it is refused, with the limit in the

@@ -811,6 +811,16 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         }
         watchdog = wd[0] == '1';
     }
+    /* A launch's job matrix is one buffer (the cut below): a call whose widest set alone passes
+     * the device's one-buffer limit could never launch that set, so it is refused before any
+     * set runs, as the chunk sizing refuses a row that fits no buffer, not once the narrower
+     * sets before it have run (a pinned batch skips that sizing). */
+    if (e->dev->rows_in_one_buffer(4 * std::max<int64_t>(width, 1)) == 0) {
+        set_error("a set of %lld literals takes %lld bytes of a launch's job matrix, past the "
+                  "%lld bytes this device allows in one buffer", (long long)width,
+                  4ll * (long long)width, (long long)e->dev->max_buffer);
+        return GPAP_ERR_MEMORY;
+    }
     first_ = std::min<int64_t>(std::max<int64_t>(first_block, 1), kQueueMaxJobs);
     /* A queued row restores itself with CLEAN mode's restore, so $GPAP_CLEAN=0, the escape
      * hatch from that restore, keeps the calls in chunks on the plain kernel too. */

@@ -80,9 +80,11 @@ class Gpu {
     virtual gpap_status alloc(size_t bytes, GpuMem *out) = 0;
     /* A ROW BUFFER: `rows` rows of `row_bytes` each, row r at byte r * row_bytes, as from
      * alloc. A plug whose device limits one buffer may hold it in up to GpuMemory::max_pieces
-     * buffers of whole rows; it is still one GpuMem to every other call, each of which maps its
-     * byte range onto the pieces, and its kernels find a row's piece (the OpenCL plug and
-     * bcp.cl). Only a kernel argument written for a row buffer may take a split one. */
+     * buffers of whole rows; it is still one GpuMem to every other call, and its kernels find a
+     * row's piece (the OpenCL plug and bcp.cl). A transfer on one (zero, upload, download, copy)
+     * stays inside one piece, so the engine moves its bytes a row at a time: the OpenCL plug
+     * refuses a range across two pieces. Only a kernel argument written for a row buffer may
+     * take a split one. */
     virtual gpap_status alloc_rows(size_t rows, size_t row_bytes, GpuMem *out) {
         return alloc(rows * row_bytes, out);
     }

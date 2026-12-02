@@ -646,10 +646,9 @@ def test_the_plugs_row_marks_match_bcp_cls_row_parameters():
         # The plug fills prm[3 + j] for the j-th marked argument: the kernel must read its
         # rows per piece from that slot, and gather every row argument it declares.
         assert {n: slot_of.get(n) for n in names} == {n: j for j, n in enumerate(names)}, key
-    for key in ("fixpoint.s16.w0", "fixpoint_clean.s8.w1", "queue.s16.w1", "bcast_rows",
-                "complete_mask", "sound_rows.s8", "var_bits", "unpack_rows"):
-        assert marks[key], key
-    assert not marks["fill_i8"] and not marks["sum_i8_to"] and not marks["sum_i32_acc"]
+    unmarked = {"fill_i8", "sum_i8_to", "sum_i32_acc"}     # flags and sums: no row state
+    for key, want in marks.items():
+        assert bool(want) == (key not in unmarked), key
 
 
 def test_the_plugs_row_slots_and_piece_bounds_match_bcp_cl():
