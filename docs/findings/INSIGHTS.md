@@ -42,6 +42,13 @@ again before relying on it, or before calling the direction closed.
 
 ## Engine & memory model
 
+- **A queued call with no time budget launches full blocks (2026-12-01).** A launch waits once
+  for its slowest set, so without a budget or a kernel watchdog every launch takes the cap
+  (`kQueueMaxJobs`) and the clock decides nothing: 1.06–1.41× main on an A100 by group, up to
+  17× on `spg_200_316`. Sizing launches from counted work (ticks) to meet a time budget was
+  measured and lost: a launch's length does not follow from the work it holds. Budgeted calls
+  keep the 50 ms rule until a stop inside the kernel.
+  [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §13
 - **A WAVE row's atomics are relaxed (2026-11-26).** Triton's default fenced each one GPU-wide
   and flushed the L1; a row belongs to one program, so two barriers per propagate order its
   threads instead. The sampler runs 1.42–1.52× faster on an A100 and 1.17–1.24× on a T4 with

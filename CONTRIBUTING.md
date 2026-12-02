@@ -140,6 +140,10 @@ The engine:
   its start and trusts one claim, `packed_clean_rows`, for the packed words, so every engine path
   that dirties a row drops it; never add a second claim ([ENGINE.md](docs/ENGINE.md) §6b,
   `tests/engine/test_queue.py`).
+- A queued call with no time budget, on a device that reports no kernel watchdog, launches full
+  blocks, so its launches follow from its sets alone and repeat. Only a budget or a watchdog
+  brings the clock back, through the rule in `cpp/src/queue_blocks.hpp`
+  (`tests/engine/test_queue_blocks.py`, `tests/engine/test_queue.py`).
 - `max_tuples` is a work budget. A per-width budget must give width 1 an explicit `0`, or the
   fallback silently caps the backbone (`pipeline.STAGE1_MAX_TUPLES`).
 - Application code reads results through the selection API; the tensor accessors are copies for

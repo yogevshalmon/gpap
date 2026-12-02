@@ -334,8 +334,18 @@ int32_t cuda_resident_warps(int device) {
     return sms * (threads_per_sm / 32);
 }
 
+bool cuda_kernel_timeout(int device) {
+    CUdevice dev;
+    if (load_cuda() != GPAP_OK || g_cu.cuInit(0) != CUDA_SUCCESS) return false;
+    if (g_cu.cuDeviceGet(&dev, device) != CUDA_SUCCESS) return false;
+    int on = 0;
+    g_cu.cuDeviceGetAttribute(&on, CU_DEVICE_ATTRIBUTE_KERNEL_EXEC_TIMEOUT, dev);
+    return on != 0;
+}
+
 }  // namespace
 
-const GpuDriver kCudaDriver = {"cuda", cuda_open, cuda_memory, cuda_resident_warps};
+const GpuDriver kCudaDriver = {"cuda", cuda_open, cuda_memory, cuda_resident_warps,
+                               cuda_kernel_timeout};
 
 }  // namespace gpap

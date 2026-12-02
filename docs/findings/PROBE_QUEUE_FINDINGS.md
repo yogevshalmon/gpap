@@ -8,13 +8,15 @@
 > (§3 to §6); 2026-11-20 on a laptop's RTX 4080 (12 GB), a sample of the SAT Competition 2024
 > main track and the application gates (§10, §11); 2026-11-24 on the same laptop, the shipped
 > host side against the first one (§12). §4 to §11 ran the first host side, which §12 shows the
-> shipped one matches in every result and outruns. The OpenCL prototype of 2026-11-14 is in
-> [OPENCL_FINDINGS.md](OPENCL_FINDINGS.md) §10.
+> shipped one matches in every result and outruns; 2026-11-30 to 2026-12-02 on Athena A100s
+> (40 GB) and a Colab T4, the block rule of issue 89 (§13). The OpenCL prototype of 2026-11-14 is
+> in [OPENCL_FINDINGS.md](OPENCL_FINDINGS.md) §10.
 > **Rule lives in:** `cpp/kernels/bcp.py` (`_bcp_queue_kernel`), `cpp/kernels/bcp.cl`,
-> `cpp/src/gpap_internal.hpp` and `cpp/src/engine.cpp` (`QueuedCall`), `cpp/src/probe.cpp`
-> (`sweep_on_queue`), `cpp/src/check.cpp` (`check_on_queue`).
-> **Gated by:** `tests/engine/test_queue.py`.
-> **Record only:** §8, what was looked at and left.
+> `cpp/src/gpap_internal.hpp` and `cpp/src/engine.cpp` (`QueuedCall`), `cpp/src/queue_blocks.cpp`
+> (the block rule), `cpp/src/probe.cpp` (`sweep_on_queue`), `cpp/src/check.cpp`
+> (`check_on_queue`).
+> **Gated by:** `tests/engine/test_queue.py`, `tests/engine/test_queue_blocks.py`.
+> **Record only:** §8, what was looked at and left; §13's first part, the ticks.
 
 The design is in [ENGINE.md](../ENGINE.md) §6b. Data, drivers and logs:
 `$GPAP_RESULTS/probe_queue_20261118/`.
@@ -116,6 +118,8 @@ samples.
   grow eightfold while launches take under 50 ms and fit the deadline, which hides the fixed cost
   of §3 (§12). The first host side sized each launch from the last one's rate instead; §12 is why
   that went.
+  Since 2026-12-01 this holds only for a call with a time budget or on a device with a kernel
+  watchdog; any other call gives every launch the cap (§13).
 
 ## 6. The kernel on the queue (2026-11-20)
 
@@ -238,7 +242,8 @@ Data: `$GPAP_RESULTS/probe_queue_20261118/local/gates/`.
 
 The kernels are those of §6; the host side around them changed ([ENGINE.md](../ENGINE.md) §6b
 has the result). The bitmap has no clean claim of its own: a queued call copies it at its start,
-so `packed_clean_rows` is the one claim. Blocks follow §5, with no rate. The launch buffers come
+so `packed_clean_rows` is the one claim. Blocks follow §5, with no rate (since 2026-12-01 only
+where a budget or a watchdog bounds a call, §13). The launch buffers come
 out of the memory budget, in bytes, before the rows are sized.
 
 **The A/B.** The work of §10 on the same 36 formulas and pools of literals (the fixpoint two
@@ -271,3 +276,81 @@ would favour the first slot, about 3% faster on the cells under 0.1 s.
 
 Data: `$GPAP_RESULTS/probe_queue_20261118/design_ab_20261124/` (`design_ab2.jsonl` the shipped
 version, `design_ab.jsonl` the one of the second-block bullet, the drivers, `gates/`).
+
+## 13. Launch sizes without a clock (issue 89; 2026-11-30 to 2026-12-02, A100s and a T4)
+
+**The problem.** §5's blocks stop growing once a launch takes 50 ms. A launch waits for its
+slowest set, so where the slowest set takes about that long every launch stays near the first
+block and waits on it. Issue 89 found it on `spg_200_316` with NVIDIA's OpenCL on an A100;
+CUDA shows it too. With the stop raised to 1 s, `spg_200_316` at width 1 ran 2.6 times main on
+CUDA and 6.6 times on OpenCL.
+
+**What was tried first (record only): sizes from counted work.** The kernels counted each set's
+work in ticks (a literal on its trail, an occurrence entry it walks), and the host grew a block
+until every row held eight times the deepest set's ticks. Without a budget it held: the issue 89
+cases ran at 0.93 or more of main with the 1 s stop, on both backends. Against a time budget the
+rule must predict how long a launch runs, and three revisions each failed a new way:
+- A tick's time varies about eightfold between formulas (0.5M to 10M ticks a second a row), so
+  no count of work bounds a launch's length.
+- A deep launch's time hardly grows with its size. On `REGRandom-K4-L3` (OpenCL) 237 sets, one a
+  row, took 0.22 s and main's 1,896 about 0.26 s. Over the traced runs, growing a launch that its
+  deepest set led cost 1.5 to 1.7 times the time for 4.5 to 5.8 times the sets (medians); time
+  in proportion to the sets overpredicted it 1.8 to 2.6 times, and the critical path in ticks
+  underpredicted it 1.4 to 2.3 times.
+- Set costs jump along an enumeration (fiftyfold on `g2-T93.2.1` at width 3).
+
+A floor at the size where an average row holds the deepest set's work ran `oisc` at 4 to 7 times
+main, but one call 14.7 s on an 8 s budget. Without it the budgeted cells fell to 0.16 of main
+(`REGRandom-K4-L3`, width 3, 2 s, OpenCL) and 0.39 (`REGRandom-K4-L2`, width 3, 1 s, CUDA).
+
+**The rule (2026-12-01).** Without a budget or a watchdog nothing needs the clock or a count:
+each launch waits once for its slowest set, so every launch takes the cap, 2^20 sets, the first
+included, and a call's launches follow from its sets alone. With a budget, or on a device whose
+long kernels a watchdog kills, §5's rule stays, until a stop inside the kernel lets those
+launches be full too. The device is asked once, when the engine opens it: the attribute is a
+driver call that is not cached, about 7 µs on CUDA and 13 µs on NVIDIA's OpenCL (A100), which
+on every queued call cost the circuits' short calls 1%. An OpenCL GPU that cannot be asked
+(no NVIDIA extension) is taken to have a watchdog; a CPU device has none.
+
+**Measured (2026-12-01 and 2026-12-02, an A100 with CUDA and with NVIDIA's OpenCL).** Main is
+b60717c; "main with the 1 s stop" is main with §5's stop raised to 1 s, the bar issue 89 set.
+- The issue 89 cases without a budget (five formulas, 2^22 tuples, widths 1 and 2, three runs):
+  1.00 or more of main with the 1 s stop on both backends. `spg_200_316` ran 3.7 times main at
+  width 1 and 2.8 times at width 2 on CUDA, 8.2 and 17 times on OpenCL.
+- Calls without a budget, on the 39 circuits of the relaxed-atomics campaign and 44 formulas of
+  the SAT Competition 2024 main track in three size groups (probe sweeps at widths 1 to 3,
+  flags-only checks of 5 to 100 literals, three runs): geometric means of 1.07 (circuits), 1.08,
+  1.14 and 1.39 (small to big) times main on CUDA, and 1.06, 1.09, 1.21 and 1.41 on OpenCL.
+  Calls with a budget keep §5's rule and ran 1.00 to 1.12 times main.
+- The same answers: every call that ends on its count found main's conflicts, the application
+  gates gave main's results (41 of 41 formulas, and 11 of 11 count-terminated runs), and
+  `gpap mine` with no deadline wrote main's clauses. At its defaults it took 1.00 of main's time.
+- A budget is checked between launches, so a call a few milliseconds faster can start one more
+  launch before the deadline and overrun it. `hw_6s215rb0_c10` at width 3 on an 8 s budget ran
+  39 launches instead of 38 and ended 0.75 s late: more tuples, at 0.94 of main's rate. The
+  stop inside the kernel removes this.
+- A Colab T4 (CUDA), before the host-side fill below: 1.07 times main without a budget, 1.00
+  with one, the same answers.
+
+**The host side.** The device waits while the host builds a launch's matrix, and a full launch
+carries up to 2^20 sets, so on fast formulas that work shows. The first version drew a launch's
+tuples whole into a 64-bit buffer grown by doubling and narrowed it after: probes at width 3 on
+six fast formulas ran 0.91 of main on CUDA and 0.95 on OpenCL (medians of five runs), while on
+`asconhashv12` one full launch took 2.84 ms, upload included, and §5's three launches 2.83 ms.
+Filling the 32-bit matrix a slice of 2^16 literals at a time removed the loss (1.09 and 1.13).
+Narrowing each slice by index into the sized matrix, a loop the compiler vectorises, instead of
+a push_back per literal, added 2 to 5% at widths 1 to 3 on both backends (one binary choosing
+its fill at run time, nine alternated runs; on CUDA, compared by each arm's fastest run, since
+random stalls, most of 3 to 13 ms, hit 6 to 13 of every arm's 54 runs, main's included). The six
+formulas then ran 1.13, 1.10 and 1.14 times main at widths 1 to 3 on CUDA and 1.14, 1.10 and
+1.18 on OpenCL;
+the lowest cell was `asconhashv12` at width 3 on CUDA, 0.99 (0.05 ms of 4.7). One campaign had
+shown more stalls with the indexed fill on OpenCL (20 of 60 runs at widths 2 and 3, 8 with the
+push_back); the nine alternated runs did not repeat it (4 of 108 against 5).
+
+Data: `$GPAP_RESULTS/queue_ticks_20261130/` (`athena_a100/qt5_sweep2`, `qt6` and `qt7` the
+ticks rule's A100 campaigns, `colab_t4/t7` the T4's, `athena_a100/qcost` the watchdog query's
+cost; `scripts/tmodel.py` the launch-time models; `scripts/ticks_final.patch` the ticks version;
+`athena_a100/qt8` to `qt12` the new rule's A100 campaigns, `qt11` the final code's, and
+`colab_t4/t8` the T4's, evaluated by `scripts/eval_qt8.sh`, `eval_qt10.py` to `eval_qt12.py`;
+`scripts/diag_patch_qt9.py` and `diag_patch_qt12.py` the experiments' switches).

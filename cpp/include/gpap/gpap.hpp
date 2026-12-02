@@ -861,7 +861,8 @@ class AssumptionChecker {
 
 /** When a probe sweep should stop. Every field is optional; the first to bind wins. */
 struct ProbeBudget {
-    /** Wall-clock ceiling, checked between launches (the smallest unit of GPU work). */
+    /** Wall-clock ceiling, checked between launches (the smallest unit of GPU work). Any
+     *  ceiling keeps queued launches short; 0 lets them be full (docs/ENGINE.md §6b). */
     double seconds = 0.0;
     /** A work budget, checked against an exact count before anything is generated: the sweep
      *  probes this many and reports `exhausted() == false`, and every conflict it found is still

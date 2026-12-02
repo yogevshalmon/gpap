@@ -90,6 +90,7 @@ add_library(gpap SHARED
   src/memory.cpp
   src/probe.cpp
   src/check.cpp
+  src/queue_blocks.cpp
   src/sample.cpp
   src/gpu_cuda.cpp
   src/gpu_opencl.cpp
@@ -131,6 +132,11 @@ target_link_libraries(gpap_probe PRIVATE gpap)
 add_executable(gpap_test_size_rows tests/size_rows.cpp)
 target_include_directories(gpap_test_size_rows PRIVATE src)
 target_link_libraries(gpap_test_size_rows PRIVATE gpap)
+# The queue's block rule over calls on stdin (tests/engine/test_queue_blocks.py): pure, so every
+# bound is tested with no device. Not installed.
+add_executable(gpap_test_queue_blocks tests/queue_blocks.cpp)
+target_include_directories(gpap_test_queue_blocks PRIVATE src)
+target_link_libraries(gpap_test_queue_blocks PRIVATE gpap)
 
 # ---------------------------------------------------------------- install / find_package
 # Downstream projects then just:

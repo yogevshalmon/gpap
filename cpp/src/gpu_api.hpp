@@ -102,6 +102,9 @@ struct GpuDriver {
     gpap_status (*memory)(int device, GpuMemory *out);
     /* Warps the device keeps resident (the WAVE dispatch's small-batch term); 0 = unknown. */
     int32_t (*resident_warps)(int device);
+    /* Whether a watchdog kills the device's long kernels (a display GPU, WSL), so a queued call
+     * keeps its launches short (queue_blocks.hpp); false where the library cannot tell. */
+    bool (*kernel_timeout)(int device);
 };
 
 /* The plug new engines get: $GPAP_BACKEND = cuda (the default) or opencl, read on every call

@@ -9,6 +9,19 @@ change does not.
 ## Unreleased
 
 ### Engine
+- Queued probe sweeps and flags-only checks with no time budget give every launch all the sets
+  one launch may take, instead of growing launches until one takes 50 ms: a launch waits once
+  for its slowest set, so on formulas with deep sets every short launch waited on it (issue 89).
+  Same results; their launches no longer depend on the clock, so a call repeats them. On an
+  A100 these calls ran 1.06 to 1.41 times as fast as before (geometric means over circuits and
+  SAT Competition formulas, CUDA and OpenCL), and up to 17 times on the issue's formula
+  ([docs/findings/PROBE_QUEUE_FINDINGS.md](docs/findings/PROBE_QUEUE_FINDINGS.md) §13). One
+  launch on a formula with deep sets can now run for minutes.
+- A call with a `seconds` budget, and every call on a GPU whose kernel watchdog kills long
+  launches (CUDA's report, NVIDIA's OpenCL extension; any other OpenCL GPU counts as one),
+  keeps the 50 ms rule. So mining at its default budget is unchanged until a stop inside the
+  kernel lands. `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports; any other value
+  refuses the call.
 - The WAVE kernel's atomics are relaxed, and two barriers per propagate order a row's threads
   instead of a GPU-wide fence around every atomic. With WAVE running, the sampler is 1.4 to 1.5
   times as fast on an A100 and 1.2 times on a T4, and the queued sweeps 1.1 times on the A100;

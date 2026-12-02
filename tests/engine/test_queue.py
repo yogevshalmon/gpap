@@ -9,15 +9,34 @@ Each test also asserts that the queue ran (`queue_stats`): two chunked sweeps ag
 """
 import itertools
 import random
+import subprocess
 
 import numpy as np
 import pytest
 
 from gpap.engine import _core
 from tests.reference.bcp import lit_idx, ref_bcp
-from tests.support import random_cnf
+from tests.support import example_binary, need_binary, random_cnf
 
 pytestmark = pytest.mark.engine
+
+
+@pytest.fixture(autouse=True)
+def _no_watchdog(monkeypatch):
+    """A device whose long kernels a watchdog kills (a display GPU, WSL) sizes queued launches
+    by the clock, so the launches these tests count would depend on the machine: every test
+    runs as on a device without one unless it sets $GPAP_QUEUE_WATCHDOG itself."""
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
+
+
+@pytest.fixture(params=["0", "1"], ids=["full", "clock"])
+def either_rule(request, monkeypatch):
+    """Both block rules for a test of answers: full launches ("0"), and the clock's rule ("1",
+    as on a watchdog device or under a budget), which pages a call across several launches, so
+    every launch after the first, its offsets and its order are checked too."""
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", request.param)
+    return request.param
+
 
 #: Entails -1 (assuming 1 forces 2 and -2), so a width-1 sweep finds a unit to fold in.
 UNIT_CLAUSES = [[-1, 2], [-1, -2], [3, 4, 5], [-3, 6], [-6, -4, 7], [2, 5, 8], [-8, -5, 3]]
@@ -67,6 +86,7 @@ def _assert_rows_at_baseline(eng, f, what, **kw):
                                     np.argwhere(post != assign)[:5].tolist())
 
 
+@pytest.mark.usefixtures("either_rule")
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("shift", [16, 8])
 def test_queued_sweep_reports_the_reference_and_restores_every_row(monkeypatch, mode, shift):
@@ -100,6 +120,47 @@ def test_queued_sweep_reports_the_reference_and_restores_every_row(monkeypatch, 
     assert launches > 0, "no sweep ran on the queue"
 
 
+def _host_slice_lits() -> int:
+    """How many literals the host draws from a sweep's source at a time while it fills a
+    queued launch (gpap::kQueueHostSliceLits), read off the block rule's driver."""
+    driver = example_binary("gpap_test_queue_blocks")
+    need_binary(driver)
+    out = subprocess.run([str(driver), "--constants"], capture_output=True, text=True,
+                         timeout=60, check=True).stdout.split()
+    return int(out[1])
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_a_launch_filled_over_several_host_slices_reports_the_reference(monkeypatch, either_rule,
+                                                                        k):
+    """The host fills a queued launch a slice of literals at a time, so a large launch's
+    literals never sit in a second, wider host buffer (PROBE_QUEUE_FINDINGS.md §13). Two slices
+    and five sets more, drawn from a pool the reference judged, report exactly the conflicting
+    tuples in input order: no set is lost, repeated or moved at a slice's edge. Under full
+    launches they are one launch."""
+    n = 2 * (_host_slice_lits() // k) + 5
+    nv = 16
+    clauses = random_cnf(random.Random(1), nv, 44, kmin=2, kmax=4)
+    f = _core.Formula.from_clauses(nv, clauses)
+    eng = _engine(monkeypatch, f, True)
+    assert not eng.flush_conflict, "precondition: this seed's formula is not UNSAT at the root"
+    pool = _tuples(random.Random(100 + k), nv, 64, k)
+    conflicts = np.array([ref_bcp(clauses, [lit_idx(v) for v in t])[0] for t in pool.tolist()],
+                         dtype=bool)
+    assert 0 < conflicts.sum() < len(pool), "precondition: the pool must mix both answers"
+    pick = np.random.default_rng(41).integers(0, len(pool), n)
+    t = pool[pick]
+    with eng.probe_tuples(t, batch=4) as sweep:
+        got = sweep.conflicts().tolist()
+        assert int(sweep.stats.probed) == n
+    assert got == t[conflicts[pick]].tolist()
+    if either_rule == "0":
+        assert eng.queue_stats() == (1, n), "one launch over every slice"
+    else:
+        assert eng.queue_stats()[1] == n
+
+
+@pytest.mark.usefixtures("either_rule")
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("shift", [16, 8])
 def test_flag_checks_on_the_queue_give_the_chunked_answers(monkeypatch, mode, shift):
@@ -151,6 +212,7 @@ def test_a_check_that_reads_state_stays_on_chunks(monkeypatch):
     assert eng.queue_stats() == (0, 0)
 
 
+@pytest.mark.usefixtures("either_rule")
 @pytest.mark.parametrize("k,budget", [(1, None), (2, None), (2, 37), (3, 101)])
 def test_combination_sweeps_agree_with_and_without_a_budget(monkeypatch, k, budget):
     """Queue and chunks enumerate and report alike: the same conflicting tuples in the same
@@ -186,6 +248,7 @@ def test_an_expired_deadline_stops_the_queued_sweep_before_its_first_launch(monk
     assert eng.queue_stats() == (0, 0)
 
 
+@pytest.mark.usefixtures("either_rule")
 def test_the_engine_stays_exact_around_queued_sweeps(monkeypatch):
     """What the miner does to one engine: sweeps on a shrinking and a growing row count, a
     proven unit folded into the baseline, and a plain launch in between. Every sweep agrees with
@@ -298,6 +361,7 @@ def test_a_sweep_after_a_clean_launch_rebuilds_the_bitmap(monkeypatch):
     _assert_rows_at_baseline(eng, f, "after a CLEAN launch")
 
 
+@pytest.mark.usefixtures("either_rule")
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 def test_a_deep_job_takes_the_streaming_restores(monkeypatch, mode):
     """A job that assigns every variable is past both restores' thresholds (more occurrence
@@ -436,11 +500,28 @@ def test_a_sweep_that_fits_the_rows_stays_a_chunk(monkeypatch):
     assert five == four == [[1]]
 
 
-def test_a_pinned_first_launch_takes_one_set_per_row(monkeypatch):
-    """A queued call's first launch takes the sets a chunk would, so it is never longer than the
-    chunk it replaces (a later one grows only while launches stay short). With the rows pinned
-    a chunk is one set per row: five sets on four rows are two launches, four sets and then one,
-    for a sweep and a check alike."""
+def test_without_a_budget_or_a_watchdog_a_call_launches_its_sets_at_once(monkeypatch):
+    """Every queued launch pays for its slowest set once (issue 89), so where time does not
+    matter a launch takes all the sets one launch may: five sets on four pinned rows are one
+    launch, for a sweep and a check alike."""
+    f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
+    eng = _engine(monkeypatch, f, True)
+    t = np.array([[1], [2], [3], [-4], [5]], dtype=np.int32)
+    with eng.probe_tuples(t, batch=4) as sweep:
+        assert sweep.conflicts().tolist() == [[1]]
+    assert eng.queue_stats() == (1, 5), "a sweep: five sets in one launch"
+    lits, offsets = _flat(t.tolist())
+    conflict, _, _, _ = eng.check_sets(lits, offsets, chunk=4)
+    assert conflict.tolist() == [1, 0, 0, 0, 0]
+    assert eng.queue_stats() == (2, 10), "a check: five sets in one launch"
+
+
+def test_on_a_watchdog_gpu_a_pinned_first_launch_takes_one_set_per_row(monkeypatch):
+    """On a device whose long kernels a watchdog kills, a queued call's first launch takes the
+    sets a chunk would, so it is never longer than the chunk it replaces (a later one grows only
+    while launches stay short). With the rows pinned a chunk is one set per row: five sets on
+    four rows are two launches, four sets and then one, for a sweep and a check alike."""
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "1")
     f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
     eng = _engine(monkeypatch, f, True)
     t = np.array([[1], [2], [3], [-4], [5]], dtype=np.int32)
@@ -451,6 +532,50 @@ def test_a_pinned_first_launch_takes_one_set_per_row(monkeypatch):
     conflict, _, _, _ = eng.check_sets(lits, offsets, chunk=4)
     assert conflict.tolist() == [1, 0, 0, 0, 0]
     assert eng.queue_stats() == (4, 10), "a check: four sets, then one"
+
+
+def test_an_opencl_cpu_device_reports_no_watchdog(monkeypatch):
+    """Only NVIDIA's OpenCL extension says whether a watchdog kills a device's long kernels. A
+    GPU that cannot be asked is taken to have one, since it may drive a display; a CPU device
+    has none. So on PoCL's CPU device (CI), with no override, a call without a budget launches
+    its sets at once: five sets on four pinned rows are one launch."""
+    monkeypatch.delenv("GPAP_QUEUE_WATCHDOG", raising=False)
+    f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
+    eng = _engine(monkeypatch, f, True)
+    if eng.backend != "opencl" or not eng.device_name.startswith("cpu"):
+        pytest.skip("needs an OpenCL CPU device (PoCL)")
+    t = np.array([[1], [2], [3], [-4], [5]], dtype=np.int32)
+    with eng.probe_tuples(t, batch=4) as sweep:
+        assert sweep.conflicts().tolist() == [[1]]
+    assert eng.queue_stats() == (1, 5)
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "on", "2", "1x", " 1"])
+def test_a_malformed_watchdog_override_is_refused(monkeypatch, value):
+    """$GPAP_QUEUE_WATCHDOG takes 0 or 1 and nothing else: a value read as "off" by mistake
+    would give a display GPU full launches its watchdog kills, so any other value refuses the
+    call, naming the variable, before anything on the engine changes."""
+    f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
+    eng = _engine(monkeypatch, f, True)
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", value)
+    t = np.array([[1], [2], [3], [-4], [5]], dtype=np.int32)
+    with pytest.raises(_core.GpapError, match="GPAP_QUEUE_WATCHDOG"):
+        eng.probe_tuples(t, batch=4)
+    assert eng.queue_stats() == (0, 0)
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "")    # empty: as if unset, the device decides
+    with eng.probe_tuples(t, batch=4) as sweep:
+        assert sweep.conflicts().tolist() == [[1]]
+
+
+def test_with_a_budget_a_pinned_first_launch_takes_one_set_per_row(monkeypatch):
+    """A sweep with a time budget sizes its launches as on a watchdog device: the first takes a
+    chunk's sets, one a pinned row, so five sets on four rows are four and then one."""
+    f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
+    eng = _engine(monkeypatch, f, True)
+    t = np.array([[1], [2], [3], [-4], [5]], dtype=np.int32)
+    with eng.probe_tuples(t, batch=4, seconds=1000.0) as sweep:
+        assert sweep.conflicts().tolist() == [[1]]
+    assert eng.queue_stats() == (2, 5), "four sets, then one"
 
 
 def test_the_launch_buffers_leave_a_tiny_formula_its_rows(monkeypatch):
@@ -468,9 +593,11 @@ def test_the_launch_buffers_leave_a_tiny_formula_its_rows(monkeypatch):
 
 
 def test_an_unpinned_first_launch_takes_a_whole_chunk(monkeypatch):
-    """Unpinned, a chunk is the memory batch, far more sets than the queue has rows on a small
-    formula, and so is the first launch: a whole width-2 sweep is one launch, not one set per
-    row and then more launches, each with its fixed cost."""
+    """Where time matters (a watchdog here), the first launch takes a chunk's sets. Unpinned, a
+    chunk is the memory batch, far more sets than the queue has rows on a small formula: a
+    whole width-2 sweep is one launch, not one set per row and then more launches, each with
+    its fixed cost."""
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "1")
     rng = random.Random(11)
     nv = 90
     f = _core.Formula.from_clauses(nv, random_cnf(rng, nv, 120, kmin=3, kmax=3))
@@ -581,6 +708,7 @@ def test_a_queued_call_refuses_every_other_engine_call_until_it_ends(tmp_path):
 _GROWTH_SRC = r"""
 #include "gpap_internal.hpp"
 #include <cstdio>
+#include <limits>
 int main(int, char **argv) {
     gpap_formula *f = nullptr;
     gpap_engine *e = nullptr;
@@ -590,13 +718,15 @@ int main(int, char **argv) {
         gpap::QueuedCall q(e);
         const gpap_status st = q.begin(4, 1 << 16, 1, 4);
         std::printf("engaged|%d|\n", st == GPAP_OK && q.engaged() ? 1 : 0);
-        const double no_deadline = 1e300;
-        std::printf("first|%lld|\n", (long long)q.next_block(no_deadline));
+        const double far = 1e300, none = std::numeric_limits<double>::infinity();
+        std::printf("first|%lld|\n", (long long)q.next_block(far));
+        std::printf("first_none|%lld|\n", (long long)q.next_block(none));
         const int32_t jobs[2] = {0, 2};
         int8_t conflict[2];
         int32_t implied[2];
         std::printf("launch|%d|\n", (int)q.launch(jobs, 2, 1, conflict, implied));
-        std::printf("second|%lld|\n", (long long)q.next_block(no_deadline));
+        std::printf("second|%lld|\n", (long long)q.next_block(far));
+        std::printf("second_none|%lld|\n", (long long)q.next_block(none));
     }
     gpap_engine_free(e);
     gpap_formula_free(f);
@@ -605,14 +735,59 @@ int main(int, char **argv) {
 
 
 def test_a_block_grows_from_the_launch_that_ran(tmp_path):
-    """The growth rule judges the launch that ran: when a caller launches fewer sets than the
-    block (cut where its matrix would pass kQueueMaxLits), the next block is eight times what
-    ran, not eight times a block that never ran, so a check whose cut blocks reach narrow sets
-    does not jump to a launch many times longer than any it timed."""
+    """Under a deadline, however far, the growth rule judges the launch that ran: when a caller
+    launches fewer sets than the block (cut where its matrix would pass kQueueMaxLits), the next
+    block is eight times what ran, not eight times a block that never ran, so a check whose cut
+    blocks reach narrow sets does not jump to a launch many times longer than any it timed. With
+    no deadline (infinity, the only value that means none) every block is the cap, before and
+    after a launch, and asking does not change the call."""
     got = _run_internal_program(tmp_path, "growth", _GROWTH_SRC)
     assert got["engaged"][0] == 1, ("precondition: the call engaged", got)
     assert got["first"][0] == 4 and got["launch"][0] == 0, got
     assert got["second"][0] == 16, got
+    assert got["first_none"][0] == got["second_none"][0] == 1 << 20, got
+
+
+# Three queued calls on one engine, its driver table swapped for a copy whose kernel_timeout
+# counts the times it is asked.
+_WATCHDOG_ASKED_SRC = r"""
+#include "gpap_internal.hpp"
+#include <cstdio>
+static int g_asked = 0;
+static const gpap::GpuDriver *g_real = nullptr;
+static bool counted(int device) { ++g_asked; return g_real->kernel_timeout(device); }
+int main(int, char **argv) {
+    gpap_formula *f = nullptr;
+    gpap_engine *e = nullptr;
+    if (gpap_formula_from_dimacs(argv[1], &f) != GPAP_OK) return 2;
+    if (gpap_engine_create(f, nullptr, &e) != GPAP_OK) return 3;
+    g_real = e->dev->driver;
+    static gpap::GpuDriver counting = *g_real;
+    counting.kernel_timeout = counted;
+    e->dev->driver = &counting;
+    int engaged = 0;
+    for (int k = 0; k < 3; ++k) {
+        gpap::QueuedCall q(e);
+        engaged += q.begin(4, 1 << 16, 1, 4) == GPAP_OK && q.engaged();
+    }
+    std::printf("engaged|%d|\n", engaged);
+    std::printf("asked|%d|\n", g_asked);
+    e->dev->driver = g_real;
+    gpap_engine_free(e);
+    gpap_formula_free(f);
+}
+"""
+
+
+def test_the_device_is_asked_for_its_watchdog_once(tmp_path, monkeypatch):
+    """Whether a device's watchdog kills long kernels is asked of its driver once, when the
+    engine opens it, not by every queued call: the query is a driver call that is not cached,
+    which a short call feels (PROBE_QUEUE_FINDINGS.md §13). Three queued calls after the engine
+    is open ask nothing."""
+    monkeypatch.delenv("GPAP_QUEUE_WATCHDOG", raising=False)
+    got = _run_internal_program(tmp_path, "asked", _WATCHDOG_ASKED_SRC)
+    assert got["engaged"][0] == 3, ("precondition: every call engaged", got)
+    assert got["asked"][0] == 0, got
 
 
 def test_the_python_checker_leaves_the_queue_rows_to_the_core(monkeypatch):

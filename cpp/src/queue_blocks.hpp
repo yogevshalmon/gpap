@@ -1,0 +1,52 @@
+/* The block rule of a queued call: how many sets the next launch of a QueuedCall takes
+ * (engine.cpp, QueuedCall::next_block).
+ *
+ * A launch ends with its slowest set, and a row that runs out of sets waits for it, so every
+ * launch pays for its slowest set once (issue 89). Where time does not matter, the fewest
+ * launches are fastest: a call with no time budget, on a device whose long kernels no watchdog
+ * kills, launches max_jobs sets every time, the first included. Its launches then depend on its
+ * sets alone, never on the clock, so the call repeats them.
+ *
+ * Where time matters, a budget or a watchdog, the rule is the one before issue 89
+ * (PROBE_QUEUE_FINDINGS.md §5, §12): the first launch takes the caller's chunk, so it is no
+ * longer than the chunk it replaces; the second eight times what the first took; later ones grow
+ * eightfold while launches take under kQueueShortLaunchS and eight times the last launch fits
+ * what is left of the deadline. Growth starts from the sets the last launch took, which a
+ * caller's cut can make fewer than its block. Sizing these launches from counted work failed
+ * against a budget (PROBE_QUEUE_FINDINGS.md §13): how long a launch runs does not follow from
+ * what it holds. A stop inside the kernel is what frees them.
+ *
+ * Pure, with no device: the driver cpp/tests/queue_blocks.cpp exercises it
+ * (tests/engine/test_queue_blocks.py). */
+#pragma once
+
+#include <cstdint>
+
+namespace gpap {
+
+/* What a queued call's launches did so far, and whether a watchdog bounds them. */
+struct QueueWork {
+    int64_t first = 0;      /* the caller's chunk: the first launch where time matters */
+    int64_t last = 0;       /* sets the last launch took (0 before the first) */
+    int64_t max_jobs = 0;   /* the most sets one launch may take */
+    double last_s = 0;      /* seconds the last launch took */
+    bool watchdog = false;  /* a watchdog kills the device's long kernels (a display GPU, WSL) */
+};
+
+/* Where time matters, blocks stop growing once a launch past the first chunk takes this long:
+ * enough to hide a launch's fixed cost (PROBE_QUEUE_FINDINGS.md §5). */
+constexpr double kQueueShortLaunchS = 0.05;
+
+/* The sets the next launch takes, with `seconds_left` of the caller's budget (+infinity for
+ * none, the only value that means none): max_jobs where neither a budget nor a watchdog bounds
+ * the call, else the rule above. Always in [1, max(max_jobs, 1)]. */
+int64_t queue_next_block(const QueueWork &w, double seconds_left);
+
+/* A queued sweep fills a launch from its source this many literals at a time (probe.cpp,
+ * sweep_on_queue), through one small 64-bit buffer it reuses, into the launch's 32-bit matrix.
+ * The host memory a launch touches then follows the matrix it uploads: drawn whole, a launch of
+ * max_jobs sets would first hold its literals at twice the width, in a buffer that grows by
+ * doubling into fresh pages (PROBE_QUEUE_FINDINGS.md §13). */
+constexpr int64_t kQueueHostSliceLits = 1 << 16;
+
+}  // namespace gpap

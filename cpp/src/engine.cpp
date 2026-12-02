@@ -161,6 +161,7 @@ extern "C" gpap_status gpap_engine_create(const gpap_formula *f, const gpap_engi
     e->dev->gpu.reset(g);
     e->dev->driver = driver;
     e->dev->ordinal = device;
+    e->dev->kernel_watchdog = driver->kernel_timeout(device);
     e->dev->account = gpap::mem_account(driver, device);
     e->gpu = g;
     e->mem.gpu = g;
@@ -787,6 +788,18 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         return GPAP_ERR_ARG;
     }
     GPAP_TRY(refuse_while_queued(e, "QueuedCall::begin"));   /* one call holds the rows */
+    /* On a device whose long kernels a watchdog kills, launches keep the clock's rule
+     * (queue_blocks.hpp). $GPAP_QUEUE_WATCHDOG=0|1 overrides what the device reported; any
+     * other value refuses the call, since one read as "off" by mistake gives a display GPU
+     * full launches. Read on every call; empty is unset. */
+    bool watchdog = e->dev->kernel_watchdog;
+    if (const char *wd = std::getenv("GPAP_QUEUE_WATCHDOG"); wd && *wd) {
+        if (std::strcmp(wd, "0") != 0 && std::strcmp(wd, "1") != 0) {
+            set_error("GPAP_QUEUE_WATCHDOG=%s: must be 0 or 1", wd);
+            return GPAP_ERR_ARG;
+        }
+        watchdog = wd[0] == '1';
+    }
     first_ = std::min<int64_t>(std::max<int64_t>(first_block, 1), kQueueMaxJobs);
     /* A queued row restores itself with CLEAN mode's restore, so $GPAP_CLEAN=0, the escape
      * hatch from that restore, keeps the calls in chunks on the plain kernel too. */
@@ -867,14 +880,22 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     e->mode = mode;               /* the queue's kernel, until the call ends */
     e->queued_call = 1;
     rows_ = (int32_t)rows;
+    watchdog_ = watchdog;
     return GPAP_OK;
 }
 
-int64_t QueuedCall::next_block(double seconds_left) {
-    if (last_ <= 0) return last_ = first_;
-    if (last_ > first_ && took_ >= 0.05) return last_;
-    if (8.0 * took_ >= seconds_left) return last_;
-    return last_ = std::min<int64_t>(last_ * 8, kQueueMaxJobs);
+QueueWork QueuedCall::work() const {
+    QueueWork w;
+    w.first = first_;
+    w.last = last_;
+    w.max_jobs = kQueueMaxJobs;
+    w.last_s = took_;
+    w.watchdog = watchdog_;
+    return w;
+}
+
+int64_t QueuedCall::next_block(double seconds_left) const {
+    return queue_next_block(work(), seconds_left);
 }
 
 gpap_status QueuedCall::launch(const int32_t *jobs, int64_t n, int32_t L, int8_t *conflict_out,
