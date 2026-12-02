@@ -61,6 +61,8 @@ constexpr cl_uint CL_DEVICE_MAX_MEM_ALLOC_SIZE = 0x1010;
 constexpr cl_uint CL_DEVICE_GLOBAL_MEM_SIZE = 0x101F;
 constexpr cl_uint CL_DEVICE_NAME = 0x102B;
 constexpr cl_uint CL_DEVICE_VERSION = 0x102F;
+constexpr cl_uint CL_DEVICE_EXTENSIONS = 0x1030;
+constexpr cl_uint CL_DEVICE_KERNEL_EXEC_TIMEOUT_NV = 0x4005;   /* cl_nv_device_attribute_query */
 constexpr cl_bitfield CL_MEM_READ_WRITE = 1u << 0;
 constexpr cl_bitfield CL_MEM_READ_ONLY = 1u << 2;
 constexpr cl_bitfield CL_MEM_COPY_HOST_PTR = 1u << 5;
@@ -206,6 +208,7 @@ struct ClDevice {
     int64_t total_mem = 0;
     int64_t max_alloc = 0;
     size_t max_group = 1;
+    bool gpu = false;                    /* CL_DEVICE_TYPE_GPU: it may drive a display */
     /* built on first use, then shared by every engine on this device */
     cl_context ctx = nullptr;
     cl_program program = nullptr;
@@ -307,7 +310,8 @@ gpap_status load_devices() {
             d.total_mem = (int64_t)mem;
             d.max_alloc = (int64_t)max_alloc;
             d.max_group = std::max<size_t>(group, 1);
-            ((type & CL_DEVICE_TYPE_GPU) ? gpus : others).push_back(d);
+            d.gpu = (type & CL_DEVICE_TYPE_GPU) != 0;
+            (d.gpu ? gpus : others).push_back(d);
         }
     }
     g_devices = gpus;
@@ -649,8 +653,26 @@ gpap_status opencl_memory(int device, GpuMemory *out) {
  * formulas below its clause threshold only, so those always run scalar here. */
 int32_t opencl_resident_warps(int) { return 0; }
 
+/* Only NVIDIA's extension says whether a watchdog kills a device's long kernels. Any other GPU
+ * may drive a display whose watchdog or hang check kills a long kernel, so a GPU that cannot be
+ * asked is taken to have one, and keeps short launches; a CPU device has none. */
+bool opencl_kernel_timeout(int device) {
+    std::lock_guard<std::mutex> lock(g_mu);
+    ClDevice *d = nullptr;
+    if (device_at(device, &d) != GPAP_OK) return false;
+    if (device_string(d->id, CL_DEVICE_EXTENSIONS).find("cl_nv_device_attribute_query") ==
+        std::string::npos)
+        return d->gpu;
+    cl_bool on = 0;
+    if (g_cl.clGetDeviceInfo(d->id, CL_DEVICE_KERNEL_EXEC_TIMEOUT_NV, sizeof(on), &on,
+                             nullptr) != CL_SUCCESS)
+        return d->gpu;
+    return on != 0;
+}
+
 }  // namespace
 
-const GpuDriver kOpenClDriver = {"opencl", opencl_open, opencl_memory, opencl_resident_warps};
+const GpuDriver kOpenClDriver = {"opencl", opencl_open, opencl_memory, opencl_resident_warps,
+                                 opencl_kernel_timeout};
 
 }  // namespace gpap

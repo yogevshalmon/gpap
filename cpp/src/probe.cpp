@@ -130,9 +130,10 @@ class Combinations {
 
 const gpap_probe_options kDefaults = {};   /* every field's default IS 0 — see the header */
 
-/* Tuples one chunk holds, which is also the queue's first block: the engine's per-row state
- * plus the (batch, k) decision matrix only this entry point allocates. One model, the shared
- * one. 0 when not even one tuple fits, the message set. */
+/* Tuples one chunk holds, which is also the queue's first block where time matters
+ * (queue_blocks.hpp): the engine's per-row state plus the (batch, k) decision matrix only this
+ * entry point allocates. One model, the shared one. 0 when not even one tuple fits, the
+ * message set. */
 int32_t probe_batch(gpap_engine *e, int32_t k, int64_t n_tuples, int32_t requested) {
     if (requested > 0) {
         e->bound = GPAP_BOUND_PIN;
@@ -145,14 +146,16 @@ int32_t probe_batch(gpap_engine *e, int32_t k, int64_t n_tuples, int32_t request
 }
 
 /* Append the conflicting tuples of one launch to `out`, in launch order. No redundancy filter,
- * on purpose: redundancy is a property of a CLAUSE against a FORMULA (gpap.mining's job). */
-void append_conflicts(const std::vector<int64_t> &tuples, const std::vector<int8_t> &flags,
+ * on purpose: redundancy is a property of a CLAUSE against a FORMULA (gpap.mining's job).
+ * `tuples` holds literal indices: 64-bit in a chunk, 32-bit in a queued launch's matrix. */
+template <typename Lit>
+void append_conflicts(const std::vector<Lit> &tuples, const std::vector<int8_t> &flags,
                       int64_t rows, int32_t k, gpap_probe *out) {
     for (int64_t r = 0; r < rows; ++r) {
         if (!flags[static_cast<size_t>(r)]) continue;
         for (int32_t j = 0; j < k; ++j)
-            out->conflicts.push_back(
-                to_dimacs(tuples[static_cast<size_t>(r) * static_cast<size_t>(k) + j]));
+            out->conflicts.push_back(to_dimacs(static_cast<int64_t>(
+                tuples[static_cast<size_t>(r) * static_cast<size_t>(k) + j])));
         out->stats.conflicts += 1;
     }
 }
@@ -210,13 +213,19 @@ gpap_status sweep_in_chunks(gpap_engine *e, int32_t k, int64_t limit, int32_t ba
 /* On the queue: a launch takes a block of tuples over the call's few rows, and a row takes its
  * next tuple as it finishes one, so no row waits for the block's deepest probe and nothing is
  * reset between tuples (QueuedCall::launch). The tuples go out in enumeration order and their
- * flags come back in it, so the conflicts are appended exactly as the chunk loop appends them. */
+ * flags come back in it, so the conflicts are appended exactly as the chunk loop appends them.
+ * The block's 32-bit matrix is filled a slice of literals at a time through one small 64-bit
+ * buffer (kQueueHostSliceLits, queue_blocks.hpp): drawing a block whole would hold its literals
+ * twice, the wider copy grown by doubling. Each slice is narrowed by index into the sized matrix,
+ * a loop the compiler vectorises; a push_back per literal is not one, and on fast formulas the
+ * host's share of a launch is large enough to show it (PROBE_QUEUE_FINDINGS.md §13). */
 template <typename NextChunk>
 gpap_status sweep_on_queue(gpap::QueuedCall &q, int32_t k, int64_t limit,
                            const gpap_probe_options &o, const Stopwatch &clock, NextChunk &next,
                            gpap_probe *out) {
     const int64_t max_block = gpap::kQueueMaxLits / std::max(k, 1);
-    std::vector<int64_t> chunk;
+    const int64_t slice = std::max<int64_t>(1, gpap::kQueueHostSliceLits / std::max(k, 1));
+    std::vector<int64_t> piece;
     std::vector<int32_t> jobs;
     std::vector<int8_t> flags;
     while (out->stats.probed < limit) {
@@ -228,13 +237,20 @@ gpap_status sweep_on_queue(gpap::QueuedCall &q, int32_t k, int64_t limit,
         const double left = o.seconds > 0.0 ? o.seconds - clock.seconds()
                                             : std::numeric_limits<double>::infinity();
         const int64_t want = std::min({q.next_block(left), max_block, limit - out->stats.probed});
-        const int64_t got = next(chunk, want);
+        jobs.resize(static_cast<size_t>(want) * static_cast<size_t>(k));
+        int64_t got = 0;
+        while (got < want) {   /* a source returns fewer than asked only when it runs out */
+            const int64_t g = next(piece, std::min(slice, want - got));
+            if (g == 0) break;
+            int32_t *to = jobs.data() + static_cast<size_t>(got) * static_cast<size_t>(k);
+            for (size_t i = 0; i < piece.size(); ++i) to[i] = static_cast<int32_t>(piece[i]);
+            got += g;
+        }
         if (got == 0) break;
-        jobs.resize(chunk.size());
-        for (size_t i = 0; i < chunk.size(); ++i) jobs[i] = static_cast<int32_t>(chunk[i]);
+        jobs.resize(static_cast<size_t>(got) * static_cast<size_t>(k));
         flags.resize(static_cast<size_t>(got));
         GPAP_TRY(q.launch(jobs.data(), got, k, flags.data(), nullptr));
-        append_conflicts(chunk, flags, got, k, out);
+        append_conflicts(jobs, flags, got, k, out);
         out->stats.probed += got;
     }
     return GPAP_OK;

@@ -13,6 +13,7 @@
 #include "gpap/gpap.h"
 #include "gpu_api.hpp"
 #include "memory.hpp"
+#include "queue_blocks.hpp"
 
 namespace gpap {
 
@@ -210,17 +211,19 @@ class QueuedCall {
     /* Whether begin started a call: the caller then launches, else it runs its chunk loop. */
     bool engaged() const { return rows_ > 0; }
     /* Sets the next launch takes, with `seconds_left` of the call's deadline (infinity without
-     * one). The first takes `first_block`, so it is no longer than the chunk it replaces. The
-     * second takes eight times that, whatever the first took: a launch pays for its deepest
-     * set once, so a row needs several sets a launch to amortize it, also where one set a row
-     * already takes long. Later blocks grow eightfold while launches take under 50 ms, which
-     * hides a launch's fixed cost, and are never smaller than the last launch: growth starts
-     * from the sets it took, which a caller's cut can make fewer than its block, never from a
-     * block that did not run. A block grows only while eight times the
-     * last launch fits in what is left of the deadline, which is checked between launches, so
-     * a sweep ends within about one launch of it. So no launch lasts much more than eight
-     * chunks or 0.4 s. Results never depend on the sizes. */
-    int64_t next_block(double seconds_left);
+     * one): the block rule (queue_blocks.hpp). A launch pays for its slowest set once, so a call
+     * with no deadline, on a device whose long kernels no watchdog kills, launches
+     * kQueueMaxJobs sets every time, its launches set by its sets alone. Otherwise the first
+     * launch takes `first_block`, so it is no longer than the chunk it replaces; the second
+     * eight times what the first took; later ones grow eightfold while launches take under
+     * 50 ms and eight times the last launch fits what is left of the deadline, which is checked
+     * between launches, so a sweep ends within about one launch of it. Growth starts from the
+     * sets the last launch took, never from a block that did not run. Asking does not change
+     * the call. Results never depend on the sizes. */
+    int64_t next_block(double seconds_left) const;
+    /* What next_block gives the block rule: the call's first block, its last launch, and
+     * whether a watchdog bounds it. */
+    QueueWork work() const;
     /* One launch on the call's rows, timed for next_block: `n` jobs (<= kQueueMaxJobs) of up
      * to `L` literal INDICES each, row-major int32 with -1 padding; a caller keeps n * L within
      * kQueueMaxLits unless one set alone is wider. conflict_out (n,) is exact; implied_out
@@ -234,6 +237,7 @@ class QueuedCall {
     int32_t rows_ = 0;
     int64_t first_ = 1, last_ = 0;   /* the first block, and the sets the last launch took */
     double took_ = 0.0;              /* seconds the last launch took */
+    bool watchdog_ = false;          /* a watchdog bounds the call's launches (begin) */
 };
 
 /* A clause carries a packed word (per-row state) iff it has this many literals; shorter ones
@@ -310,6 +314,9 @@ struct Device {
      * plug, whose host keeps the count. */
     MemAccount *account = nullptr;
     GpuMemory::Source mem_source = GpuMemory::TOTAL;   /* what the plug's `free` is */
+    /* A watchdog kills the device's long kernels (GpuDriver::kernel_timeout), asked once when
+     * the engine opens the device: the driver does not cache it, and a queued call is short. */
+    bool kernel_watchdog = false;
 };
 
 /* What a formula puts on the device, and its host side: the occurrence lists, the baseline

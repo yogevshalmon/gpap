@@ -51,6 +51,10 @@ a small formula runs scalar at any batch. The queue runs WAVE on every formula, 
 CUDA. For the same reason the queue cannot ask how many rows the device runs at once: it takes
 a fixed number (`kQueueRowsUnknown` in `cpp/src/gpap_internal.hpp`), or the memory batch when
 that is smaller.
+Whether a watchdog kills the device's long kernels only NVIDIA's extension
+(`cl_nv_device_attribute_query`) can say. Any other GPU counts as having one, so its queued
+launches stay short, as do a budgeted call's ([ENGINE.md](ENGINE.md) §6b); a CPU device has
+none. `GPAP_QUEUE_WATCHDOG=0|1` overrides either guess.
 
 ## Getting an OpenCL runtime
 

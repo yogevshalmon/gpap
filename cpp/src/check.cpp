@@ -170,7 +170,8 @@ extern "C" gpap_status gpap_check_sets(gpap_engine *e, const int32_t *lits,
     int64_t max_len = 1;
     GPAP_TRY(validate_sets(e, lits, offsets, n, conflict_out, propagated_out, &max_len));
 
-    /* The sets one chunk takes: the chunk loop's step, and the queue's first block. */
+    /* The sets one chunk takes: the chunk loop's step, and the queue's first block where time
+     * matters (queue_blocks.hpp). */
     const int64_t step = chunk > 0 ? chunk : gpap_check_chunk_size(e, n, max_len);
     if (step <= 0) return e->sizing_status;   /* no set fits: gpap_check_chunk_size said why */
     if (chunk > 0) e->bound = GPAP_BOUND_PIN;
