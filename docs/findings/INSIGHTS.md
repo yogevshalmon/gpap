@@ -55,8 +55,10 @@ again before relying on it, or before calling the direction closed.
   rows, so memory sets it. Probing on the queue runs 1.52× main on 16 SAT Competition formulas
   past the limit without a time budget (0.99–2.22) and 1.53× under one, where spg_200_316 stays
   at 0.54–0.63 until a budgeted launch can stop inside the kernel (issue 94); chunked sweeps
-  1.10×; identical answers. The one-piece kernels, which run wherever nothing is split, compile
-  to main's code. [OPENCL](OPENCL_FINDINGS.md) §17, §18
+  1.10×; probes and checks of 5 to 50 literals 1.37×; identical answers. A queued call copies
+  the bitmap into every row it has, so more rows make a call of a few milliseconds slower (down
+  to 0.74× on large bitmaps). The one-piece kernels, which run wherever nothing is split,
+  compile to main's code. [OPENCL](OPENCL_FINDINGS.md) §17, §18
 - **A WAVE row's atomics are relaxed (2026-11-26).** Triton's default fenced each one GPU-wide
   and flushed the L1; a row belongs to one program, so two barriers per propagate order its
   threads instead. The sampler runs 1.42–1.52× faster on an A100 and 1.17–1.24× on a T4 with

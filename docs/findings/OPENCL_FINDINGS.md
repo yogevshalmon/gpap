@@ -463,6 +463,27 @@ branch with the fixes above, on the A100 of §17:
   mean is 0.98 of main's. It runs the one-piece kernels, which compile to main's code; the swing
   itself is not explained.
 
+**Wider probes and checks (2026-12-02).** The same formulas, main against the branch at
+`1d47aa3`, probe tuples and flags-only checks of 5, 10, 20 and 50 literals, no time budget
+(131,072 tuples or 8,192 checks a call, three runs; `qt_ab.py` items p5 to p50 and c5 to c50):
+- The same answers in every cell, on all three arms.
+- Probes ran 1.49 to 1.52× main by width, checks 1.20 to 1.34× (geometric means over 15
+  formulas; `oisc-subrv-sll-nested-11`, at about a thousand tuples a second, did not finish at
+  this size), 1.37× over the 120 cells.
+- By medians 18 cells ran below main. Two were probe cells whose fastest run beat main's. The
+  other 16 were checks: 0.74 to 0.90 where a call took 1 to 5 ms on `FmlaEquivChain_4_8_8`,
+  `spg_200_316` and `Timetable_C_392_E_62_Cl_26_S_28` (widths 5 to 20), and 0.93 to 0.99 on
+  `Nb13T165`, `circuit_32in32out_with_500gates` (widths 20 and 50), `test_v7_r17_vr5_c1_s25451`
+  and `hwmcc17miters-xits-iso-oski15a08b00s`.
+- The queue's rows are the cause, not the pieces. A queued call starts by copying the bitmap
+  into each of its rows, a cost per call that grows with them, and on these seven formulas the
+  branch's batch gives the queue 1.6 to 3.1 times main's rows. Pinned to main's rows, the
+  branch's checks ran as main's
+  or faster: on `FmlaEquivChain_4_8_8` at width 5, 2.39 ms a call against main's 2.38, and 2.76
+  at its own rows; on `Nb13T165` 5.29 against 5.29, and 5.69 (`rowcost.py`, 15 calls a point,
+  campaign `r90r`). A call of hundreds of thousands of sets, like the probes here, earns the
+  copy back.
+
 Data, scripts and logs: `$GPAP_RESULTS/rowpieces_20261126/` (campaigns `r68_why`, `r68_why2`,
-`r90`, `r90b`; `scripts/athena90.sh`, `scripts/qab_cmp.py`, and `scripts/qt_ab.py`, a copy of
-issue 89's harness).
+`r90`, `r90b`, `r90w`, `r90r`; `scripts/athena90.sh`, `scripts/qab_cmp.py`, `scripts/rowcost.py`,
+and `scripts/qt_ab.py`, a copy of issue 89's harness).
