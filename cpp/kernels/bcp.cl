@@ -31,12 +31,14 @@
  *     in up to GPAP_PIECES buffers of whole rows (Gpu::alloc_rows, cpp/src/gpu_api.hpp). Such an
  *     argument is GPAP_PIECES parameters (GPAP_ROW_PARAMS); the kernel gathers them with their
  *     rows per piece (GPAP_ROW_SET) and finds a row's piece once, through gpap_row, before any
- *     loop. Every argument that indexes rows is one, and the plug's kernel list marks the same
+ *     loop. A kernel takes at most three row buffers, and the plug's kernel list marks the same
  *     arguments (`kSpecs` in gpu_opencl.cpp; tests/engine/test_opencl_backend.py checks the two
- *     agree). The plug compiles this file twice: for one piece, which every launch whose row
- *     buffers are each one buffer runs, so a formula below the limit runs the kernels as they
- *     were; and for the device's pieces. The Triton kernels index one buffer: CUDA sets no such
- *     limit.
+ *     agree). Its other arguments that index rows (flags, counters) are one buffer each. The
+ *     plug compiles this file for one piece, which every launch whose row buffers are each one
+ *     buffer runs, and on a device that takes more, for its pieces too. With one piece gpap_row
+ *     is the base plus the row's offset and the struct folds away: the code it compiles to was
+ *     checked against the kernels' before the split (docs/findings/OPENCL_FINDINGS.md §18). The
+ *     Triton kernels index one buffer: CUDA sets no such limit.
  *   * EVERY LAUNCH IS ONE-DIMENSIONAL. A row-x-column kernel numbers its work items
  *     row * blocks + block (GPAP_GRID_ITEM), because a second launch dimension is limited to
  *     65,535 groups on implementations built over CUDA, and a batch has more rows than that.
@@ -45,9 +47,9 @@
  *   * WORDS ARE UNSIGNED. The packed word's sum field wraps off the top by design; that is
  *     defined for `uint` and undefined for `int` in C.
  *
- * Plain OpenCL C 1.2: no vendor extension and no host macro, so the same file runs under
- * libgpap's OpenCL plug, under another host's loader and on a CPU implementation. Not ported:
- * the trajectory (sampling) kernel. */
+ * Plain OpenCL C 1.2 with no vendor extension, and one host macro, GPAP_PIECES, which defaults
+ * to one piece, so the same file runs under libgpap's OpenCL plug, under another host's loader
+ * and on a CPU implementation. Not ported: the trajectory (sampling) kernel. */
 
 #define GPAP_PRM_N0 0
 #define GPAP_PRM_N1 1
@@ -58,8 +60,10 @@
 /* ------------------------------------------------------------------ row buffers in pieces */
 
 /* The plug compiles this file with -D GPAP_PIECES=1, and again with the pieces one row buffer
- * may span on the device. At most 16, which keeps the widest kernel's arguments (the queue's,
- * three row buffers) at 472 bytes, under the 1024 OpenCL 1.2 allows. */
+ * may span on the device. At most 16, the plug's kMaxPieces: gpap_row's chain of compares grows
+ * with it, and how long a chain costs nothing on a GPU is measured only as far as
+ * docs/findings/OPENCL_FINDINGS.md §17 says. The argument bytes the pieces take stay under what
+ * OpenCL 1.2 allows (device_pieces in the plug). */
 #ifndef GPAP_PIECES
 #define GPAP_PIECES 1
 #endif

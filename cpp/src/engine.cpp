@@ -309,14 +309,18 @@ static gpap_status ensure_state(gpap_engine *e, int32_t K, bool fit = false, int
         if (fit && b.bytes > keep_rows * row_bytes) b.release();
         return b.reserve(e->mem, (size_t)K * row_bytes);
     };
-    /* The row state proper: ROW BUFFERS, which a plug whose device limits one buffer may hold
-     * in pieces of whole rows (Gpu::alloc_rows; engine_batch sizes them as such). */
+    /* The packed words and the trail are ROW BUFFERS, which a plug whose device limits one
+     * buffer may hold in pieces of whole rows (Gpu::alloc_rows; engine_batch sizes them as
+     * such). The bitmap is held whole: a trail row is wider than sixteen bitmap rows (4(N + the
+     * trail's slack) bytes against 4 ceil(N / 16)), so every batch the pieces allow keeps it
+     * under the limit, and a split bitmap would be a path no batch runs. engine_batch counts it
+     * whole, so that holds even where it would not. */
     auto rows = [&](DevBuf &b, size_t row_bytes) {
         if (fit && b.bytes > keep_rows * row_bytes) b.release();
         return b.reserve_rows(e->mem, (size_t)K, row_bytes);
     };
     GPAP_TRY(rows(e->packed, (size_t)e->fs->num_long * sizeof(int32_t)));
-    GPAP_TRY(rows(e->abits, (size_t)e->fs->nw * sizeof(int32_t)));
+    GPAP_TRY(size(e->abits, (size_t)e->fs->nw * sizeof(int32_t)));
     GPAP_TRY(size(e->active, 1));
     GPAP_TRY(size(e->conflict, 1));
     GPAP_TRY(rows(e->trail, (size_t)e->trail_cap * sizeof(int32_t)));
@@ -890,10 +894,9 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     watchdog_ = watchdog;
     /* The job matrix (4 bytes a literal) is one buffer: on a device that limits one, a block
      * holds no more sets of `width` than fit, and the flags and counts it returns are smaller. */
-    if (e->dev->max_buffer > 0)
-        max_jobs_ = std::min<int64_t>(
-            kQueueMaxJobs,
-            std::max<int64_t>(e->dev->max_buffer / (4 * std::max<int64_t>(width, 1)), 1));
+    max_jobs_ = std::min<int64_t>(
+        kQueueMaxJobs,
+        std::max<int64_t>(e->dev->rows_in_one_buffer(4 * std::max<int64_t>(width, 1)), 1));
     first_ = std::min(first_, max_jobs_);
     return GPAP_OK;
 }
@@ -1047,7 +1050,8 @@ static void no_row_message(const gpap_engine *e, const SizeRequest &r, const Siz
         /* A piece holds whole rows, so a row of either kind must fit one buffer. */
         set_error("not even one row fits on %s: one row's widest buffer is %s, past the %s the "
                   "device allows in one buffer", dev,
-                  fmt_bytes(std::max(r.widest, r.widest_rows), a), fmt_bytes(r.max_buffer, b));
+                  fmt_bytes(std::max(r.widest_whole, r.widest_state), a),
+                  fmt_bytes(r.max_buffer, b));
         return;
     }
     const int64_t fixed = r.fixed + (s.bound == GPAP_BOUND_MEMORY ? r.memory_fixed : 0);
@@ -1114,12 +1118,11 @@ int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
     r.cap = cap == 0 ? default_k_cap(e->dev->driver, e->dev->ordinal) : cap;
     r.max_buffer = m.max_buffer;
     /* Each per-row buffer holds the batch's rows, so the widest one meets the device's
-     * one-buffer limit first. The row state (packed words, bitmap, trail: ensure_state's row
-     * buffers) may span the plug's pieces; the caller's per-row buffers and the engine's
-     * flags, counters and lists (4 bytes a row at most) are each one buffer. */
-    r.widest_rows = std::max<int64_t>({4ll * e->fs->num_long, 4ll * e->fs->nw,
-                                       4ll * e->trail_cap, 1});
-    r.widest = std::max<int64_t>(extra_row_bytes, 4);
+     * one-buffer limit first. The packed words and the trail (ensure_state's row buffers) may
+     * span the plug's pieces; the bitmap, the caller's per-row buffers and the engine's flags,
+     * counters and lists (4 bytes a row at most) are each one buffer. */
+    r.widest_state = std::max<int64_t>({4ll * e->fs->num_long, 4ll * e->trail_cap, 1});
+    r.widest_whole = std::max<int64_t>({extra_row_bytes, 4ll * e->fs->nw, 4});
     r.pieces = std::max<int32_t>(m.max_pieces, 1);
     switch (m.source) {
         case GpuMemory::DEVICE:
@@ -1231,10 +1234,6 @@ int64_t engine_transient_room(gpap_engine *e, int64_t reuse) {
         set_error("%s", before.c_str());
         return room;
     }
-    /* A transient is one buffer, so never past the device's one-buffer limit. The batch does
-     * not keep it there: the row state may span pieces (Gpu::alloc_rows), so a (rows, 2N)
-     * readout of the whole batch can outgrow one buffer. */
-    if (m.max_buffer > 0) room = std::min(room, m.max_buffer);
     if (m.source == GpuMemory::GRANT) return std::min(room, std::max<int64_t>(m.free + reuse, 0));
     /* On a measured device, what the reserve leaves of free memory now, less the margin
      * engine_batch's cut may already have taken from it (a sixteenth of what the engine holds,

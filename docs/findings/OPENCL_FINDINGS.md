@@ -5,11 +5,12 @@
 > [OPENCL.md](../OPENCL.md).
 >
 > **Status:** current. Correct on CPU OpenCL devices, through PoCL's CUDA driver and on NVIDIA's
-> own driver. The current rates are §17 (formulas past one buffer, an A100), §12 (an L4, before
-> the row state was split) and §13 (a laptop CPU); §14 shows the CUDA path lost nothing. §7 to
-> §10 are the steps that led there. §15 and §16: why the `cpu` mode installs PoCL 7.2, not
-> PyPI's 3.0.
-> **Measured:** 2026-11-13 to 2026-11-16, and 2026-11-26 for §17. A WSL2 laptop with an RTX 4080
+> own driver. The current rates are §17 and §18 (formulas past one buffer, an A100; §18 explains
+> §17's two slower cells), §12 (an L4, before the row state was split) and §13 (a laptop CPU);
+> §14 shows the CUDA path lost nothing. §7 to §10 are the steps that led there. §15 and §16: why
+> the `cpu` mode installs PoCL 7.2, not PyPI's 3.0.
+> **Measured:** 2026-11-13 to 2026-11-16, 2026-11-26 for §17, and 2026-11-30 to 2026-12-02 for
+> §18. A WSL2 laptop with an RTX 4080
 > Laptop (12 GB) and an i7-13800H: CUDA, PoCL 3.0 and 7.2 (CPU and CUDA drivers), Oclgrind
 > 21.10, and Intel SDE 10.13 for §15. Colab L4s with NVIDIA's driver 580.82 (OpenCL 3.0) for §8,
 > §9, §10 and §12. An Athena A100-SXM4-40GB with NVIDIA's driver 595.71.05 for §17.
@@ -308,6 +309,7 @@ it takes to hold the whole device, at most 16 (4 on NVIDIA). A kernel takes ever
 finds a row's piece once, before any loop. Every other buffer stays one buffer under the limit:
 a caller's per-row buffers bound the batch at one buffer's rows, a readout slice and a queued
 launch's job matrix are cut to fit. The Triton kernels and the CUDA plug are unchanged.
+*2026-12-02: the bitmap is one buffer again, since it never needed a second (§18).*
 
 Two costs showed on the first runs and were removed. A 64-bit division to find a row's piece
 cost 8 to 19% on chunked sweeps whose batch did not change, where a row is one short probe and
@@ -369,6 +371,8 @@ layout; the pieces themselves cost nothing there (3,072 rows in 4 pieces ran as 
 smaller row count is a general fix: at 2,048 rows `circuit_32in32out` and
 `REGRandom-K4-L2` run 0.67 and 0.75 of their memory batch (campaign `r68_diag`). Not explained;
 open as GitHub issue 89.
+*2026-11-30: explained, and not an OpenCL one: the queue stopped growing its blocks at 50 ms,
+and each launch waited on one deep tuple (§18).*
 
 **Chunks** (`GPAP_QUEUE=0`, the path of checks that read row state), 11 cells of
 `relaxed_20261126/cnf/`: where main's batch was bound by one buffer (the `seq` and `hw` cells,
@@ -376,7 +380,8 @@ open as GitHub issue 89.
 1.40, b15 1.45 and 1.31); where the cap bound both (`comb_c6288`, `texasifetch1p8`,
 `ProcessBean`), 1.00 but for `comb_c6288` at width 1: 0.94 in each of three campaigns (1.00 at
 width 2), though it runs the one-piece kernels, which compute as main's do; the cause is not
-found. Geometric mean 1.10×.
+found. Geometric mean 1.10×. *2026-11-30: the spread of its runs; the one-piece kernels compile
+to main's code (§18).*
 
 OpenCL against CUDA on the queue is now 0.72 (geometric mean, 0.47 on main): what is left is
 the kernel on these formulas, not the rows.
@@ -390,5 +395,69 @@ each: the occurrence lists at 4 bytes an entry (1.47 billion on an L4, 1 billion
 the int32 CSR's 2^31 on every card, where a formula leaves room for about ten rows.
 
 Data, scripts and logs: `$GPAP_RESULTS/rowpieces_20261126/` (campaigns `r68_smoke`, `r68_main`,
-`r68_diag`, `r68_final`, `r68_last2`; the rates above are `r68_final`'s unless marked, and
-`r68_last2` ran the suites and six of them again on the final code, within 3% of them).
+`r68_diag`, `r68_final`, `r68_last`, `r68_last2`; the rates above are `r68_final`'s unless
+marked, and `r68_last2` ran the suites and six of them again on the final code, within 3% of
+them).
+
+
+## 18. The two slower cells, and the row state after issue 89 (2026-11-30 to 2026-12-02, A100)
+
+**The one-piece program is the kernels' code before the split.** NVIDIA's compiler (driver
+595.71.05) turned each of the 21 kernels of the one-piece build into PTX with main's
+instruction mix and register count, and no stack: with one piece `gpap_row` is the base pointer
+plus the row's offset, and its struct folds away. The builds for four and sixteen pieces add the
+compares and some registers (the queue's WAVE kernel: 64 registers and 8 bytes of stack at four).
+So `comb_c6288`'s 0.94 at width 1 (§17) was not the code: in six alternated runs of three
+timings each the branch ran 0.993 of main at width 1 and 1.001 at width 2, and both arms' runs
+spread from 65M to 77M tuples a second at width 1. (Campaign `r68_why`, `scripts/ptx68.py`.)
+
+**`spg_200_316` was the queue's block rule, not OpenCL** (issue 89). Each of its launches took
+about as long as its deepest tuple, whatever its size, so §5's rule stopped growing blocks once
+a launch took 50 ms, at the second block, and every launch then waited on one tuple. The
+branch's larger batch changed where the blocks stopped, which is what showed it; main and CUDA
+paid it too. With the rule's stop raised to 1 s (tuples a second, the §17 harness, two runs of
+two, campaign `r68_why2`):
+
+| formula, width | OpenCL main | OpenCL branch | CUDA (branch) |
+|---|---|---|---|
+| spg_200_316, 1 | 1.81M → 11.8M | 1.15M → 11.9M | 4.97M → 12.6M |
+| spg_200_316, 2 | 1.06M → 9.46M | 0.57M → 10.6M | 4.76M → 11.1M |
+| 64_25, 2 | 1.13M → 1.20M | 1.25M → 1.68M | 2.60M → 2.68M |
+| g2-T93.2.1, 2 | 0.89M → 0.97M | 0.97M → 1.58M | 2.29M → 2.37M |
+
+With that stop the branch ran 1.00 to 2.23 times main on all five formulas of the run, both
+widths: §17's two width-2 losses were the same rule. The fix is issue 89's
+([PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §13): a call without a time budget now
+launches full blocks; one with a budget keeps §5's rule until a stop inside the kernel lands.
+
+**Two split paths could never run, and are gone (2026-12-02).** A trail row (4 bytes a variable
+and the trail's slack) is wider than sixteen bitmap rows (a bit a literal), and a row buffer
+spans at most sixteen pieces, so every batch the trail's pieces allow keeps the bitmap in one
+buffer; and the engine moves a row buffer's bytes a row at a time, so no transfer crossed a
+piece. The bitmap is one buffer again, counted whole by the batch rule, which leaves every batch
+as it was, and the plug refuses a transfer across pieces rather than stitching one that nothing
+ran. The queue's job blocks, cut to one buffer, are now tested, and the constants the plug and
+`bcp.cl` share are checked against each other.
+
+**On the full-block queue (2026-12-02).** Main `0647097`, with issue 89's fix, against the
+branch with the fixes above, on the A100 of §17:
+- Same answers: the host suite (707 passed), CUDA (935 passed, 2 skipped), NVIDIA's OpenCL (778
+  passed, 159 skipped), and the pieces and backend tests three more times (48 passed each).
+  Every comparison below found the same conflicts in every arm.
+- Without a time budget (`qt_ab.py`: random tuples of up to 8,192 free literals, a call that
+  ends on its count; 262,144 tuples and two runs, and 4,194,304 tuples and five runs on the six
+  formulas whose calls were shortest, where a stall of a few milliseconds set the median): the
+  branch ran **1.52×** main over the 32 cells of §17's table (geometric mean), 0.99 to 2.22;
+  `spg_200_316` 1.17 at width 1 and 1.43 at width 2. OpenCL against CUDA: 0.80.
+- Under §17's 8 s budget, where §5's rule still holds launches to 50 ms: 1.53× (§17: 1.55), and
+  `spg_200_316` still 0.63 and 0.54, the rule's cost. A budgeted call is freed by a stop inside
+  the kernel (issue 94), not by the pieces. OpenCL against CUDA: 0.69.
+- Chunks: 1.10× over §17's 22 cells. `comb_c6288` at width 1 read 0.94 again there, and 0.994
+  and 1.000 in two cells of its own with the arms' order changed. Its rate at width 1 moves
+  between about 64M and 77M tuples a second from run to run on both arms, while the control,
+  `hw_texasifetch1p8`, holds within 1%; over 18 runs of each arm in five campaigns the branch's
+  mean is 0.98 of main's. It runs the one-piece kernels, which compile to main's code; the swing
+  itself is not explained.
+
+Data, scripts and logs: `$GPAP_RESULTS/rowpieces_20261126/` (campaigns `r68_why`, `r68_why2`,
+`r90`, `r90b`; `scripts/athena90.sh`, `scripts/qab_cmp.py`).

@@ -140,10 +140,8 @@ int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
 /* Bytes a call's transients may take now on the engine's device: what the limit, or a host's
  * grant, leaves beside everything GPAP holds, and on a measured device what the reserve leaves
  * of free memory (under GPAP_VRAM_BUDGET_MIB, the cap less the engine's row-kind buffers), with
- * `reuse` bytes the transient frees before it grows counted back; at most the device's
- * one-buffer limit, a transient being one buffer. INT64_MAX where none applies (an unmeasured
- * total without a limit, on a device that limits no buffer). readout.cpp sizes its slices
- * from it. */
+ * `reuse` bytes the transient frees before it grows counted back. INT64_MAX where none applies
+ * (an unmeasured total without a limit). readout.cpp sizes its slices from it. */
 int64_t engine_transient_room(gpap_engine *e, int64_t reuse);
 /* gpap_engine_reset(e, K) for a caller that will take `keep` rows again (keep > K): under an
  * exact bound, or where the last sizing found no room beside the kept rows (refit_next), a
@@ -227,7 +225,7 @@ class QueuedCall {
     /* What next_block gives the block rule: the call's first block, its last launch, the most
      * sets one launch may take, and whether a watchdog bounds it. */
     QueueWork work() const;
-    /* One launch on the call's rows, timed for next_block: `n` jobs (<= kQueueMaxJobs) of up
+    /* One launch on the call's rows, timed for next_block: `n` jobs (<= max_jobs_) of up
      * to `L` literal INDICES each, row-major int32 with -1 padding; a caller keeps n * L within
      * kQueueMaxLits unless one set alone is wider. conflict_out (n,) is exact; implied_out
      * (n,), which may be NULL, is exact on a job that did not conflict. Every row is at the
@@ -325,6 +323,12 @@ struct Device {
      * Until asked, the safe answer: a device never asked keeps short launches. */
     bool kernel_watchdog = true;
     int64_t max_buffer = 0;            /* the plug's one-buffer limit (GpuMemory); 0: none */
+    /* Rows of `row_bytes` one buffer holds under that limit (INT64_MAX where there is none): the
+     * bound on every buffer kept whole that a call cuts to fit (readout slices, the queue's job
+     * blocks). 0 when one row is already past it. */
+    int64_t rows_in_one_buffer(int64_t row_bytes) const {
+        return max_buffer > 0 ? max_buffer / std::max<int64_t>(row_bytes, 1) : INT64_MAX;
+    }
 };
 
 /* What a formula puts on the device, and its host side: the occurrence lists, the baseline

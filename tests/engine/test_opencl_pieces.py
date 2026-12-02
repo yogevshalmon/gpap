@@ -1,6 +1,7 @@
 """Row buffers in pieces (GitHub issue 68): on a device that limits one buffer, the OpenCL plug
-holds the row state (packed words, bitmap, trail) in up to `pieces` buffers of whole rows, and
-the answers are the ones it gives in one buffer.
+holds the row state's row buffers (packed words, trail) in up to `pieces` buffers of whole rows,
+and the answers are the ones it gives in one buffer. The bitmap stays one buffer: a trail row is
+wider than sixteen bitmap rows, so every batch the pieces allow keeps it under the limit.
 
 The limit comes from `GPAP_OPENCL_MAX_BUFFER`, which the plug reads once, when it first lists its
 devices, so each side of a comparison runs in a process of its own (`_child`): one with a limit
@@ -128,15 +129,44 @@ def _wide_workload(mode: str, shift: int) -> dict:
     return out
 
 
+def _queue_workload(mode: str, shift: int) -> dict:
+    """A flags-only check of sets so wide that a queued launch's job matrix (4 bytes a literal,
+    one buffer) passes the limit at a hundred sets: the queue cuts its blocks to fit."""
+    import random
+
+    import numpy as np
+
+    from gpap.engine import _core
+    from tests.support import random_assumptions, random_cnf
+
+    rng = random.Random(70)
+    nv = 240
+    f = _core.Formula.from_clauses(nv, random_cnf(rng, nv, 900, kmin=2, kmax=5))
+    e = _core.Engine(f, mode=mode, force_shift=shift)
+    lits, off = [], [0]
+    for s in random_assumptions(rng, nv, 3000, wmax=40):
+        lits += s
+        off.append(len(lits))
+    c, p, _, _ = e.check_sets(np.array(lits, np.int32), np.array(off, np.int64))
+    return {"n": len(off) - 1, "width": max(b - a for a, b in zip(off, off[1:])),
+            "conflict": c.astype(int).tolist(), "propagated": p.tolist(),
+            "queue_mode": e.queue_mode(), "launches": list(e.queue_stats())}
+
+
 def _child(args: list, limit: "int | str | None", tmp_path,
            name: str) -> subprocess.CompletedProcess:
-    """Run `args` in a process of its own on the OpenCL backend, under `limit` if given. Under
-    Oclgrind (docs/OPENCL.md) the child writes a report of its own, checked here: Oclgrind empties
-    its report each time a process creates a context, so a child left on the parent's report
-    would erase what the tests before it found, and its own findings with the next child's."""
-    env = dict(os.environ, GPAP_BACKEND="opencl", PYTHONPATH=str(REPO_ROOT))
-    env.pop("GPAP_KERNEL", None)
-    env.pop("GPAP_OPENCL_MAX_BUFFER", None)
+    """Run `args` in a process of its own on the OpenCL backend, under `limit` if given, with
+    none of the switches that pick a path (the kernel, the queue, CLEAN mode, a memory limit) and
+    full queued launches whatever the device says of its watchdog, so both sides of a comparison
+    take the same paths and a launch count is exact. Under Oclgrind (docs/OPENCL.md) the child
+    writes a report of its own, checked here: Oclgrind empties its report each time a process
+    creates a context, so a child left on the parent's report would erase what the tests before
+    it found, and its own findings with the next child's."""
+    env = dict(os.environ, GPAP_BACKEND="opencl", PYTHONPATH=str(REPO_ROOT),
+               GPAP_QUEUE_WATCHDOG="0")
+    for name in ("GPAP_KERNEL", "GPAP_QUEUE", "GPAP_CLEAN", "GPAP_MEM_LIMIT",
+                 "GPAP_OPENCL_MAX_BUFFER"):
+        env.pop(name, None)
     if limit:
         env["GPAP_OPENCL_MAX_BUFFER"] = str(limit)
     report = None
@@ -197,6 +227,23 @@ def test_a_readout_whose_32_rows_pass_the_limit_is_cut_to_fit(mode, tmp_path):
             assert split[key] == whole[key], key
 
 
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_the_queues_job_blocks_are_cut_to_one_buffer(mode, tmp_path):
+    """A queued launch's job matrix is one buffer, so under the limit a launch takes no more sets
+    than it holds (QueuedCall::begin). With full launches, a check of 3,000 sets of up to 40
+    literals runs in exactly ceil(sets / (limit / (4 bytes x the widest set))) launches, and
+    answers as the same check in one buffer."""
+    split = _run("queue", mode, 16, LIMIT, tmp_path)
+    whole = _run("queue", mode, 16, None, tmp_path)
+    per_launch = LIMIT // (4 * split["width"])
+    assert split["queue_mode"] is not None
+    assert split["launches"] == [-(-split["n"] // per_launch), split["n"]]
+    assert split["launches"][0] > 1
+    for key in ("conflict", "propagated"):
+        assert split[key] == whole[key], key
+    assert 0 < sum(whole["conflict"]) < whole["n"]
+
+
 def test_a_buffer_past_the_limit_is_refused_as_memory_with_the_limit_named(tmp_path):
     """Every buffer but the row state is one buffer, and the plug checks each against the limit
     itself, so on any runtime one past it fails as a memory error naming the limit. A formula's
@@ -228,5 +275,5 @@ def test_a_malformed_limit_is_an_error(tmp_path):
 
 
 if __name__ == "__main__":
-    work = {"main": _main_workload, "wide": _wide_workload}[sys.argv[1]]
+    work = {"main": _main_workload, "wide": _wide_workload, "queue": _queue_workload}[sys.argv[1]]
     print(json.dumps(work(sys.argv[2], int(sys.argv[3]))))

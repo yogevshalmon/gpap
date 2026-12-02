@@ -137,24 +137,28 @@ measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §
   above it names no GPU library.
 - **The plug.** `cpp/src/gpu_opencl.cpp` owns the list of kernels the backend ships, how an
   extent becomes a launch, and the parameter block. It opens the OpenCL library with `dlopen`.
-  One context and its two compiled programs per device are shared by every engine in the
-  process.
-- **Row buffers.** The engine allocates the row state as row buffers (`Gpu::alloc_rows`): K
-  rows of one width. Where they pass the device's one-buffer limit, the plug holds each in
-  pieces of whole rows, behind one handle that its copies, reads and writes map onto the
-  pieces. A kernel argument that indexes rows takes every piece (`GPAP_ROW_PARAMS` in
-  `bcp.cl`, marked in the plug's `kSpecs`, the two checked against each other) and finds a
-  row's piece once, before any loop, so the kernels' inner loops are unchanged. The number of
-  pieces is compiled into the program (`GPAP_PIECES`): as many as hold the whole device, at
-  most 16. The plug builds that program beside the one for one piece when it first opens the
-  device, and a launch whose row buffers are each one buffer runs the one-piece program, so a
-  formula whose row state fits one buffer runs the kernels as they were before the split. A
-  device whose pieces program does not compile takes one piece, bounded as before. CUDA sets no
-  such limit, and the Triton kernels index one buffer.
+  One context and its compiled programs per device (a second where a row buffer may span
+  pieces) are shared by every engine in the process.
+- **Row buffers.** The engine allocates the packed words and the trail as row buffers
+  (`Gpu::alloc_rows`): K rows of one width. Where they pass the device's one-buffer limit, the
+  plug holds each in pieces of whole rows, behind one handle that its copies, reads and writes
+  resolve to the piece they touch; the engine moves a row at a time, and a transfer across two
+  pieces is refused. The bitmap stays one buffer: a trail row is wider than sixteen bitmap
+  rows, so it fits wherever the trail's pieces do. A row-buffer argument takes every piece
+  (`GPAP_ROW_PARAMS` in `bcp.cl`, at most three a kernel, marked in the plug's `kSpecs`, the
+  two checked against each other) and finds a row's piece once, before any loop, so the
+  kernels' inner loops are unchanged. The number of pieces is compiled into the program
+  (`GPAP_PIECES`): as many as hold the whole device, at most 16. The plug builds that program
+  beside the one for one piece when it first opens the device, and a launch whose row buffers
+  are each one buffer runs the one-piece program, which compiles to the kernels' code before
+  the split ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §18). A device whose
+  pieces program does not compile takes one piece, bounded as before, and a batch refused for
+  that says why. CUDA sets no such limit, and the Triton kernels index one buffer.
 - **The kernels.** `cpp/kernels/bcp.cl` is plain OpenCL C 1.2. CMake embeds it in the library,
   so the source a library compiles is always the one it was built with. It ships as source
-  because an OpenCL binary belongs to one device and one driver: the driver compiles it once per
-  process, and every engine there shares the program. The Triton kernels ship compiled because a
+  because an OpenCL binary belongs to one device and one driver: the plug has the driver compile
+  it when it first opens the device, once per process (twice where it takes pieces), and every
+  engine there shares the programs. The Triton kernels ship compiled because a
   build targets one GPU architecture, and the CUDA plug refuses any other. Scalars travel in a
   parameter buffer (the layout is at the top of the file), because some hosts pass buffers
   only. Every launch is one-dimensional: an OpenCL built over CUDA allows 65,535 work groups in
