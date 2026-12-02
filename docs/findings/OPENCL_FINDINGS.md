@@ -468,8 +468,9 @@ branch with the fixes above, on the A100 of §17:
 (131,072 tuples or 8,192 checks a call, three runs; `qt_ab.py` items p5 to p50 and c5 to c50):
 - The same answers in every cell, on all three arms.
 - Probes ran 1.49 to 1.52× main by width, checks 1.20 to 1.34× (geometric means over 15
-  formulas; `oisc-subrv-sll-nested-11`, at about a thousand tuples a second, did not finish at
-  this size), 1.37× over the 120 cells.
+  formulas), 1.37× over their 120 cells. `oisc-subrv-sll-nested-11`, at about a thousand tuples
+  a second, ran out of its cell's time after one run of main and two of the branch: 1.89 to
+  2.00× at every width, with the same answers, and is left out of the means.
 - By medians 18 cells ran below main. Two were probe cells whose fastest run beat main's. The
   other 16 were checks: 0.74 to 0.90 where a call took 1 to 5 ms on `FmlaEquivChain_4_8_8`,
   `spg_200_316` and `Timetable_C_392_E_62_Cl_26_S_28` (widths 5 to 20), and 0.93 to 0.99 on
