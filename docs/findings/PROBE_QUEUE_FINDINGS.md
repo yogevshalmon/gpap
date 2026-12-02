@@ -328,10 +328,10 @@ b60717c; "main with the 1 s stop" is main with §5's stop raised to 1 s, the bar
   to 0.89.
 - Per cell, 24 of the 1,604 calls without a budget ran slower than main by more than the spread
   of their runs, 19 of them by 3.1% or less. The other five (0.23 to 0.86) are calls of 2 to
-  17 ms with one launch in both arms. In `comb_c432` a stall of several milliseconds fell on a
-  different call in each arm's processes (main's sweep at width 1, the branch's at width 3 and
-  a check). The other three are not explained; the steadiest is `seq_s4863_c10`'s check of 100
-  literals on OpenCL, 9.7 ms against 8.3 ms in all three runs.
+  17 ms with one launch in both arms. Run again nine times on the reviewed code, none was
+  slower: by each arm's fastest run the five ran 0.99 to 1.15 times main. Stalls of several
+  milliseconds set the medians, and they hit both arms alike (50 and 51 of 252 runs on CUDA,
+  34 and 27 on OpenCL).
 - The same answers: every call that ends on its count found main's conflicts, and §11's
   application gates gave main's results: `gpap mine` with no deadline wrote main's clauses on
   all 41 formulas, and `gpap sample` gave main's models in main's order on all 11 runs that end
@@ -365,6 +365,7 @@ push_back); the nine alternated runs did not repeat it (4 of 108 against 5).
 Data: `$GPAP_RESULTS/queue_ticks_20261130/` (`athena_a100/qt5_sweep2`, `qt6` and `qt7` the
 ticks rule's A100 campaigns, `colab_t4/t7` the T4's, `athena_a100/qcost` the watchdog query's
 cost; `scripts/tmodel.py` the launch-time models; `scripts/ticks_final.patch` the ticks version;
-`athena_a100/qt8` to `qt12` the new rule's A100 campaigns, `qt11` the final code's, and
+`athena_a100/qt8` to `qt13` the new rule's A100 campaigns, `qt11` the final code's, `qt13`
+the reviewed code's suites and the slower cells run again (`scripts/athena_qt13.sh`), and
 `colab_t4/t8` the T4's, evaluated by `scripts/eval_qt8.sh`, `eval_qt10.py` to `eval_qt12.py`;
 `scripts/diag_patch_qt9.py` and `diag_patch_qt12.py` the experiments' switches).
