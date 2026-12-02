@@ -18,7 +18,7 @@ again before relying on it, or before calling the direction closed.
 |---|---|
 | the WAVE kernel's relaxed atomics, and the dispatch threshold re-measured (2026-11-26) | [KERNEL_AB_FINDINGS.md](KERNEL_AB_FINDINGS.md) |
 | what the default batch takes of a GPU (2026-11-25) | [MEMORY_FINDINGS.md](MEMORY_FINDINGS.md) |
-| the job queue: many sets on few rows (2026-11-20) | [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) |
+| the job queue: many sets on few rows (2026-11-20), and its launch sizes (2026-12-02) | [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) |
 | the OpenCL backend and the GPU socket (2026-11-13) | [OPENCL_FINDINGS.md](OPENCL_FINDINGS.md) |
 | binary clauses as edges (2026-08-27) | [BINARY_OCC_FINDINGS.md](BINARY_OCC_FINDINGS.md) |
 | the WAVE shuffle lane schedule (2026-08-27) | [WAVE_SHUFFLE_FINDINGS.md](WAVE_SHUFFLE_FINDINGS.md) |
@@ -273,6 +273,8 @@ A ↻ entry lost on a much slower engine; today's engine is the new evidence to 
 - `soft` in a default portfolio: Barbarik-Rejected (2026-07-30).
 - Pinning GPAP to `b8` for the comparison: measured, not adopted
   (RIVAL_FAIRNESS_FINDINGS.md §12).
+- Sizing queued launches from counted work (ticks) to meet a time budget: a launch's length does
+  not follow from the work it holds (2026-12-01, PROBE_QUEUE_FINDINGS.md §13).
 
 ## Retired application directions
 

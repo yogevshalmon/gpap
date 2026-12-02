@@ -116,12 +116,14 @@ def test_a_budget_stops_growth_when_eight_launches_would_pass_it():
 
 
 def test_degenerate_inputs_stay_in_range():
-    """A cap or a chunk of zero, a chunk or a launch past the cap, a past deadline: always in
-    [1, max_jobs]."""
+    """A cap or a chunk of zero, a chunk or a launch past the cap, a past deadline, a cap so
+    large that eight times the last launch passes the 64-bit range: always in [1, max_jobs]."""
+    top = (1 << 63) - 1
     got = _blocks(_work(max_jobs=0), _work(max_jobs=-5, seconds_left=1.0),
                   _work(first=0, seconds_left=1.0), _work(first=CAP * 4, seconds_left=1.0),
-                  _work(last=CAP * 4, last_s=0.001, seconds_left=1.0, watchdog=1))
-    assert got == [1, 1, 1, CAP, CAP]
+                  _work(last=CAP * 4, last_s=0.001, seconds_left=1.0, watchdog=1),
+                  _work(last=1 << 62, max_jobs=top, last_s=0.001, seconds_left=1.0, watchdog=1))
+    assert got == [1, 1, 1, CAP, CAP, top]
 
 
 def test_random_calls_follow_the_design():

@@ -234,13 +234,14 @@ The sizes:
   So a call with no time budget, on a device whose long kernels no watchdog kills, gives every
   launch all the sets one launch may take (`kQueueMaxJobs`), the first included. Its launches
   then follow from its sets alone and repeat; on a formula with deep sets one launch can run
-  for minutes. A device that cannot say whether a watchdog kills its kernels is taken to have
-  one if it is a GPU (an OpenCL GPU without NVIDIA's extension), since it may drive a display.
-  A sweep with a `seconds` budget, and any call on a watchdog device (a display GPU, WSL), keep
-  the clock's rule instead. The first launch takes the sets a chunk would, so it is never longer
-  than the chunk it replaces, and the second eight times what the first took. Later blocks grow
-  eightfold while launches take under 50 ms and eight times the last launch fits what is left of
-  the budget, which is checked between launches, so a sweep ends within about one launch of it.
+  for minutes. A GPU that cannot say whether a watchdog kills its kernels is taken to have one,
+  since it may drive a display ([OPENCL.md](OPENCL.md)). A sweep with a `seconds` budget, and
+  any call on a watchdog device (a display GPU, WSL), keep the clock's rule instead. The first
+  launch takes the sets a chunk would, so it is never longer than the chunk it replaces; the
+  second takes eight times the sets the first ran, if eight times its time fits what is left of
+  the budget. Later blocks grow eightfold while launches take under 50 ms and eight times the
+  last launch fits what is left of the budget, which is checked between launches, so a sweep
+  ends within about one launch of it.
   Growth starts from the sets a launch took, which a block cut to keep its job matrix in bounds
   makes fewer. `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports. Sizing these launches
   from counted work did not hold against a budget
@@ -357,7 +358,7 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 | `GPAP_KERNEL=scalar\|wave` | force the propagate kernel | auto (§4) |
 | `GPAP_CLEAN=0` | disable CLEAN mode, the reset skip and the queue (exact legacy behaviour) | on |
 | `GPAP_QUEUE=0` | run probe sweeps and flags-only checks in chunks, one set per row per launch (§6b) | on |
-| `GPAP_QUEUE_WATCHDOG=0\|1` | size queued launches as on a device without (0) or with (1) a kernel watchdog: 1 keeps the clock's short launches, 0 lets a call with no budget take full ones (§6b). Read on every queued call; any other value refuses the call | what the device reports; an OpenCL GPU that cannot say counts as 1 |
+| `GPAP_QUEUE_WATCHDOG=0\|1` | size queued launches as on a device without (0) or with (1) a kernel watchdog: 1 keeps the clock's short launches, 0 lets a call with no budget take full ones (§6b). Read by every probe sweep and flags-only check, queued or not; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
 | `vscan = -1` in `gpap_engine_options` | disable the warp-wide decision scan | on in WAVE |
 | `GPAP_LIB=/path/libgpap.so` | which library the Python face loads | `$GPAP_BUILD_DIR`, `build/`, `cpp/build/`, then the installed copy |
 | `GPAP_MEM_LIMIT=<size>` | the most device memory GPAP's engines hold: `8G`, `512M`, `75%`, `none` (§7). A malformed value is an error, never "no limit" | unset (no limit) |

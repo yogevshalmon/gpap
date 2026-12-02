@@ -214,11 +214,10 @@ gpap_status sweep_in_chunks(gpap_engine *e, int32_t k, int64_t limit, int32_t ba
  * next tuple as it finishes one, so no row waits for the block's deepest probe and nothing is
  * reset between tuples (QueuedCall::launch). The tuples go out in enumeration order and their
  * flags come back in it, so the conflicts are appended exactly as the chunk loop appends them.
- * The block's 32-bit matrix is filled a slice of literals at a time through one small 64-bit
- * buffer (kQueueHostSliceLits, queue_blocks.hpp): drawing a block whole would hold its literals
- * twice, the wider copy grown by doubling. Each slice is narrowed by index into the sized matrix,
- * a loop the compiler vectorises; a push_back per literal is not one, and on fast formulas the
- * host's share of a launch is large enough to show it (PROBE_QUEUE_FINDINGS.md §13). */
+ * The block's 32-bit matrix is filled a slice of literals at a time (kQueueHostSliceLits;
+ * queue_blocks.hpp says why). Each slice is narrowed by index into the sized matrix, a loop the
+ * compiler vectorises; a push_back per literal is not one, and on fast formulas the host's share
+ * of a launch is large enough to show it (PROBE_QUEUE_FINDINGS.md §13). */
 template <typename NextChunk>
 gpap_status sweep_on_queue(gpap::QueuedCall &q, int32_t k, int64_t limit,
                            const gpap_probe_options &o, const Stopwatch &clock, NextChunk &next,

@@ -7,14 +7,15 @@
 > **Measured:** 2026-11-19 and 2026-11-20 on Colab L4s (24 GB), main 54aa441 with the queue
 > (§3 to §6); 2026-11-20 on a laptop's RTX 4080 (12 GB), a sample of the SAT Competition 2024
 > main track and the application gates (§10, §11); 2026-11-24 on the same laptop, the shipped
-> host side against the first one (§12). §4 to §11 ran the first host side, which §12 shows the
-> shipped one matches in every result and outruns; 2026-11-30 to 2026-12-02 on Athena A100s
-> (40 GB) and a Colab T4, the block rule of issue 89 (§13). The OpenCL prototype of 2026-11-14 is
-> in [OPENCL_FINDINGS.md](OPENCL_FINDINGS.md) §10.
+> host side against the first one (§12); 2026-11-30 to 2026-12-02 on Athena A100s (40 GB) and a
+> Colab T4, the block rule of issue 89 (§13). §4 to §11 ran the first host side, which §12 shows
+> the shipped one matches in every result and outruns. The OpenCL prototype of 2026-11-14 is in
+> [OPENCL_FINDINGS.md](OPENCL_FINDINGS.md) §10.
 > **Rule lives in:** `cpp/kernels/bcp.py` (`_bcp_queue_kernel`), `cpp/kernels/bcp.cl`,
 > `cpp/src/gpap_internal.hpp` and `cpp/src/engine.cpp` (`QueuedCall`), `cpp/src/queue_blocks.cpp`
 > (the block rule), `cpp/src/probe.cpp` (`sweep_on_queue`), `cpp/src/check.cpp`
-> (`check_on_queue`).
+> (`check_on_queue`), and each plug's `kernel_timeout` (`cpp/src/gpu_cuda.cpp`,
+> `cpp/src/gpu_opencl.cpp`), the watchdog the rule reads.
 > **Gated by:** `tests/engine/test_queue.py`, `tests/engine/test_queue_blocks.py`.
 > **Record only:** §8, what was looked at and left; §13's first part, the ticks.
 
@@ -280,17 +281,17 @@ version, `design_ab.jsonl` the one of the second-block bullet, the drivers, `gat
 ## 13. Launch sizes without a clock (issue 89; 2026-11-30 to 2026-12-02, A100s and a T4)
 
 **The problem.** §5's blocks stop growing once a launch takes 50 ms. A launch waits for its
-slowest set, so where the slowest set takes about that long every launch stays near the first
-block and waits on it. Issue 89 found it on `spg_200_316` with NVIDIA's OpenCL on an A100;
-CUDA shows it too. With the stop raised to 1 s, `spg_200_316` at width 1 ran 2.6 times main on
-CUDA and 6.6 times on OpenCL.
+slowest set, so where the slowest set takes about that long, launches stop growing at the
+second block and each waits on it. Issue 89 found it on `spg_200_316` with NVIDIA's OpenCL on
+an A100; CUDA shows it too. With the stop raised to 1 s, `spg_200_316` at width 1 ran 2.6 times
+main on CUDA and 5.7 times on OpenCL (no budget, the runs measured below).
 
 **What was tried first (record only): sizes from counted work.** The kernels counted each set's
 work in ticks (a literal on its trail, an occurrence entry it walks), and the host grew a block
 until every row held eight times the deepest set's ticks. Without a budget it held: the issue 89
 cases ran at 0.93 or more of main with the 1 s stop, on both backends. Against a time budget the
 rule must predict how long a launch runs, and three revisions each failed a new way:
-- A tick's time varies about eightfold between formulas (0.5M to 10M ticks a second a row), so
+- A tick's time varies about twentyfold between formulas (0.5M to 10M ticks a second a row), so
   no count of work bounds a launch's length.
 - A deep launch's time hardly grows with its size. On `REGRandom-K4-L3` (OpenCL) 237 sets, one a
   row, took 0.22 s and main's 1,896 about 0.26 s. Over the traced runs, growing a launch that its
@@ -308,27 +309,40 @@ each launch waits once for its slowest set, so every launch takes the cap, 2^20 
 included, and a call's launches follow from its sets alone. With a budget, or on a device whose
 long kernels a watchdog kills, §5's rule stays, until a stop inside the kernel lets those
 launches be full too. The device is asked once, when the engine opens it: the attribute is a
-driver call that is not cached, about 7 µs on CUDA and 13 µs on NVIDIA's OpenCL (A100), which
-on every queued call cost the circuits' short calls 1%. An OpenCL GPU that cannot be asked
-(no NVIDIA extension) is taken to have a watchdog; a CPU device has none.
+driver call that is not cached, about 7 µs on CUDA and 13 µs on NVIDIA's OpenCL (A100), which,
+asked on every queued call, cost the circuits' short calls 1% on CUDA and up to 10% on OpenCL
+(`comb_c432`, 16,384 checks of 5 literals: 725 µs against 658 µs). An OpenCL GPU that cannot be
+asked (no NVIDIA extension) is taken to have a watchdog; a device that is not a GPU has none.
 
 **Measured (2026-12-01 and 2026-12-02, an A100 with CUDA and with NVIDIA's OpenCL).** Main is
 b60717c; "main with the 1 s stop" is main with §5's stop raised to 1 s, the bar issue 89 set.
 - The issue 89 cases without a budget (five formulas, 2^22 tuples, widths 1 and 2, three runs):
   1.00 or more of main with the 1 s stop on both backends. `spg_200_316` ran 3.7 times main at
   width 1 and 2.8 times at width 2 on CUDA, 8.2 and 17 times on OpenCL.
-- Calls without a budget, on the 39 circuits of the relaxed-atomics campaign and 44 formulas of
-  the SAT Competition 2024 main track in three size groups (probe sweeps at widths 1 to 3,
-  flags-only checks of 5 to 100 literals, three runs): geometric means of 1.07 (circuits), 1.08,
-  1.14 and 1.39 (small to big) times main on CUDA, and 1.06, 1.09, 1.21 and 1.41 on OpenCL.
-  Calls with a budget keep §5's rule and ran 1.00 to 1.12 times main.
-- The same answers: every call that ends on its count found main's conflicts, the application
-  gates gave main's results (41 of 41 formulas, and 11 of 11 count-terminated runs), and
-  `gpap mine` with no deadline wrote main's clauses. At its defaults it took 1.00 of main's time.
+- Calls without a budget, on 39 of the relaxed-atomics campaign's circuits
+  (`$GPAP_RESULTS/relaxed_20261126/cnf`) and 44 formulas of the SAT Competition 2024 main track
+  in three size groups (probe sweeps at widths 1 to 3, flags-only checks of 5 to 100 literals,
+  three runs): geometric means of 1.07 (circuits), 1.08, 1.14 and 1.39 (small to big) times
+  main on CUDA, and 1.06, 1.09, 1.21 and 1.41 on OpenCL. Calls with a budget keep §5's rule and
+  ran 1.00 to 1.12 times main by group; past the spread of their runs, single cells went down
+  to 0.89.
+- Per cell, 24 of the 1,604 calls without a budget ran slower than main by more than the spread
+  of their runs, 19 of them by 3.1% or less. The other five (0.23 to 0.86) are calls of 2 to
+  17 ms with one launch in both arms. In `comb_c432` a stall of several milliseconds fell on a
+  different call in each arm's processes (main's sweep at width 1, the branch's at width 3 and
+  a check). The other three are not explained; the steadiest is `seq_s4863_c10`'s check of 100
+  literals on OpenCL, 9.7 ms against 8.3 ms in all three runs.
+- The same answers: every call that ends on its count found main's conflicts, and §11's
+  application gates gave main's results: `gpap mine` with no deadline wrote main's clauses on
+  all 41 formulas, and `gpap sample` gave main's models in main's order on all 11 runs that end
+  on their count. At its defaults `gpap mine` took 1.00 of main's time.
 - A budget is checked between launches, so a call a few milliseconds faster can start one more
-  launch before the deadline and overrun it. `hw_6s215rb0_c10` at width 3 on an 8 s budget ran
-  39 launches instead of 38 and ended 0.75 s late: more tuples, at 0.94 of main's rate. The
-  stop inside the kernel removes this.
+  launch before the deadline and overrun it. On CUDA, `hw_6s215rb0_c10` at width 3 on an 8 s
+  budget ran 39 launches instead of 38 and ended 0.75 s late: more tuples, at 0.94 of main's
+  rate. The stop inside the kernel removes this.
+- The longest single launch took 45 s: 262,144 sets at width 3 on
+  `hwmcc17miters-xits-iso-6s281b35` (OpenCL). A full launch of such sets, four times as many,
+  would run for minutes.
 - A Colab T4 (CUDA), before the host-side fill below: 1.07 times main without a budget, 1.00
   with one, the same answers.
 

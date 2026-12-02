@@ -655,11 +655,12 @@ int32_t opencl_resident_warps(int) { return 0; }
 
 /* Only NVIDIA's extension says whether a watchdog kills a device's long kernels. Any other GPU
  * may drive a display whose watchdog or hang check kills a long kernel, so a GPU that cannot be
- * asked is taken to have one, and keeps short launches; a CPU device has none. */
+ * asked is taken to have one, and keeps short launches; a device that is not a GPU has none.
+ * One the plug cannot look up counts as a GPU (gpu_api.hpp). */
 bool opencl_kernel_timeout(int device) {
     std::lock_guard<std::mutex> lock(g_mu);
     ClDevice *d = nullptr;
-    if (device_at(device, &d) != GPAP_OK) return false;
+    if (device_at(device, &d) != GPAP_OK) return true;
     if (device_string(d->id, CL_DEVICE_EXTENSIONS).find("cl_nv_device_attribute_query") ==
         std::string::npos)
         return d->gpu;

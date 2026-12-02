@@ -334,12 +334,15 @@ int32_t cuda_resident_warps(int device) {
     return sms * (threads_per_sm / 32);
 }
 
+/* A device that cannot be asked counts as having a watchdog (gpu_api.hpp). */
 bool cuda_kernel_timeout(int device) {
     CUdevice dev;
-    if (load_cuda() != GPAP_OK || g_cu.cuInit(0) != CUDA_SUCCESS) return false;
-    if (g_cu.cuDeviceGet(&dev, device) != CUDA_SUCCESS) return false;
-    int on = 0;
-    g_cu.cuDeviceGetAttribute(&on, CU_DEVICE_ATTRIBUTE_KERNEL_EXEC_TIMEOUT, dev);
+    if (load_cuda() != GPAP_OK || g_cu.cuInit(0) != CUDA_SUCCESS) return true;
+    if (g_cu.cuDeviceGet(&dev, device) != CUDA_SUCCESS) return true;
+    int on = 1;
+    if (g_cu.cuDeviceGetAttribute(&on, CU_DEVICE_ATTRIBUTE_KERNEL_EXEC_TIMEOUT, dev) !=
+        CUDA_SUCCESS)
+        return true;
     return on != 0;
 }
 

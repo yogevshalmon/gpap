@@ -9,9 +9,10 @@
  *
  * Where time matters, a budget or a watchdog, the rule is the one before issue 89
  * (PROBE_QUEUE_FINDINGS.md §5, §12): the first launch takes the caller's chunk, so it is no
- * longer than the chunk it replaces; the second eight times what the first took; later ones grow
- * eightfold while launches take under kQueueShortLaunchS and eight times the last launch fits
- * what is left of the deadline. Growth starts from the sets the last launch took, which a
+ * longer than the chunk it replaces; the second eight times the sets the first ran, if eight
+ * times its time fits what is left of the deadline; later ones grow eightfold while launches
+ * take under kQueueShortLaunchS and eight times the last launch fits what is left of the
+ * deadline. Growth starts from the sets the last launch took, which a
  * caller's cut can make fewer than its block. Sizing these launches from counted work failed
  * against a budget (PROBE_QUEUE_FINDINGS.md §13): how long a launch runs does not follow from
  * what it holds. A stop inside the kernel is what frees them.
