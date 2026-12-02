@@ -3,8 +3,8 @@
  * exercises every bound with no device, the GRANT a host's own plug reports included, which no
  * plug on this tree does.
  *
- * In:  total memory grant limit held_other per_row fixed cap max_buffer widest memory_fixed
- *      pieces widest_rows
+ * In:  total memory grant limit held_other per_row fixed cap max_buffer widest_whole
+ *      memory_fixed pieces widest_state
  * Out: rows bound left per_row */
 #include <cstdio>
 
@@ -25,10 +25,10 @@ int main() {
         r.fixed = v[6];
         r.cap = (int)v[7];
         r.max_buffer = v[8];
-        r.widest = v[9];
+        r.widest_whole = v[9];
         r.memory_fixed = v[10];
         r.pieces = v[11];
-        r.widest_rows = v[12];
+        r.widest_state = v[12];
         const gpap::Sizing s = gpap::size_rows(r);
         std::printf("%lld %d %lld %lld\n", (long long)s.rows, (int)s.bound, (long long)s.left,
                     (long long)s.per_row);

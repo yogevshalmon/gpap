@@ -571,9 +571,9 @@ def _row_marks_in_the_plug(plug: str) -> dict:
 
 def _row_params_in_bcp_cl(src: str) -> dict:
     """{kernel function: (positions of its GPAP_ROW_PARAMS arguments among its buffers, the
-    names of those arguments in order, {name: the row slot its GPAP_ROW_SET reads})}, for the
-    kernels written out and for the ones a kernel macro defines. Every argument after the
-    parameter block is a buffer."""
+    names of those arguments in order, {name: the row slot its GPAP_ROW_SET reads}, how many
+    buffer arguments it has)}, for the kernels written out and for the ones a kernel macro
+    defines. Every argument after the parameter block is a buffer."""
     def split_params(params: str) -> list:
         params = params.replace("\\\n", " ")
         parts, depth, cur = [], 0, ""
@@ -606,7 +606,8 @@ def _row_params_in_bcp_cl(src: str) -> dict:
     def describe(params: str, body: str) -> tuple:
         parts = split_params(params)
         rows = [re.match(r"GPAP_ROW_PARAMS\((\w+)\)", p) for p in parts]
-        return ({i for i, m in enumerate(rows) if m}, [m.group(1) for m in rows if m], slots(body))
+        return ({i for i, m in enumerate(rows) if m}, [m.group(1) for m in rows if m], slots(body),
+                len(parts))
 
     state_def = re.search(r"^#define GPAP_STATE_ROWS((?:.*\\\n)+.*)$", src, re.M).group(1)
     state = {m.group(1): int(m.group(2))
@@ -640,7 +641,7 @@ def test_the_plugs_row_marks_match_bcp_cls_row_parameters():
     declared = _row_params_in_bcp_cl(src)
     assert len(marks) >= 21, marks
     for key, want in marks.items():
-        positions, names, slot_of = declared["gpap_" + key.replace(".", "_")]
+        positions, names, slot_of, _ = declared["gpap_" + key.replace(".", "_")]
         assert positions == want, key
         # The plug fills prm[3 + j] for the j-th marked argument: the kernel must read its
         # rows per piece from that slot, and gather every row argument it declares.
@@ -649,6 +650,32 @@ def test_the_plugs_row_marks_match_bcp_cls_row_parameters():
                 "complete_mask", "sound_rows.s8", "var_bits", "unpack_rows"):
         assert marks[key], key
     assert not marks["fill_i8"] and not marks["sum_i8_to"] and not marks["sum_i32_acc"]
+
+
+def test_the_plugs_row_slots_and_piece_bounds_match_bcp_cl():
+    """The constants the plug and bcp.cl share, so none can move alone. The plug fills one
+    rows-per-piece slot (prm[3 + j]) per row buffer and the scalars after kRowSlots of them:
+    bcp.cl reads its scalars from there (GPAP_PRM_ARG) and declares at most that many row
+    buffers a kernel, or a scalar would be read as rows per piece with no error. The plug asks
+    at most kMaxPieces pieces, bcp.cl's bound on GPAP_PIECES. device_pieces counts kOtherArgs
+    pointers beside the row buffers' pieces: the widest kernel's other buffers and its parameter
+    block. And every kernel the plug lists has its mark read by the check above: an entry whose
+    mark is not one of the named masks would slip past it."""
+    plug = open(os.path.join(REPO_ROOT, "cpp", "src", "gpu_opencl.cpp")).read()
+    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    num = lambda pattern, text: int(re.search(pattern, text).group(1))  # noqa: E731
+    row_slots = num(r"constexpr int kRowSlots = (\d+);", plug)
+    assert row_slots == (num(r"#define GPAP_PRM_ARG (\d+)", src)
+                         - num(r"#define GPAP_PRM_ROWS (\d+)", src))
+    assert (num(r"constexpr int kMaxPieces = (\d+);", plug)
+            == num(r"#if GPAP_PIECES < 1 \|\| GPAP_PIECES > (\d+)", src))
+    declared = _row_params_in_bcp_cl(src)
+    assert max(len(names) for _, names, _, _ in declared.values()) <= row_slots
+    other = {fn: n_buffers - len(names) + 1 for fn, (_, names, _, n_buffers) in declared.items()}
+    assert max(other.values()) == num(r"constexpr int kOtherArgs = (\d+);", plug), other
+    table = plug[plug.index("kSpecs[] = {"):]
+    keys = re.findall(r'\{"([a-z0-9_.]+)",', table[:table.index("};")])
+    assert len(keys) == len(set(keys)) and set(keys) == set(_row_marks_in_the_plug(plug))
 
 
 def _launch_sizes(plug: str, src: str) -> dict:

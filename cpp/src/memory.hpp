@@ -134,11 +134,11 @@ struct SizeRequest {
     int64_t memory_fixed = 0;
     int32_t cap = 0;            /* the batch cap; <= 0: none */
     int64_t max_buffer = 0;     /* the device's one-buffer limit; 0: none */
-    /* The two kinds of per-row buffer max_buffer bounds. The row state (packed words, bitmap,
-     * trail) is held in ROW BUFFERS, which a plug may split into up to `pieces` buffers of whole
-     * rows (Gpu::alloc_rows); every other per-row buffer is one buffer. */
-    int64_t widest = 1;         /* the widest per-row buffer held whole: one buffer's rows */
-    int64_t widest_rows = 1;    /* the widest row-state row: `pieces` buffers' rows */
+    /* The two kinds of per-row buffer max_buffer bounds. The packed words and the trail are
+     * ROW BUFFERS, which a plug may split into up to `pieces` buffers of whole rows
+     * (Gpu::alloc_rows); every other per-row buffer is one buffer. */
+    int64_t widest_whole = 1;   /* the widest per-row buffer held whole: one buffer's rows */
+    int64_t widest_state = 1;   /* the widest row-buffer row: `pieces` buffers' rows */
     int64_t pieces = 1;         /* GpuMemory::max_pieces; <= 1: one buffer */
 };
 

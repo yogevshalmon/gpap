@@ -49,12 +49,14 @@ again before relying on it, or before calling the direction closed.
   measured and lost: a launch's length does not follow from the work it holds. Budgeted calls
   keep the 50 ms rule until a stop inside the kernel.
   [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §13
-- **OpenCL holds the row state in pieces (2026-11-26).** A device caps one buffer (NVIDIA: a
-  quarter of the card), which set OpenCL's batch on big formulas; the packed words, bitmap and
-  trail now span up to 16 buffers of whole rows, so memory sets it. Probing on the queue runs
-  1.55× main on 16 SAT Competition formulas past the limit (1.04–2.90 on 15; spg_200_316, an
-  OpenCL slowdown at its higher row counts, 0.54–0.63, issue 89), chunked sweeps 1.10×, identical answers.
-  The kernels for one piece run wherever nothing is split. [OPENCL](OPENCL_FINDINGS.md) §17
+- **OpenCL holds the row state in pieces (2026-11-26, again on the full-block queue
+  2026-12-02).** A device caps one buffer (NVIDIA: a quarter of the card), which set OpenCL's
+  batch on big formulas; the packed words and the trail now span up to 16 buffers of whole
+  rows, so memory sets it. Probing on the queue runs 1.52× main on 16 SAT Competition formulas
+  past the limit without a time budget (0.99–2.22) and 1.53× under one, where spg_200_316 stays
+  at 0.54–0.63 until a budgeted launch can stop inside the kernel (issue 94); chunked sweeps
+  1.10×; identical answers. The one-piece kernels, which run wherever nothing is split, compile
+  to main's code. [OPENCL](OPENCL_FINDINGS.md) §17, §18
 - **A WAVE row's atomics are relaxed (2026-11-26).** Triton's default fenced each one GPU-wide
   and flushed the L1; a row belongs to one program, so two barriers per propagate order its
   threads instead. The sampler runs 1.42–1.52× faster on an A100 and 1.17–1.24× on a T4 with

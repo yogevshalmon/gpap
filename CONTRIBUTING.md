@@ -156,11 +156,12 @@ The engine:
   behaviour in a kernel both implement lands in both, in one change
   ([OPENCL.md](docs/OPENCL.md), `tests/engine/test_opencl_backend.py`). A kernel the OpenCL plug
   does not list is refused by name, never replaced by another.
-- On OpenCL the row state may be held in pieces of whole rows (`Gpu::alloc_rows`). A kernel
-  argument that indexes rows is declared with `GPAP_ROW_PARAMS` in `bcp.cl` and marked in the
-  plug's `kSpecs` (`test_the_plugs_row_marks_match_bcp_cls_row_parameters`), and a host
-  transfer on it goes through the plug's range mapping. One that misses either is wrong only
-  past the one-buffer limit, so it shows only under `GPAP_OPENCL_MAX_BUFFER`
+- On OpenCL the packed words and the trail may be held in pieces of whole rows
+  (`Gpu::alloc_rows`). A kernel's row-buffer argument is declared with `GPAP_ROW_PARAMS` in
+  `bcp.cl` and marked in the plug's `kSpecs`, at most three a kernel
+  (`test_the_plugs_row_marks_match_bcp_cls_row_parameters`), and a host transfer on one stays
+  inside a piece (the plug refuses one that crosses). One that misses either is wrong only past
+  the one-buffer limit, so it shows only under `GPAP_OPENCL_MAX_BUFFER`
   (`tests/engine/test_opencl_pieces.py`).
 
 Sampling and measurement:

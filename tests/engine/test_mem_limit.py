@@ -852,8 +852,9 @@ def test_on_an_unmeasured_device_a_second_engine_sizes_from_what_the_first_leave
     total = _core.mem_limit(0)
     _core.set_mem_limit(None, 0)
     f = _formula(nv=4000, nc=60000, seed=11)     # rows of ~180 KB
-    # A device that caps one buffer (NVIDIA's OpenCL: a quarter of the card) sets a lone
-    # engine's batch by that cap, not by the share; engines at that batch fill the device first.
+    # Engines at the share's batch until most of the device is held: one where the share takes
+    # most of it (the row state may span the one-buffer limit's pieces), more where a device's
+    # one-buffer limit bounds a lone engine below the share.
     held, k0 = [], None
     while _core.mem_held(0) < 0.6 * total and len(held) < 8:
         e = _core.Engine(f)

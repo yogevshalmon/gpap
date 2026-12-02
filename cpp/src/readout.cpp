@@ -28,9 +28,15 @@ namespace {
 
 /* Rows one readout slice takes, for `per_row` bytes a row: the slice's bytes, or what the bound
  * in force leaves where that is less (a memory limit, a host's grant, the default budget;
- * staging_b's own bytes count back: a grow frees it first). Never under 32 where no device
- * limit on one buffer forbids it, which keeps the row-pointer offset 16-byte aligned; every
- * bound sets that much aside when it sizes the batch (engine.cpp, exact_terms). */
+ * staging_b's own bytes count back: a grow frees it first). Never under 32, which keeps the
+ * row-pointer offset 16-byte aligned; every bound sets that much aside when it sizes the batch
+ * (engine.cpp, exact_terms).
+ *
+ * A slice is one buffer. On a device that limits one, the row state may span pieces, so 32 rows
+ * of a readout can pass the limit: there the slice is what one buffer holds, in whole sixteens
+ * of rows, which keep the offset aligned too, wherever sixteen fit. Fewer fit only where a row
+ * is a sixteenth of the limit, on a plug that passes an offset argument as a copy (OpenCL's
+ * `view`), which needs no alignment. */
 int32_t slice_rows(gpap_engine *e, int64_t per_row) {
     const int64_t bytes = std::min<int64_t>(
         (int64_t)engine_readout_slice_bytes(),
@@ -38,13 +44,8 @@ int32_t slice_rows(gpap_engine *e, int64_t per_row) {
     int64_t step = std::max<int64_t>(32, bytes / std::max<int64_t>(per_row, 1));
     step = std::min<int64_t>(step, INT32_MAX);
     step = (step / 32) * 32;
-    /* A device that limits one buffer (OpenCL) can have 32 rows past it, now that the batch is
-     * not bounded by one buffer of row state: there the slice is what one buffer holds. The
-     * alignment the 32 keeps is not needed there: the OpenCL plug passes an offset argument as
-     * a copy (gpu_opencl.cpp, `view`). */
-    if (e->dev->max_buffer > 0)
-        step = std::min<int64_t>(step, std::max<int64_t>(e->dev->max_buffer /
-                                                              std::max<int64_t>(per_row, 1), 1));
+    const int64_t whole = e->dev->rows_in_one_buffer(per_row);
+    if (step > whole) step = whole >= 16 ? whole / 16 * 16 : std::max<int64_t>(whole, 1);
     return step > 0 ? (int32_t)step : 32;
 }
 

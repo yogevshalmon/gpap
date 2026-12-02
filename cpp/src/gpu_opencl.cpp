@@ -14,11 +14,12 @@
  *   * ROW BUFFERS IN PIECES (Gpu::alloc_rows): a device limits one buffer's size, so a row
  *     buffer past it is held in up to `pieces` buffers of whole rows, behind one handle that
  *     every call here resolves, and a kernel argument marked as a row buffer in kSpecs is passed
- *     as its pieces (bcp.cl, "A ROW BUFFER MAY COME IN PIECES"). bcp.cl is compiled twice, for
- *     one piece and for the device's pieces, both when the device is first opened: a launch
- *     whose row buffers are each one buffer runs the first, so a formula below the limit runs
- *     the kernels as they were. Where the second fails to compile, the device is reported as
- *     taking one piece, and the batch is bounded by one buffer as before. */
+ *     as its pieces (bcp.cl, "A ROW BUFFER MAY COME IN PIECES"). bcp.cl is compiled for one
+ *     piece and, on a device that takes more, for its pieces too, both when the device is first
+ *     opened. A launch whose row buffers are each one buffer runs the first, whose compiled code
+ *     was checked to be the kernels' before the split (docs/findings/OPENCL_FINDINGS.md §18).
+ *     Where the second fails to compile, the device takes one piece, its batch is bounded by
+ *     one buffer as before, and a row buffer refused for that says why (pieces_error). */
 #include "gpap_internal.hpp"
 
 #include <algorithm>
@@ -179,7 +180,7 @@ constexpr int kWaveW = 32;               /* GPAP_WAVE_W in bcp.cl: the lanes of 
 
 /* Which BUFFER arguments of a kernel are row buffers, as a mask of their positions among its
  * buffer arguments (prm not counted): the ones bcp.cl declares with GPAP_ROW_PARAMS, in order,
- * each taking the next rows-per-piece slot prm[3 + j]. At most three. */
+ * each taking the next rows-per-piece slot prm[3 + j]. At most kRowSlots (row_marks_fit). */
 constexpr uint32_t rows_at(std::initializer_list<int> positions) {
     uint32_t m = 0;
     for (int p : positions) m |= 1u << p;
@@ -194,6 +195,9 @@ constexpr uint32_t kSoundRows = rows_at({0, 1});       /* st, ab */
 constexpr int kRowSlots = 3;             /* prm[3], prm[4], prm[5] in bcp.cl */
 /* At most 16 pieces: GPAP_PIECES' bound in bcp.cl. */
 constexpr int kMaxPieces = 16;
+/* The pointer arguments of the widest kernel besides its row buffers: the queue's ten other
+ * buffers and its parameter block. */
+constexpr int kOtherArgs = 11;
 /* Rows per piece of a row buffer in one piece: every row is in piece 0. */
 constexpr int64_t kOnePiece = (int64_t)1 << 62;
 
@@ -203,12 +207,13 @@ constexpr int64_t kOnePiece = (int64_t)1 << 62;
  * of kWaveW. A row per work item, not per warp, because the scalar kernel is dispatched on
  * small formulas, where a warp per row loses (docs/findings/OPENCL_FINDINGS.md §9).
  * bcast_rows copies 4 columns per work item (measured: §8). */
-const struct ClSpec {
+struct ClSpec {
     const char *key;
     Shape shape;
     int chunk;
     uint32_t rows;                       /* its row-buffer arguments (rows_at) */
-} kSpecs[] = {
+};
+constexpr ClSpec kSpecs[] = {
     {"fixpoint.s16.w0", ROWS, 1, kFixRows},
     {"fixpoint.s8.w0", ROWS, 1, kFixRows},
     {"fixpoint_clean.s16.w0", ROWS, 1, kCleanRows},
@@ -232,6 +237,19 @@ const struct ClSpec {
     {"sum_i32_acc", GROUP, 1, kNoRows},
 };
 
+/* run() fills prm[3 + j] for a kernel's j-th row buffer, and the block has kRowSlots of them: a
+ * fourth would write a scalar's slot. tests/engine/test_opencl_backend.py ties the constants
+ * here to bcp.cl's. */
+constexpr bool row_marks_fit() {
+    for (const ClSpec &s : kSpecs) {
+        int n = 0;
+        for (uint32_t m = s.rows; m; m &= m - 1) ++n;
+        if (n > kRowSlots) return false;
+    }
+    return true;
+}
+static_assert(row_marks_fit(), "a kernel marks more row buffers than the block has slots");
+
 constexpr size_t kGroup = 64;            /* work-group size of the ROWS and GRID kernels (the
                                           * size made no difference: §8) */
 constexpr size_t kReduceGroup = 256;     /* GPAP_GROUP_MAX in bcp.cl */
@@ -252,6 +270,7 @@ struct ClDevice {
     int pieces = 1;                      /* buffers one row buffer may span: GPAP_PIECES */
     size_t max_group = 1;
     bool gpu = false;                    /* CL_DEVICE_TYPE_GPU: it may drive a display */
+    std::string pieces_error;            /* why its pieces program did not compile, if not */
     /* built on first use, then shared by every engine on this device: the program for row
      * buffers in one piece, and the one for `pieces` (when that is more than one) */
     cl_context ctx = nullptr;
@@ -284,13 +303,12 @@ int64_t max_buffer_override() {
 
 /* Buffers one row buffer may span on a device: as many as it takes to hold the whole device in
  * buffers of `max_alloc`, so the row state is never bounded by the limit before memory, within
- * what the kernels take: at most kMaxPieces, and three row buffers' pieces among a kernel's
- * argument bytes beside the 11 pointers of the widest kernel's other arguments (the queue's 10
- * other buffers and its parameter block). */
+ * what the kernels take: at most kMaxPieces, and kRowSlots row buffers' pieces among a kernel's
+ * argument bytes beside the kOtherArgs pointers of the widest kernel's other arguments. */
 int device_pieces(int64_t total, int64_t max_alloc, size_t max_param) {
     if (max_alloc <= 0 || total <= max_alloc) return 1;
     int64_t p = (total + max_alloc - 1) / max_alloc;
-    const int64_t by_args = ((int64_t)max_param / 8 - 11) / kRowSlots;
+    const int64_t by_args = ((int64_t)max_param / 8 - kOtherArgs) / kRowSlots;
     p = std::min<int64_t>({p, kMaxPieces, std::max<int64_t>(by_args, 1)});
     return (int)std::max<int64_t>(p, 1);
 }
@@ -445,7 +463,8 @@ gpap_status build_program(ClDevice *d, int pieces, cl_program *out) {
 /* The device's context and its programs, built on first use. Call with g_mu held. Both are
  * built here, never during a launch, where a compile would count against a call's deadline. A
  * device whose pieces program fails to compile is a device of one piece from then on: no row
- * buffer is split there, so no launch needs that program. */
+ * buffer is split there, so no launch needs that program. Its build log is kept for the message
+ * that refuses a row buffer for it, not left as the last error of an open that succeeded. */
 gpap_status ensure_program(ClDevice *d) {
     if (d->program) return GPAP_OK;
     cl_int rc = CL_SUCCESS;
@@ -457,8 +476,14 @@ gpap_status ensure_program(ClDevice *d) {
         }
     }
     GPAP_TRY(build_program(d, 1, &d->program));
-    if (d->pieces > 1 && build_program(d, d->pieces, &d->program_pieces) != GPAP_OK)
-        d->pieces = 1;                     /* its build log stays the last error, for diagnosis */
+    if (d->pieces > 1) {
+        const std::string before = get_error();
+        if (build_program(d, d->pieces, &d->program_pieces) != GPAP_OK) {
+            d->pieces_error = get_error();
+            d->pieces = 1;
+            set_error("%s", before.c_str());
+        }
+    }
     return GPAP_OK;
 }
 
@@ -472,10 +497,11 @@ class OpenClGpu final : public Gpu {
     ~OpenClGpu() override {
         for (auto &kv : split_)
             for (cl_mem p : kv.second->pieces) g_cl.clReleaseMemObject(p);
-        for (auto &kv : kernels_) {
-            for (auto &p : kv.second.params) g_cl.clReleaseMemObject(p.buf);
-            g_cl.clReleaseKernel(kv.second.kernel);
-        }
+        for (auto &kernels : kernels_)
+            for (auto &kv : kernels) {
+                for (auto &p : kv.second.params) g_cl.clReleaseMemObject(p.buf);
+                g_cl.clReleaseKernel(kv.second.kernel);
+            }
         g_cl.clReleaseMemObject(null_buf_);
         g_cl.clReleaseCommandQueue(queue_);
     }
@@ -541,8 +567,10 @@ class OpenClGpu final : public Gpu {
         const size_t n = (rows + per - 1) / per;
         if (n > (size_t)d_->pieces) {
             set_error("OpenCL: %zu rows of %zu bytes need %zu buffers of the %lld bytes this "
-                      "device allows in one, and its kernels take %d. Use a smaller batch",
-                      rows, row_bytes, n, (long long)d_->max_alloc, d_->pieces);
+                      "device allows in one, and its kernels take %d. Use a smaller batch%s%.400s",
+                      rows, row_bytes, n, (long long)d_->max_alloc, d_->pieces,
+                      d_->pieces_error.empty() ? "" : ". They take one because ",
+                      d_->pieces_error.c_str());
             return GPAP_ERR_MEMORY;
         }
         auto b = std::make_unique<RowBuf>();
@@ -576,54 +604,39 @@ class OpenClGpu final : public Gpu {
 
     gpap_status zero(GpuMem m, size_t bytes) override {
         const unsigned char z = 0;
-        if (!m) return GPAP_OK;                     /* no buffer: nothing to zero */
-        std::vector<Span> sp;
-        GPAP_TRY(spans(m, 0, bytes, &sp));
-        for (const Span &x : sp)
-            GPAP_CL(g_cl.clEnqueueFillBuffer(queue_, x.mem, &z, 1, x.offset, x.bytes, 0, nullptr,
-                                             nullptr));
+        if (!m || !bytes) return GPAP_OK;           /* no buffer: nothing to zero */
+        Span x;
+        GPAP_TRY(span(m, 0, bytes, &x));
+        GPAP_CL(g_cl.clEnqueueFillBuffer(queue_, x.mem, &z, 1, x.offset, bytes, 0, nullptr,
+                                         nullptr));
         return GPAP_OK;
     }
 
     gpap_status upload(GpuMem dst, const void *src, size_t bytes) override {
-        std::vector<Span> sp;
-        GPAP_TRY(spans(dst, 0, bytes, &sp));
-        const char *from = (const char *)src;
-        for (const Span &x : sp) {
-            GPAP_CL(g_cl.clEnqueueWriteBuffer(queue_, x.mem, CL_TRUE, x.offset, x.bytes, from, 0,
-                                              nullptr, nullptr));
-            from += x.bytes;
-        }
+        if (!bytes) return GPAP_OK;
+        Span x;
+        GPAP_TRY(span(dst, 0, bytes, &x));
+        GPAP_CL(g_cl.clEnqueueWriteBuffer(queue_, x.mem, CL_TRUE, x.offset, bytes, src, 0, nullptr,
+                                          nullptr));
         return GPAP_OK;
     }
 
     gpap_status download(void *dst, GpuMem src, size_t offset, size_t bytes) override {
-        std::vector<Span> sp;
-        GPAP_TRY(spans(src, offset, bytes, &sp));
-        char *to = (char *)dst;
-        for (const Span &x : sp) {
-            GPAP_CL(g_cl.clEnqueueReadBuffer(queue_, x.mem, CL_TRUE, x.offset, x.bytes, to, 0,
-                                             nullptr, nullptr));
-            to += x.bytes;
-        }
+        if (!bytes) return GPAP_OK;
+        Span x;
+        GPAP_TRY(span(src, offset, bytes, &x));
+        GPAP_CL(g_cl.clEnqueueReadBuffer(queue_, x.mem, CL_TRUE, x.offset, bytes, dst, 0, nullptr,
+                                         nullptr));
         return GPAP_OK;
     }
 
     gpap_status copy(GpuMem dst, GpuMem src, size_t bytes) override {
-        std::vector<Span> to, from;
-        GPAP_TRY(spans(dst, 0, bytes, &to));
-        GPAP_TRY(spans(src, 0, bytes, &from));
-        /* Both lists cover the same bytes in order: copy each stretch where neither breaks. */
-        size_t i = 0, j = 0, di = 0, sj = 0;
-        while (i < to.size() && j < from.size()) {
-            const size_t n = std::min(to[i].bytes - di, from[j].bytes - sj);
-            GPAP_CL(g_cl.clEnqueueCopyBuffer(queue_, from[j].mem, to[i].mem, from[j].offset + sj,
-                                             to[i].offset + di, n, 0, nullptr, nullptr));
-            di += n;
-            sj += n;
-            if (di == to[i].bytes) ++i, di = 0;
-            if (sj == from[j].bytes) ++j, sj = 0;
-        }
+        if (!bytes) return GPAP_OK;
+        Span to, from;
+        GPAP_TRY(span(dst, 0, bytes, &to));
+        GPAP_TRY(span(src, 0, bytes, &from));
+        GPAP_CL(g_cl.clEnqueueCopyBuffer(queue_, from.mem, to.mem, from.offset, to.offset, bytes, 0,
+                                         nullptr, nullptr));
         return GPAP_OK;
     }
 
@@ -644,16 +657,17 @@ class OpenClGpu final : public Gpu {
                     std::initializer_list<GpuArg> args) override {
         if (n0 <= 0 || n1 <= 0) return GPAP_OK;             /* empty extent: nothing to do */
         /* Split row buffers take the program built for the device's pieces; otherwise every row
-         * buffer is one buffer, and the one-piece program runs. */
-        const ClSpec *spec = find_spec(key);
+         * buffer is one buffer, and the one-piece program runs. Where nothing is split, as on
+         * every formula below the limit, there is nothing to look for. */
         bool split = false;
-        if (spec) {
-            int pos = 0;
-            for (const GpuArg &a : args) {
-                if (a.kind != GpuArg::BUF) continue;
-                if ((spec->rows & (1u << pos++)) && split_.count(a.mem)) split = true;
+        if (!split_.empty())
+            if (const ClSpec *spec = find_spec(key)) {
+                int pos = 0;
+                for (const GpuArg &a : args) {
+                    if (a.kind != GpuArg::BUF) continue;
+                    if ((spec->rows & (1u << pos++)) && split_.count(a.mem)) split = true;
+                }
             }
-        }
         const int n_pieces = split ? d_->pieces : 1;
         Bound *k = nullptr;
         GPAP_TRY(bind(key, split, &k));
@@ -696,15 +710,19 @@ class OpenClGpu final : public Gpu {
             auto it = split_.find(a.mem);
             if (row_arg) {
                 if (a.offset) {
-                    set_error("OpenCL: kernel '%s' takes row buffer argument %d with no offset",
-                              key, pos - 1);
+                    set_error("OpenCL: kernel '%s' was given row buffer argument %d at an offset; "
+                              "a row buffer is passed whole", key, pos - 1);
                     st = GPAP_ERR_ARG;
                     break;
                 }
-                const std::vector<cl_mem> one = {a.mem ? (cl_mem)a.mem : null_buf_};
-                const std::vector<cl_mem> &pieces = it == split_.end() ? one : it->second->pieces;
-                for (int p = 0; p < n_pieces && st == GPAP_OK; ++p)
-                    st = set_arg(p < (int)pieces.size() ? pieces[(size_t)p] : null_buf_);
+                if (it == split_.end()) {           /* one buffer: piece 0, the rest unused */
+                    st = set_arg(a.mem ? (cl_mem)a.mem : null_buf_);
+                    for (int p = 1; p < n_pieces && st == GPAP_OK; ++p) st = set_arg(null_buf_);
+                } else {
+                    const std::vector<cl_mem> &pieces = it->second->pieces;
+                    for (int p = 0; p < n_pieces && st == GPAP_OK; ++p)
+                        st = set_arg(p < (int)pieces.size() ? pieces[(size_t)p] : null_buf_);
+                }
                 if (st != GPAP_OK) break;
                 continue;
             }
@@ -756,36 +774,33 @@ class OpenClGpu final : public Gpu {
         size_t row_bytes = 0, piece_rows = 0, bytes = 0;
         std::vector<cl_mem> pieces;
     };
-    /* A stretch of a byte range inside one buffer. */
+    /* Where a byte range of a buffer lies: the buffer and the range's offset in it. */
     struct Span {
         cl_mem mem;
-        size_t offset, bytes;
+        size_t offset;
     };
 
-    /* The buffers the bytes [offset, offset + bytes) of `m` lie in, in order: `m` itself for a
-     * plain buffer, the pieces they cover for a split one. */
-    gpap_status spans(GpuMem m, size_t offset, size_t bytes, std::vector<Span> *out) const {
-        out->clear();
-        if (!bytes) return GPAP_OK;
+    /* Where the bytes [offset, offset + bytes) of `m` lie: in `m` itself for a plain buffer, in
+     * the piece that holds them for a split one. A piece holds whole rows, and the engine moves
+     * a row buffer's bytes a row at a time (a row read back, row 0 copied out), so a range
+     * across two pieces is refused rather than stitched from both: no call needs that, and a
+     * path no test runs is a path no test checks. */
+    gpap_status span(GpuMem m, size_t offset, size_t bytes, Span *out) const {
         auto it = split_.find(m);
         if (it == split_.end()) {
-            out->push_back({(cl_mem)m, offset, bytes});
+            *out = {(cl_mem)m, offset};
             return GPAP_OK;
         }
         const RowBuf &b = *it->second;
-        if (offset + bytes > b.bytes) {
-            set_error("OpenCL: bytes %zu to %zu of a %zu-byte row buffer do not exist", offset,
-                      offset + bytes, b.bytes);
+        const size_t piece = b.piece_rows * b.row_bytes;
+        const size_t i = offset / piece, at = offset % piece;
+        if (offset + bytes > b.bytes || at + bytes > piece) {
+            set_error("OpenCL: bytes %zu to %zu of a %zu-byte row buffer in pieces of %zu bytes "
+                      "are not in one piece; the plug moves a row buffer's bytes one piece at a "
+                      "time", offset, offset + bytes, b.bytes, piece);
             return GPAP_ERR_ARG;
         }
-        const size_t piece = b.piece_rows * b.row_bytes;
-        while (bytes) {
-            const size_t i = offset / piece, at = offset % piece;
-            const size_t n = std::min(bytes, piece - at);
-            out->push_back({b.pieces[i], at, n});
-            offset += n;
-            bytes -= n;
-        }
+        *out = {b.pieces[i], at};
         return GPAP_OK;
     }
 
@@ -802,9 +817,9 @@ class OpenClGpu final : public Gpu {
     static size_t round_up(size_t n, size_t to) { return (n + to - 1) / to * to; }
 
     gpap_status bind(const char *key, bool split, Bound **out) {
-        const std::string name = std::string(key) + (split ? "#pieces" : "");
-        auto it = kernels_.find(name);
-        if (it != kernels_.end()) {
+        auto &kernels = kernels_[split ? 1 : 0];
+        auto it = kernels.find(key);
+        if (it != kernels.end()) {
             *out = &it->second;
             return GPAP_OK;
         }
@@ -838,7 +853,7 @@ class OpenClGpu final : public Gpu {
                       fn.c_str(), (int)rc, cl_error_name(rc));
             return GPAP_ERR_KERNEL;
         }
-        Bound &b = kernels_[name];
+        Bound &b = kernels[key];
         b.spec = spec;
         b.kernel = kernel;
         *out = &b;
@@ -895,7 +910,7 @@ class OpenClGpu final : public Gpu {
     cl_command_queue queue_;                /* in order: a launch sees every earlier one */
     cl_mem null_buf_;                       /* what a kernel gets for a "no buffer" argument */
     const size_t group_;                    /* work items per group, ROWS and GRID kernels */
-    std::unordered_map<std::string, Bound> kernels_;
+    std::unordered_map<std::string, Bound> kernels_[2];   /* bound from each program: 1 = pieces */
     /* The row buffers past the limit, by the handle alloc_rows gave out: never a cl_mem, so a
      * call that forgot to resolve one fails instead of reaching its first piece alone. */
     std::unordered_map<GpuMem, std::unique_ptr<RowBuf>> split_;
