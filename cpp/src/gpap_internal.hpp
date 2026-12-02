@@ -211,15 +211,9 @@ class QueuedCall {
     /* Whether begin started a call: the caller then launches, else it runs its chunk loop. */
     bool engaged() const { return rows_ > 0; }
     /* Sets the next launch takes, with `seconds_left` of the call's deadline (infinity without
-     * one): the block rule (queue_blocks.hpp). A launch pays for its slowest set once, so a call
-     * with no deadline, on a device whose long kernels no watchdog kills, launches
-     * kQueueMaxJobs sets every time, its launches set by its sets alone. Otherwise the first
-     * launch takes `first_block`, so it is no longer than the chunk it replaces; the second
-     * eight times what the first took; later ones grow eightfold while launches take under
-     * 50 ms and eight times the last launch fits what is left of the deadline, which is checked
-     * between launches, so a sweep ends within about one launch of it. Growth starts from the
-     * sets the last launch took, never from a block that did not run. Asking does not change
-     * the call. Results never depend on the sizes. */
+     * one): the block rule of queue_blocks.hpp, given `first_block`, the sets and seconds of
+     * the last launch, and the watchdog. The deadline is checked between launches, so a sweep
+     * ends within about one launch of it. Results never depend on the sizes. */
     int64_t next_block(double seconds_left) const;
     /* What next_block gives the block rule: the call's first block, its last launch, and
      * whether a watchdog bounds it. */
@@ -315,8 +309,9 @@ struct Device {
     MemAccount *account = nullptr;
     GpuMemory::Source mem_source = GpuMemory::TOTAL;   /* what the plug's `free` is */
     /* A watchdog kills the device's long kernels (GpuDriver::kernel_timeout), asked once when
-     * the engine opens the device: the driver does not cache it, and a queued call is short. */
-    bool kernel_watchdog = false;
+     * the engine opens the device: the driver does not cache it, and a queued call is short.
+     * Until asked, the safe answer: a device never asked keeps short launches. */
+    bool kernel_watchdog = true;
 };
 
 /* What a formula puts on the device, and its host side: the occurrence lists, the baseline

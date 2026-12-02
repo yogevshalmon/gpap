@@ -103,7 +103,8 @@ struct GpuDriver {
     /* Warps the device keeps resident (the WAVE dispatch's small-batch term); 0 = unknown. */
     int32_t (*resident_warps)(int device);
     /* Whether a watchdog kills the device's long kernels (a display GPU, WSL), so a queued call
-     * keeps its launches short (queue_blocks.hpp); false where the library cannot tell. */
+     * keeps its launches short (queue_blocks.hpp). A GPU the plug cannot ask counts as having
+     * one: the safe answer, since a launch its watchdog kills loses the device. */
     bool (*kernel_timeout)(int device);
 };
 

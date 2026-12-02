@@ -297,8 +297,9 @@ typedef enum {
 typedef struct {
     double  seconds;       /* wall-clock budget, checked BETWEEN launches (a launch is atomic): a
                             * soft bound, which a sweep passes by up to about one launch, and
-                            * where it stops depends on the device's speed. Any budget keeps
-                            * queued launches short; 0 lets them be full (docs/ENGINE.md §6b) */
+                            * where it stops depends on the device's speed. A finite budget keeps
+                            * queued launches short; without one they are full on a device whose
+                            * long kernels no watchdog kills (docs/ENGINE.md §6b) */
     int64_t max_tuples;    /* probe at most this many candidates (EXACT count, before generation):
                             * the budget that stops a sweep at the same tuple on every device */
     int32_t batch;         /* rows of engine state a launch uses (a chunked launch probes one
