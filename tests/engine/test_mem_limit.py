@@ -778,20 +778,22 @@ def test_the_queue_runs_under_a_limit_that_holds_only_what_its_calls_take():
 
 @pytest.mark.gpu
 def test_the_fixpoint_folds_on_the_queue_under_a_limit_that_holds_its_units():
-    """A fixpoint's queued call also holds a fold's units (at most one block's literals, int64),
-    which QueuedCall::begin takes off the budget with the launch buffers. Under a limit of the
-    device plus a few rows plus exactly those, the fixpoint runs on the queue, folds 16,384
-    failed literals at once (128 KiB of units), and GPAP's peak never passes the limit. Leaving
-    the units out of begin's sizing would not fail this: every sizing also keeps a readout
-    slice of 32 rows of 2N bytes (exact_terms), which a fixpoint does not use and which always
-    holds a fold's at most 16N bytes."""
+    """A fixpoint's queued call also holds a fold's units (at most one block's literals, int64)
+    and its marks (an int32 per literal), which QueuedCall::begin takes off the budget with the
+    launch buffers. Under a limit of the device plus a few rows plus exactly those, the fixpoint
+    runs on the queue, folds 16,384 failed literals at once (128 KiB of units), and GPAP's peak
+    never passes the limit. Leaving the units or the marks out of begin's sizing would not fail
+    this: every sizing also keeps a readout slice of 32 rows of 2N bytes (exact_terms), which a
+    fixpoint does not use and which always holds a fold's at most 16N bytes and the marks' 8N."""
+    if os.environ.get("GPAP_BACKEND", "cuda") == "opencl":
+        pytest.skip("the fixpoint runs in chunks on OpenCL: no fold on the queue (docs/OPENCL.md)")
     n = 20_000
     nv = 2 * n
     clauses = [c for v in range(1, n + 1) for c in ([-v, n + v], [-v, -(n + v)])]  # x_v fails
     f = _core.Formula.from_clauses(nv, clauses)
     e = _core.Engine(f)
     n_free = int(e.free_literals().size)               # the readouts' staging, warmed
-    calls = _queue_call_bytes(n_free, 1) + 8 * min(n_free, 1 << 20)
+    calls = _queue_call_bytes(n_free, 1) + 8 * min(n_free, 1 << 20) + 8 * nv
     _core.set_mem_limit(_settled_held() + calls + 24 * (_row_bytes(e) + 24 + 64) + (1 << 16), 0)
     _core.mem_reset_peak(0)
     limit = _core.mem_limit(0)

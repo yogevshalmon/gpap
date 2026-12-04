@@ -180,6 +180,8 @@ constexpr int64_t queue_call_bytes(int64_t n_sets, int64_t width) {
     const int64_t lits = jobs * w < cut ? jobs * w : cut;
     return lits * 4 + jobs * 5 + 16;
 }
+/* Device bytes of a call's marks (QueuedCall::launch_probes): one int32 per literal. */
+constexpr int64_t probe_mark_bytes(int64_t num_vars) { return 8 * num_vars; }
 /* Rows of a queue on a device whose library cannot say how many it runs at once (OpenCL). */
 constexpr int32_t kQueueRowsUnknown = 4096;
 
@@ -215,7 +217,7 @@ class QueuedCall {
      * dispatch rule, which chooses for a chunk; the call's end gives the engine that rule's
      * kernel back. */
     gpap_status begin(int32_t requested, int64_t n_sets, int64_t width, int64_t first_block,
-                      int64_t fold_units = 0);
+                      int64_t fold_units = 0, bool marks = false);
     /* Whether begin started a call: the caller then launches, else it runs its chunk loop. */
     bool engaged() const { return rows_ > 0; }
     /* Sets the next launch takes, with `seconds_left` of the call's deadline (infinity without
@@ -245,6 +247,27 @@ class QueuedCall {
                      bool *conflict_out);
     /* The call is engaged, begin reserved room for folds, and the plug has the rebase kernel. */
     bool can_fold() const;
+    /* What the two kinds of row of one launch_probes did: [0] the rows that started every
+     * probe from the baseline, [1] the rows that kept their state. */
+    struct ProbeWork {
+        int64_t ops[2] = {0, 0};     /* occurrence entries walked by propagation */
+        int64_t run[2] = {0, 0};     /* probes propagated (a marked literal is not one) */
+    };
+    /* One launch of `n` width-1 probes (<= max_jobs_ literal INDICES, each free at the
+     * baseline) on the probe kernel (bcp.py, _bcp_probe_kernel). verdict_out (n,) is exact:
+     * 1 = the literal conflicts from the baseline; 0 = it does not, shown by a propagation;
+     * 2 = it does not, shown by a mark. Which of 0 and 2 a literal gets depends on which row
+     * came first, so a caller may count them and must not branch on them. The rows from
+     * `keep_from` on keep their state from one probe to the next (0 = every row, the rows or
+     * more = none; none under $GPAP_PACK=0), which changes the time and no verdict, and
+     * `work`, which may be NULL, says what each kind of row walked. The call's marks hold for
+     * its baseline: a fold moves both. Every row is at the baseline after the launch, as after
+     * `launch`. Only where can_mark(). */
+    gpap_status launch_probes(const int32_t *lits, int64_t n, int32_t keep_from,
+                              int8_t *verdict_out, ProbeWork *work = nullptr);
+    /* The call is engaged and begin was asked for marks, the engine's switch is on ($GPAP_MARKS)
+     * and the plug has the probe kernel. */
+    bool can_mark() const { return rows_ > 0 && mark_ver_ > 0; }
 
   private:
     gpap_engine *e_;
@@ -256,6 +279,7 @@ class QueuedCall {
     double took_ = 0.0;              /* seconds the last launch took */
     bool watchdog_ = false;          /* a watchdog bounds the call's launches (begin) */
     int64_t fold_units_ = 0;         /* the most units one fold may take (begin's sizing) */
+    int32_t mark_ver_ = 0;           /* the version the marks hold for; 0 = the call has none */
 };
 
 /* Tuples one chunk of a probe sweep holds, which is also the queue's first block where time
@@ -384,7 +408,9 @@ struct FormulaState {
     /* Host side of the original-order readout synthesis (the engine drops the formula). */
     std::vector<int32_t> sat_src_host, pair_host;
     /* The formula as built (no packed initial words), kept for gpap_engine_add_clauses, which
-     * rebuilds it with the new clauses appended instead of downloading the lists. */
+     * rebuilds it with the new clauses appended instead of downloading the lists, and read by
+     * gpap_probe_fixpoint's chase, which builds its clause table from these occurrence lists:
+     * keeping only the clauses here (issue 83) must keep what the chase reads. */
     std::unique_ptr<gpap_formula> host;
 
     FormulaState() = default;
@@ -474,6 +500,9 @@ struct gpap_engine {
      * the last queued launch (AUTO: none yet), since the engine's own goes back to the dispatch
      * rule's when a queued call ends. */
     int queue_enabled = 1;
+    /* The fixpoint's probes: $GPAP_MARKS=0 runs them as plain queued jobs, $GPAP_PACK=0 starts
+     * every probe from the baseline. Either changes the time and no result: levers for A/Bs. */
+    int marks_enabled = 1, pack_enabled = 1;
     /* Set while a QueuedCall holds the rows (begin to its end): reset, apply, trajectory,
      * recache_flush, set_mode and another queued call are refused until it is cleared. */
     int queued_call = 0;
@@ -513,6 +542,9 @@ struct gpap_engine {
        three int64 sums per row; and a fold's units (QueuedCall::fold). Released when a queued
        call ends (~QueuedCall). */
     gpap::DevBuf queue_dec, queue_next, queue_conf, queue_impl, queue_sums, fold_dec;
+    /* a queued call's marks (QueuedCall::launch_probes): an int32 per literal, shared by the
+       rows. Released with the buffers above. */
+    gpap::DevBuf probe_marks;
 
     gpap::FormulaBuf scratch_i32;       /* scratch: small results (counts) */
     gpap::DevBuf staging_a, staging_b;  /* staging: uploads and readout buffers */

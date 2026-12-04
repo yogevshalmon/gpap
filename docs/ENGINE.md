@@ -129,6 +129,25 @@ reached:
   fold: the device holds no clause-to-literal table.
 - **Fixed counts.** Blocks are counts, never the rows, the batch or a time, and folds happen
   only between blocks, so the failed literals and their order are a function of the formula.
+  A block runs in one launch, or, on a device whose long kernels a watchdog kills, in the
+  clock's launches (§6b), none of them folding. A budget is checked between blocks.
+- **Marks.** A literal that is true in a state which did not conflict cannot fail: propagation
+  from it alone derives a subset of that state. A probe that ends without a conflict marks
+  every literal on its trail, and a marked literal is answered without a propagation until the
+  next fold moves the root.
+- **Kept states.** In a pass, a row may keep the state of its last probe and set the next
+  literal on top of it, so what several probes imply in common is propagated once. No conflict
+  there shows the literal does not fail; a conflict there, or a state that holds the literal's
+  negation, sends the row back to the baseline, where the probe is exact. A row keeps a state
+  for longer while its states end clean, and probes from the baseline after one conflicts.
+  Whether a formula's probes share enough to pay for that is measured, not guessed: a test
+  launch keeps a quarter of the rows at the baseline and lets the rest keep states, on the one
+  queue, so both kinds see the same literals, and the launches after it keep states only where
+  a probe on a kept state walked less.
+
+Marks and kept states change how long a block takes and no verdict, so the rule for when a
+launch keeps states may read the rows and what the launches report (`cpp/src/fixpoint.cpp`).
+They need the probe kernel (§6b); `GPAP_MARKS=0` and `GPAP_PACK=0` switch them off (§8).
 
 On the queue, a fold happens in place between launches (§6b); elsewhere it is
 `gpap_assume_units` between chunks. Measured: [findings/FIXPOINT_FINDINGS.md](findings/FIXPOINT_FINDINGS.md).
@@ -245,6 +264,13 @@ queued call):
   in the packed words of those literals' long occurrence lists and the bitmap words holding
   them. No row is broadcast, and the host waits once per fold. A backend whose plug lacks the
   kernel runs the fixpoint in chunks instead.
+- **Probes** (the fixpoint's, §3). Its literals run on the probe kernel
+  (`QueuedCall::launch_probes`): a queued launch of one literal a job, whose rows share the
+  call's marks, one word per literal, and of which the rows from a given one on keep their
+  state between jobs. A fold gives the
+  marks a new version, so none of the old root's is read at the new one. Every row is at the
+  baseline when the launch ends, as after any queued launch. A plug without the kernel runs
+  the literals as plain queued jobs.
 - **End.** The engine is as `gpap_engine_reset` leaves it for the queue's rows: every row at the
   baseline, its kernel the one §4's rule gives for them, and no selection. A readout then reads
   the baseline.
@@ -387,7 +413,9 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 | `GPAP_KERNEL=scalar\|wave` | force the propagate kernel | auto (§4) |
 | `GPAP_CLEAN=0` | disable CLEAN mode, the reset skip and the queue (exact legacy behaviour) | on |
 | `GPAP_QUEUE=0` | run probe sweeps and flags-only checks in chunks, one set per row per launch (§6b) | on |
-| `GPAP_QUEUE_WATCHDOG=0\|1` | size queued launches as on a device without (0) or with (1) a kernel watchdog: 1 keeps the clock's short launches, 0 lets a call with no budget take full ones (§6b). Read by every probe sweep and flags-only check, queued or not; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
+| `GPAP_QUEUE_WATCHDOG=0\|1` | size queued launches as on a device without (0) or with (1) a kernel watchdog: 1 keeps the clock's short launches, 0 lets a call with no budget take full ones (§6b). Read by every probe sweep and flags-only check, queued or not, and by a fixpoint wherever the plug has the `rebase` kernel; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
+| `GPAP_MARKS=0` | run the fixpoint's probes as plain queued jobs: no marks, no kept states (§3). Same results | on |
+| `GPAP_PACK=0` | start every probe of the fixpoint from the baseline: marks, no kept states (§3). Same results | on |
 | `vscan = -1` in `gpap_engine_options` | disable the warp-wide decision scan | on in WAVE |
 | `GPAP_LIB=/path/libgpap.so` | which library the Python face loads | `$GPAP_BUILD_DIR`, `build/`, `cpp/build/`, then the installed copy |
 | `GPAP_MEM_LIMIT=<size>` | the most device memory GPAP's engines hold: `8G`, `512M`, `75%`, `none` (§7). A malformed value is an error, never "no limit" | unset (no limit) |

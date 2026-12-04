@@ -124,7 +124,7 @@ class ProbeStats(ctypes.Structure):
 class FixpointStats(ctypes.Structure):
     """Mirror of `gpap_fixpoint_stats`: what only a fixpoint (`gpap_probe_fixpoint`) reports."""
     _fields_ = [("passes", c_int64), ("folds", c_int64), ("chased", c_int64),
-                ("launches", c_int64)]
+                ("launches", c_int64), ("marked", c_int64)]
 
 
 #: `gpap_probe_stop` — why a sweep ended.

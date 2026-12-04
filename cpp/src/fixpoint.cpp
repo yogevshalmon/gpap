@@ -11,7 +11,7 @@
  *  - the CHASE: after a fold, the literals it can have made fail are probed first: ring 0, the
  *    negations of the free literals of every long clause that lost a literal; once ring 0 finds
  *    nothing, a walk back from it along binary implications, a block at a time, until kChaseIdle
- *    blocks in a row find nothing.
+ *    chase blocks in a row (ring 0's count) find nothing.
  * Block sizes are fixed counts, never the rows, the batch, the memory or a time (unless a
  * deadline is set), and folds happen only between blocks, so which literals fail, and in which
  * order, is a function of the formula alone. The measurements behind each choice are the
@@ -20,8 +20,14 @@
  * Two ways to run a block's launches and the folds, each its own class behind one driver: on
  * the queue, folding in place (QueuedCall::fold), and in chunks, folding with
  * gpap_assume_units. A block runs in as many launches as the executor gives it (on the queue,
- * the block rule of queue_blocks.hpp: whole blocks unless a budget or a watchdog bounds the
- * call), none of them folding, so the launches never change what fails. */
+ * whole blocks unless a watchdog bounds the call), none of them folding, so the launches never
+ * change what fails.
+ *
+ * On the queue a probe costs less than a queued job where the plug has the probe kernel
+ * (bcp.py, _bcp_probe_kernel): a literal that was true in a state which did not conflict is
+ * MARKED and not probed again at that root, and in a pass a row may KEEP ITS STATE from one
+ * probe to the next. Both leave every verdict exact, so they change the time a block takes and
+ * nothing the schedule sees: the failed list stays a function of the formula. */
 #include "gpap_internal.hpp"
 
 #include <algorithm>
@@ -47,6 +53,21 @@ constexpr int64_t kChaseBlock = 2048;
 /* Chase blocks in a row without a failure before the chase gives up and the pass resumes: a
  * longer chase probes deeper literals for nothing. */
 constexpr int32_t kChaseIdle = 2;
+/* A pass launch keeps states (QueuedCall::launch_probes) only where it pays, which the call
+ * measures, free to use the rows and what the launches report since no verdict depends on it:
+ *  - a launch is eligible where a row takes at least kKeepJobsPerRow of its probes: a row's
+ *    budget doubles from one (bcp.py, _bcp_probe_kernel), so only after about that many does
+ *    a state take sixteen, and a test with fewer measures states that never grew;
+ *  - the first eligible launch, and every kKeepTestEvery-th after it, is a test: a quarter of
+ *    the rows start every probe from the baseline and the rest keep states, on the one queue,
+ *    so both see the same literals. States are kept in the launches that follow if a probe on
+ *    a kept state walked under nine tenths of what a probe from the baseline did (a probe that
+ *    clashes with a state runs twice, and that is counted). The quarter is the control: where
+ *    states pay they pay several times over, and where they do not they cost a fraction, so
+ *    the test itself leans their way.
+ * A chase block never keeps states: its literals are the ones likely to fail. */
+constexpr int64_t kKeepJobsPerRow = 32;
+constexpr int64_t kKeepTestEvery = 4;
 
 inline int32_t dimacs_of(int32_t idx) {
     const int32_t v = idx / 2 + 1;
@@ -272,6 +293,8 @@ class Schedule {
         chasing_ = true;
     }
 
+    /* The block next() gave last is a chase block, not a pass block. */
+    bool chased_last() const { return last_chased_; }
     int64_t passes() const { return passes_; }
     int64_t folds() const { return folds_; }
     int64_t chased() const { return chased_; }
@@ -298,16 +321,38 @@ class Schedule {
     int32_t idle_ = 0;                /* chase blocks in a row that found nothing */
 };
 
-/* Launches and folds on the queue's rows, folding in place (QueuedCall::fold). */
+/* Launches and folds on the queue's rows, folding in place (QueuedCall::fold). The probe kernel
+ * where the call has marks, else a queued job a literal. */
 class QueueRows {
   public:
-    explicit QueueRows(gpap::QueuedCall &q) : q_(q) {}
-    /* The sets of a block's next launch, `left` of it still to run: the queue's block rule. */
-    int64_t launch_size(int64_t left, double seconds_left) const {
-        return std::min(left, q_.next_block(seconds_left));
+    QueueRows(gpap::QueuedCall &q, int64_t rows) : q_(q), rows_(rows) {}
+    /* The sets of a block's next launch, `left` of it still to run. Only a watchdog splits a
+     * block, by the clock's rule of queue_blocks.hpp with no budget: a deadline is checked
+     * between blocks, so launches sized by it would add launches and bound nothing. A split
+     * launch takes at least the chunk, which that rule's first launch takes too, so a small
+     * chase block before it does not restart the growth from a few sets. */
+    int64_t launch_size(int64_t left) const {
+        const int64_t rule = q_.next_block(std::numeric_limits<double>::infinity());
+        return std::min(left, std::max(rule, q_.work().first));
     }
-    gpap_status launch(const int32_t *jobs, int64_t n, int8_t *flags) {
-        return q_.launch(jobs, n, 1, flags, nullptr);
+    int64_t rows() const { return rows_; }
+    gpap_status launch(const int32_t *jobs, int64_t n, bool keep_states, int8_t *flags,
+                       int64_t *marked) {
+        if (!q_.can_mark()) return q_.launch(jobs, n, 1, flags, nullptr);
+        const int32_t rows = static_cast<int32_t>(rows_);
+        const bool test = keep_states && eligible_++ % kKeepTestEvery == 0;
+        const int32_t keep_from = !keep_states ? rows : test ? rows / 4 : keep_wins_ ? 0 : rows;
+        gpap::QueuedCall::ProbeWork w;
+        GPAP_TRY(q_.launch_probes(jobs, n, keep_from, flags, &w));
+        if (test && w.run[0] > 0 && w.run[1] > 0)      /* ops a probe: kept under 0.9 of plain */
+            keep_wins_ = 10.0 * static_cast<double>(w.ops[1]) * static_cast<double>(w.run[0]) <
+                         9.0 * static_cast<double>(w.ops[0]) * static_cast<double>(w.run[1]);
+        for (int64_t i = 0; i < n; ++i) {          /* a mark's verdict is "does not fail" */
+            if (flags[i] != 2) continue;
+            flags[i] = 0;
+            *marked += 1;
+        }
+        return GPAP_OK;
     }
     gpap_status fold(const std::vector<int64_t> &units, std::vector<int32_t> &fixed,
                      bool *conflict) {
@@ -316,6 +361,9 @@ class QueueRows {
 
   private:
     gpap::QueuedCall &q_;
+    int64_t rows_;
+    int64_t eligible_ = 0;           /* launches so far that could keep states */
+    bool keep_wins_ = false;         /* the last test: a probe on a kept state walked less */
 };
 
 /* Launches and folds in chunks: a reset and a CLEAN launch per chunk of a block, and
@@ -324,8 +372,9 @@ class ChunkRows {
   public:
     ChunkRows(gpap_engine *e, int32_t batch) : e_(e), batch_(std::max(batch, 1)) {}
     /* A chunk per launch. */
-    int64_t launch_size(int64_t left, double) const { return std::min<int64_t>(left, batch_); }
-    gpap_status launch(const int32_t *jobs, int64_t n, int8_t *flags) {
+    int64_t launch_size(int64_t left) const { return std::min<int64_t>(left, batch_); }
+    int64_t rows() const { return batch_; }
+    gpap_status launch(const int32_t *jobs, int64_t n, bool, int8_t *flags, int64_t *) {
         dec_.assign(jobs, jobs + n);
         GPAP_TRY(gpap::engine_reset_keeping(e_, static_cast<int32_t>(n), batch_));
         GPAP_TRY(gpap_engine_apply_clean(e_, dec_.data(), 1));
@@ -387,10 +436,9 @@ gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Cl
         flags.resize(jobs.size());
         const int64_t n = static_cast<int64_t>(jobs.size());
         for (int64_t a = 0; a < n;) {
-            const double left_s = o.seconds > 0.0 ? o.seconds - clock.seconds()
-                                                  : std::numeric_limits<double>::infinity();
-            const int64_t m = rows.launch_size(n - a, left_s);
-            GPAP_TRY(rows.launch(jobs.data() + a, m, flags.data() + a));
+            const int64_t m = rows.launch_size(n - a);
+            const bool keep = !s.chased_last() && m >= kKeepJobsPerRow * rows.rows();
+            GPAP_TRY(rows.launch(jobs.data() + a, m, keep, flags.data() + a, &out->fixpoint.marked));
             out->fixpoint.launches += 1;
             a += m;
         }
@@ -455,10 +503,10 @@ extern "C" gpap_status gpap_probe_fixpoint(gpap_engine *e, const gpap_probe_opti
          * launch, where time matters, is the chunk it replaces (queue_blocks.hpp). */
         gpap::QueuedCall q(e);
         GPAP_TRY(q.begin(o.batch, n_free, 1, batch,
-                         std::min<int64_t>(n_free, gpap::kQueueMaxJobs)));
+                         std::min<int64_t>(n_free, gpap::kQueueMaxJobs), true));
         if (q.engaged()) {
             queued = true;
-            QueueRows rows(q);
+            QueueRows rows(q, e->K);
             GPAP_TRY(drive(rows, s, o, clock, p.get()));
         }
     }

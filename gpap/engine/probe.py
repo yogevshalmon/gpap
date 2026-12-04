@@ -91,11 +91,12 @@ class FixpointResult:
     fixed counts, so the list is a function of the formula alone unless a budget cuts it."""
 
     failed: np.ndarray                      # (m,) int32 DIMACS
-    probed: int                             # probes made, every pass and chase together
+    probed: int                             # literals asked, every pass and chase together
     passes: int = 0                         # sweeps over the literals not yet shown; the last found nothing
     folds: int = 0                          # times failed literals were folded into the baseline
     chased: int = 0                         # probes of a fold's neighbourhood (part of `probed`)
     launches: int = 0
+    marked: int = 0                         # of `probed`, answered by a mark; varies from run to run
     seconds: float = 0.0
     stopped: str = ""
 
@@ -240,7 +241,8 @@ class LiteralProbe:
         faces share): every free literal probed, the negation of each failed one folded in
         between launches, until no free literal fails. Afterwards the probe's baseline is the
         fixpoint's root, as if every unit had been `assume`d. `budget.max_tuples` bounds the
-        probes over every pass; `refuse_over_max` is not read."""
+        probes over every pass; `refuse_over_max` is not read. After an error, discard the
+        probe: folds may already have moved its baseline."""
         b = budget or ProbeBudget()
         if self.unsat:
             return FixpointResult(failed=np.empty(0, np.int32), probed=0, stopped="unsat")
@@ -250,7 +252,7 @@ class LiteralProbe:
             res = FixpointResult(
                 failed=sweep.conflicts().reshape(-1), probed=int(st.probed),
                 passes=int(fx.passes), folds=int(fx.folds), chased=int(fx.chased),
-                launches=int(fx.launches), seconds=float(st.seconds),
+                launches=int(fx.launches), marked=int(fx.marked), seconds=float(st.seconds),
                 stopped=_core.PROBE_STOP.get(int(st.stop), "") if not st.exhausted else "")
         self._refresh()
         return res

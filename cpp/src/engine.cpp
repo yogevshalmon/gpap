@@ -206,6 +206,12 @@ extern "C" gpap_status gpap_engine_create(const gpap_formula *f, const gpap_engi
          * it ran before the queue, for A/Bs (QueuedCall::begin). */
         const char *qe = std::getenv("GPAP_QUEUE");
         e->queue_enabled = (qe && qe[0] == '0') ? 0 : 1;
+        /* GPAP_MARKS=0 and GPAP_PACK=0: the fixpoint's probes without marks, and without kept
+         * states, for A/Bs (QueuedCall::launch_probes). */
+        const char *me = std::getenv("GPAP_MARKS");
+        e->marks_enabled = (me && me[0] == '0') ? 0 : 1;
+        const char *pe = std::getenv("GPAP_PACK");
+        e->pack_enabled = (pe && pe[0] == '0') ? 0 : 1;
         /* GPAP_KERNEL=scalar|wave forces the propagate kernel for an A/B. Read in the core so it
          * reaches every consumer, and applied where AUTO resolves, so an explicit pin wins. */
         const char *ke = std::getenv("GPAP_KERNEL");
@@ -787,12 +793,16 @@ std::string queue_key(int32_t shift, int wave) {
     return "queue.s" + std::to_string(shift) + ".w" + std::to_string(wave);
 }
 
+std::string probe_key(int32_t shift, int wave) {
+    return "probe.s" + std::to_string(shift) + ".w" + std::to_string(wave);
+}
+
 }  // namespace
 
 namespace gpap {
 
 gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
-                              int64_t first_block, int64_t fold_units) {
+                              int64_t first_block, int64_t fold_units, bool marks) {
     gpap_engine *e = e_;
     if (!e || rows_ > 0 || fold_units < 0) {
         set_error("QueuedCall::begin: %s", !e ? "engine must not be NULL"
@@ -824,6 +834,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     }
     first_ = std::min<int64_t>(std::max<int64_t>(first_block, 1), kQueueMaxJobs);
     fold_units_ = 0;
+    mark_ver_ = 0;
     /* A queued row restores itself with CLEAN mode's restore, so $GPAP_CLEAN=0, the escape
      * hatch from that restore, keeps the calls in chunks on the plain kernel too. */
     if (!e->queue_enabled || !e->clean_enabled || !e->fs->flush_ready) return GPAP_OK;
@@ -839,11 +850,24 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     const bool chunk_refit = e->refit_next;  /* a declined call runs as its chunk sizing said */
     const gpap_status chunk_status = e->sizing_status;
     const std::string chunk_error = get_error();
-    /* A fold's units (QueuedCall::fold) are the one buffer a call may allocate besides the
-     * launch buffers: counted here, as every later allocation must be. */
+    /* WAVE unless pinned: the rows are counted in warps, and a WAVE row is one warp on both
+     * backends. A SCALAR row is a warp with one working lane (CUDA) or one work item, so a
+     * thirty-second of a warp (OpenCL). */
+    const gpap_mode mode = !e->auto_mode                     ? e->mode
+                           : e->env_mode != GPAP_MODE_AUTO ? e->env_mode
+                                                           : GPAP_MODE_WAVE;
+    const int wave = mode == GPAP_MODE_WAVE ? 1 : 0;
+    /* Marks where the caller asked, the switch is on and the plug has the probe kernel. */
+    const bool want_marks = marks && e->marks_enabled &&
+                            e->gpu->has_kernel(probe_key(e->fs->shift, wave).c_str());
+    /* A fold's units (QueuedCall::fold) and the marks are the buffers a call may allocate
+     * besides the launch buffers: counted here, as every later allocation must be. Today the
+     * readout slice every sizing keeps would hold both, so a limit test cannot see either term
+     * go; they are counted so that a smaller slice cannot uncover them. */
     const int64_t fit = engine_batch(e, kQueueRowBytes, 0,
                                      queue_call_bytes(n_sets, width) +
-                                         fold_units * (int64_t)sizeof(int64_t),
+                                         fold_units * (int64_t)sizeof(int64_t) +
+                                         (want_marks ? probe_mark_bytes(e->fs->num_vars) : 0),
                                      false);
     if (fit <= 0) {                          /* and says nothing of a queue that does not fit */
         e->bound = chunk_bound;
@@ -861,13 +885,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         e->refit_next = chunk_refit;
         return GPAP_OK;
     }
-    /* WAVE unless pinned: the rows are counted in warps, and a WAVE row is one warp on both
-     * backends. A SCALAR row is a warp with one working lane (CUDA) or one work item, so a
-     * thirty-second of a warp (OpenCL). */
-    const gpap_mode mode = !e->auto_mode                     ? e->mode
-                           : e->env_mode != GPAP_MODE_AUTO ? e->env_mode
-                                                           : GPAP_MODE_WAVE;
-    if (!e->gpu->has_kernel(queue_key(e->fs->shift, mode == GPAP_MODE_WAVE ? 1 : 0).c_str())) {
+    if (!e->gpu->has_kernel(queue_key(e->fs->shift, wave).c_str())) {
         e->bound = chunk_bound;
         e->refit_next = chunk_refit;
         return GPAP_OK;
@@ -903,6 +921,10 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     GPAP_TRY(e->nprops.zero());
     GPAP_TRY(e->nops.zero());
     GPAP_TRY(e->ndecs.zero());
+    if (want_marks) {             /* no literal is marked: zero is no version */
+        GPAP_TRY(e->probe_marks.reserve(e->mem, (size_t)probe_mark_bytes(e->fs->num_vars)));
+        GPAP_TRY(e->probe_marks.zero());
+    }
     e->K = (int32_t)rows;
     e->mode = mode;               /* the queue's kernel, until the call ends */
     e->queued_call = 1;
@@ -915,6 +937,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         std::max<int64_t>(e->dev->rows_in_one_buffer(4 * std::max<int64_t>(width, 1)), 1));
     first_ = std::min(first_, max_jobs_);
     fold_units_ = fold_units;
+    mark_ver_ = want_marks ? 1 : 0;
     return GPAP_OK;
 }
 
@@ -940,6 +963,15 @@ gpap_status QueuedCall::fold(const int64_t *units, int32_t n, std::vector<int32_
      * a packed readout or recache_flush is refused (abits_diverged). */
     e->packed_clean_rows = 0;
     e->abits_diverged = 1;
+    /* The marks hold for the baseline this fold moves: a new version leaves them all behind.
+     * At the last version the buffer is cleared, so no old mark meets its number again. */
+    if (mark_ver_ > 0) {
+        if (mark_ver_ == INT32_MAX) {
+            GPAP_TRY(e->probe_marks.zero());
+            mark_ver_ = 0;
+        }
+        ++mark_ver_;
+    }
     GPAP_TRY(stage(e, e->fold_dec, units, (size_t)n * sizeof(int64_t)));
     /* 1. The units on row 0 alone: the plain fixpoint kernel with one row of n decisions. Every
      *    queued row is at the baseline between launches, so row 0 propagates from it. */
@@ -1058,6 +1090,64 @@ gpap_status QueuedCall::launch(const int32_t *jobs, int64_t n, int32_t L, int8_t
     return GPAP_OK;
 }
 
+gpap_status QueuedCall::launch_probes(const int32_t *lits, int64_t n, int32_t keep_from,
+                                      int8_t *verdict_out, ProbeWork *work) {
+    gpap_engine *e = e_;
+    if (!can_mark() || !lits || !verdict_out || n <= 0 || n > max_jobs_ || e->K <= 0) {
+        set_error("QueuedCall::launch_probes: bad arguments (n=%lld of at most %lld, rows=%d, "
+                  "marks %s)", (long long)n, (long long)max_jobs_, rows_,
+                  mark_ver_ > 0 ? "on" : "off");
+        return GPAP_ERR_ARG;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    GPAP_TRY(use_ctx(e));
+    const int32_t rows = e->K;
+    gpap::Gpu *g = e->gpu;
+    if (!e->pack_enabled || keep_from > rows) keep_from = rows;
+    if (keep_from < 0) keep_from = 0;
+    /* Within queue_call_bytes of one literal a job, which begin took off the budget. */
+    GPAP_TRY(stage(e, e->queue_dec, lits, (size_t)n * sizeof(int32_t)));
+    GPAP_TRY(e->queue_conf.reserve(e->mem, (size_t)n));
+    GPAP_TRY(e->queue_sums.reserve(e->mem, (size_t)rows * kQueueRowBytes));
+    GPAP_TRY(e->queue_next.reserve(e->mem, 16));
+    GPAP_TRY(e->queue_next.zero());
+
+    /* Dirty until the readbacks show the launch ran to its end, as in launch. */
+    const int32_t clean_prev = e->packed_clean_rows;
+    e->packed_clean_rows = 0;
+    e->abits_diverged = 1;
+    const std::string key = probe_key(e->fs->shift, e->mode == GPAP_MODE_WAVE ? 1 : 0);
+    const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
+    GPAP_TRY(g->run(key.c_str(), rows, 1,
+                    {buf(e->packed), buf(e->abits), buf(e->queue_dec), buf(e->fs->occ_off),
+                     buf(e->fs->occ_mid), buf(e->fs->occ_cls), buf(e->fs->packed_flushed),
+                     buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
+                     buf(e->queue_conf), buf(e->queue_sums), buf(e->probe_marks), i32(M),
+                     i32(NW), i32(cap), i32((int32_t)n), i32(mark_ver_), i32(keep_from)}));
+    e->launches++;
+    e->queue_launches++;
+    e->queue_jobs += n;
+    e->queue_mode = e->mode;
+    GPAP_TRY(g->download(verdict_out, e->queue_conf.ptr, 0, (size_t)n));
+    std::vector<int64_t> sums((size_t)rows * 3);
+    GPAP_TRY(g->download(sums.data(), e->queue_sums.ptr, 0, sums.size() * sizeof(int64_t)));
+    ProbeWork w;
+    for (int32_t r = 0; r < rows; ++r) {
+        e->host_ops += sums[(size_t)r * 3];
+        e->host_props += sums[(size_t)r * 3 + 1];
+        e->host_decs += sums[(size_t)r * 3 + 2];
+        const int kept = r >= keep_from ? 1 : 0;
+        w.ops[kept] += sums[(size_t)r * 3];
+        w.run[kept] += sums[(size_t)r * 3 + 2];
+    }
+    if (work) *work = w;
+    e->packed_clean_rows = clean_prev;
+    e->abits_diverged = 0;
+    last_ = n;
+    took_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    return GPAP_OK;
+}
+
 QueuedCall::~QueuedCall() {
     gpap_engine *e = e_;
     if (rows_ <= 0 || !e) return;
@@ -1065,7 +1155,7 @@ QueuedCall::~QueuedCall() {
     if (!e->gpu) return;
     e->gpu->make_current();
     for (DevBuf *b : {&e->queue_dec, &e->queue_next, &e->queue_conf, &e->queue_impl,
-                      &e->queue_sums, &e->fold_dec})
+                      &e->queue_sums, &e->fold_dec, &e->probe_marks})
         b->release();
     if (e->auto_mode && e->K > 0) e->mode = resolve_mode(e, e->K);   /* as gpap_engine_reset */
 }

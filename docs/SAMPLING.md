@@ -56,7 +56,7 @@ pick the fastest one for the formula during a short warmup.
 **Mining.** For formulas of 500 clauses or more, `--mine auto` first proves clauses the formula
 already implies, within a 5-second budget shared by its two stages and the rebuild between them.
 Its first width, the failed literals, runs to its fixpoint in the core (`gpap_probe_fixpoint`),
-whose units are the same on every machine. Mined units and two-literal clauses are always kept. A wider clause takes memory in every row, so
+whose units are the same on every machine unless the budget cuts it. Mined units and two-literal clauses are always kept. A wider clause takes memory in every row, so
 a find with one is dropped if a short trial says it slows sampling. `--mine on` mines smaller
 formulas too, and `--mine off` skips it. The run reports what it found and whether it kept it.
 

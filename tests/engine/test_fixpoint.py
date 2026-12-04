@@ -6,6 +6,7 @@ gpap_assume_units, repeat) and, on small formulas, the pure-Python reference BCP
 fail depends on the schedule, so the failed list is checked for what it must be (entailed, and
 nothing left to fail), never against a list.
 """
+import os
 import random
 
 import numpy as np
@@ -16,6 +17,12 @@ from gpap.engine.probe import LiteralProbe, ProbeBudget
 from tests.reference.bcp import ref_bcp
 
 pytestmark = pytest.mark.engine
+
+#: The fixpoint folds on the queue's rows, with marks and kept states, only where the plug has
+#: the rebase and probe kernels. The OpenCL plug has neither yet and runs it in chunks
+#: (docs/OPENCL.md): the same results, and nothing for these tests to look at.
+ON_OPENCL = os.environ.get("GPAP_BACKEND", "cuda") == "opencl"
+queue_only = pytest.mark.skipif(ON_OPENCL, reason="the fixpoint runs in chunks on OpenCL")
 
 
 @pytest.fixture(autouse=True)
@@ -95,7 +102,8 @@ def _fixpoint(nv, clauses, engine_kw=None, **kw):
         rec = dict(failed=failed, probed=int(stats.probed), total=int(stats.total),
                    conflicts=int(stats.conflicts), exhausted=bool(stats.exhausted),
                    stop=_core.PROBE_STOP[int(stats.stop)], passes=int(fx.passes),
-                   folds=int(fx.folds), chased=int(fx.chased), launches=int(fx.launches))
+                   folds=int(fx.folds), chased=int(fx.chased), launches=int(fx.launches),
+                   marked=int(fx.marked), props=int(e.counters().props))
     return e, rec
 
 
@@ -141,6 +149,7 @@ def test_the_root_is_the_one_todays_rounds_reach(seed):
         assert np.array_equal(_root(e), want), kw
 
 
+@queue_only
 def test_a_formula_without_long_clauses_folds_on_the_queue():
     """A 2-CNF has no packed words (M = 0): a fold moves only the bitmap, and the root is still
     the rounds' root, on the queue."""
@@ -255,11 +264,27 @@ def test_a_work_budget_stops_it_with_sound_units():
         assert idx ^ 1 in full, f"~{lit} is not entailed"
 
 
-def test_a_deadline_stops_it_between_launches():
+def test_a_deadline_stops_it_between_blocks():
+    """The deadline is checked between blocks, never inside one: a deadline already past
+    stops the call before its first block, and it claims no fixpoint."""
     rng = random.Random(6)
     nv, clauses, _ = _chain(rng, links=30, noise=200)
     _, rec = _fixpoint(nv, clauses, batch=8, seconds=1e-9)
     assert rec["stop"] == "deadline" and not rec["exhausted"], rec
+
+
+@queue_only
+def test_a_budget_splits_no_block(monkeypatch):
+    """A deadline is checked between blocks, so it sizes no launch: with no watchdog, a call
+    under a budget it never reaches runs a block a launch, the same launches as a call with no
+    budget, where launches sized by the clock would only add launches."""
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
+    rng = random.Random(14)
+    nv, clauses, _ = _chain(rng, links=30, noise=400)
+    a = _fixpoint(nv, clauses, batch=4)[1]
+    b = _fixpoint(nv, clauses, batch=4, seconds=3600.0)[1]
+    assert np.array_equal(a["failed"], b["failed"])
+    assert a["exhausted"] and b["exhausted"] and b["launches"] == a["launches"], (a, b)
 
 
 # ---------------------------------------------------------- the ways it runs, the same root
@@ -284,7 +309,7 @@ def test_a_pinned_kernel_reaches_the_same_root(mode):
     nv, clauses, _ = _chain(rng, links=20, noise=300)
     want, _ = _rounds_root(nv, clauses)
     e, rec = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=16)
-    assert e.queue_stats()[0] > 0, "the call did not run on the queue"
+    assert ON_OPENCL or e.queue_stats()[0] > 0, "the call did not run on the queue"
     assert np.array_equal(_root(e), want)
 
 
@@ -292,16 +317,140 @@ def test_a_pinned_kernel_reaches_the_same_root(mode):
 def test_the_failed_list_is_the_same_on_any_rows(monkeypatch, seed):
     """The schedule's blocks are fixed counts, never the rows, the batch or a time, and folds
     happen only between blocks: the failed literals and their order are the same on the queue
-    with 4 rows or 64, on the queue sized by memory, and in chunks of 8 or of what fits."""
+    with 4 rows or 64, on the queue sized by memory, with a block a launch or the clock's
+    launches (a watchdog's rule, which splits a block across launches), and in chunks of 8 or
+    of what fits."""
     rng = random.Random(12 + seed)
     nv, clauses, _ = _chain(rng, links=30, noise=400)
-    runs = [_fixpoint(nv, clauses, **kw)[1] for kw in ({"batch": 4}, {"batch": 64}, {})]
+    runs = []
+    for watchdog in ("0", "1"):
+        monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", watchdog)
+        runs += [_fixpoint(nv, clauses, **kw)[1] for kw in ({"batch": 4}, {"batch": 64}, {})]
+    if not ON_OPENCL:                      # the clock's first launch is the chunk: more launches
+        assert runs[3]["launches"] > runs[0]["launches"]
     monkeypatch.setenv("GPAP_QUEUE", "0")
     runs += [_fixpoint(nv, clauses, **kw)[1] for kw in ({"batch": 8}, {})]
     a = runs[0]
     for b in runs[1:]:
         assert np.array_equal(a["failed"], b["failed"])
         assert (a["probed"], a["folds"], a["passes"]) == (b["probed"], b["folds"], b["passes"])
+
+
+# ------------------------------------------------- marks and kept states: time, no verdict
+
+def _implication_chain(links):
+    """a_1 -> a_2 -> ... -> a_links by binary clauses: nothing fails, and the probe of a_1
+    leaves every later a_i true in a state that did not conflict."""
+    return links, [[-i, i + 1] for i in range(1, links)]
+
+
+def _clash_gadgets(n):
+    """n gadgets of five variables x, y, a, b, c: ~x forces a, y forces b, and a with b is a
+    conflict, through (~a | ~b | c) and (~a | ~b | ~c). No literal fails alone. One row probes
+    x, ~x, y in that order, so y is set on a state that holds ~x, and conflicts with it."""
+    clauses = []
+    for g in range(n):
+        x, y, a, b, c = (5 * g + i for i in range(1, 6))
+        clauses += [[x, a], [-y, b], [-a, -b, c], [-a, -b, -c]]
+    return 5 * n, clauses
+
+
+def _hub(roots, cone):
+    """`roots` literals that each force h, and h forces `cone` more: every root's probe
+    propagates the same cone. Nothing fails."""
+    h = roots + 1
+    clauses = [[-r, h] for r in range(1, roots + 1)]
+    clauses += [[-h, h + j] for j in range(1, cone + 1)]
+    return roots + 1 + cone, clauses
+
+
+@queue_only
+def test_a_mark_answers_a_literal_another_probe_implied(monkeypatch):
+    """A probe that does not conflict marks every literal it made true, and a marked literal is
+    answered without a propagation: on one row, in index order, the probe of a_1 answers a_2 to
+    a_40. With GPAP_MARKS=0 every literal is probed; the result is the same."""
+    nv, clauses = _implication_chain(40)
+    e, rec = _fixpoint(nv, clauses, batch=1)
+    assert e.queue_stats()[0] > 0, "the call did not run on the queue"
+    assert rec["marked"] >= 39 and len(rec["failed"]) == 0 and rec["exhausted"], rec
+    monkeypatch.setenv("GPAP_MARKS", "0")
+    e0, rec0 = _fixpoint(nv, clauses, batch=1)
+    assert rec0["marked"] == 0, rec0
+    assert np.array_equal(_root(e), _root(e0)) and rec["probed"] == rec0["probed"]
+
+
+@queue_only
+def test_a_probe_that_conflicts_marks_nothing(monkeypatch):
+    """x forces y, and y fails on its own, so x fails too, and its trail holds y. A probe that
+    conflicts marks nothing: marked from x's trail, y would be answered "does not fail" in the
+    block that probes it, and found only after another fold. The schedule's counts are those of
+    a run without marks."""
+    clauses = []
+    for g in range(30):
+        x, y, z = (3 * g + i for i in range(1, 4))
+        clauses += [[-x, y], [-y, z], [-y, -z]]
+    e, rec = _fixpoint(90, clauses, batch=1)
+    assert e.queue_stats()[0] > 0, "the call did not run on the queue"
+    monkeypatch.setenv("GPAP_MARKS", "0")
+    e0, rec0 = _fixpoint(90, clauses, batch=1)
+    assert rec0["conflicts"] == 60, "precondition: every x and every y fails"
+    assert np.array_equal(rec["failed"], rec0["failed"])
+    assert (rec["probed"], rec["folds"], rec["passes"]) == \
+        (rec0["probed"], rec0["folds"], rec0["passes"])
+    assert np.array_equal(_root(e), _root(e0))
+
+
+@queue_only
+def test_a_conflict_on_a_kept_state_is_not_the_literals_own():
+    """A row that keeps its state sets the next literal on top of it, and a conflict there says
+    nothing about the literal alone: it is probed again from the baseline. Here y conflicts
+    with the state that holds ~x and does not fail alone, so the fixpoint has no failed literal.
+    Fails if a conflict on a kept state is reported as the literal's."""
+    nv, clauses = _clash_gadgets(40)
+    want, rounds = _rounds_root(nv, clauses)
+    assert rounds == 1, "precondition: no literal fails"
+    e, rec = _fixpoint(nv, clauses, batch=1)
+    assert e.queue_stats()[0] > 0, "the call did not run on the queue"
+    assert len(rec["failed"]) == 0 and rec["exhausted"], rec
+    assert np.array_equal(_root(e), want)
+
+
+@queue_only
+def test_kept_states_propagate_what_probes_share_once(monkeypatch):
+    """40,000 literals each force the same 50: probed one by one from the baseline, each
+    propagates them again; a row that keeps its state propagates them once per state. The
+    first pass launch tests it, a quarter of the rows as the control, and those after it keep states:
+    the literals set fall by more than half, and the result is the same as with GPAP_PACK=0."""
+    nv, clauses = _hub(40_000, 50)
+    e, rec = _fixpoint(nv, clauses, batch=32)
+    assert e.queue_stats()[0] > 0, "the call did not run on the queue"
+    monkeypatch.setenv("GPAP_PACK", "0")
+    e0, rec0 = _fixpoint(nv, clauses, batch=32)
+    assert rec0["props"] > 40_000 * 50, "precondition: without kept states every root pays the cone"
+    assert 2 * rec["props"] < rec0["props"], (rec["props"], rec0["props"])
+    assert len(rec["failed"]) == 0 and len(rec0["failed"]) == 0
+    assert np.array_equal(_root(e), _root(e0))
+
+
+@pytest.mark.parametrize("env", [{"GPAP_MARKS": "0"}, {"GPAP_PACK": "0"}])
+@pytest.mark.parametrize("seed", range(4))
+def test_marks_and_kept_states_change_no_result(monkeypatch, env, seed):
+    """Marks and kept states change how long a block takes, never a verdict: with either
+    switched off, the failed literals, their order and the schedule's counts are the same, on a
+    chain with noise and on a random formula, with rows few enough that states are kept."""
+    rng = random.Random(40 + seed)
+    nv = 200
+    model = _model(rng, nv)
+    formulas = [_chain(rng, links=30, noise=400)[:2],
+                (nv, _planted(rng, nv, 500, [2, 3], model))]
+    runs = [_fixpoint(n, c, batch=2) for n, c in formulas]
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    for (n, c), (e, a) in zip(formulas, runs):
+        e0, b = _fixpoint(n, c, batch=2)
+        assert np.array_equal(a["failed"], b["failed"])
+        assert (a["probed"], a["folds"], a["passes"]) == (b["probed"], b["folds"], b["passes"])
+        assert np.array_equal(_root(e), _root(e0))
 
 
 # -------------------------------------------------------------------- the engine afterwards
@@ -323,6 +472,7 @@ def _deep_fold(rng):
     return 199, clauses
 
 
+@queue_only
 @pytest.mark.parametrize("which", ["chain", "deep"])
 def test_every_queued_row_is_at_the_new_baseline(which):
     """After folds on the queue, every one of the call's rows holds the new baseline's packed

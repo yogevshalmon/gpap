@@ -44,10 +44,19 @@ change does not.
   took a round per link; up to half as fast where many small folds, or one large one, cost more
   than the probes they save
   ([docs/findings/FIXPOINT_FINDINGS.md](docs/findings/FIXPOINT_FINDINGS.md) §5). The failed list is
-  a function of the formula, the same on every device, batch and memory limit. C++
+  a function of the formula, the same on every device, batch and memory limit unless a budget
+  cuts the call. C++
   `Prober::fixpoint`, Python `LiteralProbe.fixpoint`; `gpap_probe_fixpoint_stats_get` reports
   passes and folds. On OpenCL it runs in chunks until the kernel is ported. Additive ABI, same
   soname.
+- The fixpoint's probes mark and keep states (a new probe kernel, CUDA): a literal that was true
+  in a state which did not conflict is not probed again at that root, and in a pass a row sets
+  the next literal on the state it already has, where each call's own test launch shows that
+  pays. Same root and same failed list on every formula measured; how much faster, per GPU, is
+  in [docs/findings/FIXPOINT_FINDINGS.md](docs/findings/FIXPOINT_FINDINGS.md) §7, and less on a
+  GPU whose kernel watchdog keeps launches short (§8).
+  `gpap_fixpoint_stats` gains `marked`, the probes a mark answered (Python
+  `FixpointResult.marked`); `GPAP_MARKS=0` and `GPAP_PACK=0` switch the two off for A/Bs.
 - Mining's width 1 is that call. Its units are a different list than the rounds found (the same
   root), so a run's mined counts change; `rounds[1]` counts passes, and `candidates[1]` equals
   `probed[1]`.

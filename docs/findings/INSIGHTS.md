@@ -16,7 +16,7 @@ again before relying on it, or before calling the direction closed.
 
 | topic | file |
 |---|---|
-| the width-1 failed-literal fixpoint in the core: folds and the chase (2026-11-26) | [FIXPOINT_FINDINGS.md](FIXPOINT_FINDINGS.md) |
+| the width-1 failed-literal fixpoint in the core: folds, the chase, marks and kept states (2026-11-27) | [FIXPOINT_FINDINGS.md](FIXPOINT_FINDINGS.md) |
 | the WAVE kernel's relaxed atomics, and the dispatch threshold re-measured (2026-11-26) | [KERNEL_AB_FINDINGS.md](KERNEL_AB_FINDINGS.md) |
 | what the default batch takes of a GPU (2026-11-25) | [MEMORY_FINDINGS.md](MEMORY_FINDINGS.md) |
 | the job queue: many sets on few rows (2026-11-20), and its launch sizes (2026-12-02) | [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) |
@@ -170,6 +170,25 @@ again before relying on it, or before calling the direction closed.
   but further on the T4 than on the A100, where it loses on 15. A fold and a launch each wait
   for the device, and a faster GPU shortens only the probes. [FIXPOINT](FIXPOINT_FINDINGS.md),
   §6
+
+- **A probe that passes answers for every literal it implied, and a row can keep its state
+  (2026-11-27):** a literal that is true in a state which did not conflict cannot fail, so the
+  fixpoint marks it and does not probe it again at that root; and a row sets the next literal
+  on the state it already has, where what probes share is propagated once. Neither changes a
+  verdict. Marks help a little almost everywhere; kept states help several times over on
+  formulas whose probes repeat each other and cost elsewhere, so each call measures them on a
+  test launch. [FIXPOINT](FIXPOINT_FINDINGS.md), §7
+
+- **On a GPU with a kernel watchdog the fixpoint's kept states lose most of their gain
+  (2026-12-04):** since main's block rule, such a device runs a block in short launches, and a
+  launch keeps states only where a row takes enough of its probes. Same results; on an A100,
+  which has no watchdog, nothing changed. [FIXPOINT](FIXPOINT_FINDINGS.md), §8
+
+- **Measured and lost for the fixpoint (2026-11-27):** a static deepest-first probe order;
+  following, in the chase's walk back, the long clauses that are binary at the current root;
+  merging ring 0 with the walk after ring 0 keeps missing; deciding whether to keep states by
+  the share of failed probes, by the share of clashes, or by timing two launches.
+  [FIXPOINT](FIXPOINT_FINDINGS.md), §7
 
 - **Mining keeps one probe engine (2026-11-26):** a width's clauses added to it in place mine
   what a rebuilt engine mined (clause sets and implications, 29 CNFs, three cards) in the same
