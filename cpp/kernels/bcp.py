@@ -212,6 +212,24 @@ def _wave_propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls
     return head, tail, conflict, nops
 
 @triton.jit
+def _propagate_any(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+                   head, tail, conflict, nops, TRAIL_CAP,
+                   SHIFT: tl.constexpr, WAVE: tl.constexpr, W: tl.constexpr):
+    """The kernel's own propagate, wave or scalar: every kernel propagates through one call
+    of this, so a WAVE kernel holds _wave_propagate's two barriers once, which
+    tests/engine/test_kernel_table.py counts against the scalar twin."""
+    if WAVE:
+        head, tail, conflict, nops = _wave_propagate(
+            st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+            head, tail, conflict, nops, TRAIL_CAP, SHIFT, W)
+    else:
+        head, tail, conflict, nops = _propagate(
+            st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+            head, tail, conflict, nops, TRAIL_CAP, SHIFT)
+    return head, tail, conflict, nops
+
+
+@triton.jit
 def _seed_and_propagate(st_row, ab_row, trail_row, dec_ptr, k,
                         occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
                         active_ptr, conflict_ptr, nprops_ptr, nops_ptr, ndecs_ptr,
@@ -241,14 +259,9 @@ def _seed_and_propagate(st_row, ab_row, trail_row, dec_ptr, k,
                 tail += 1
     ndecs = tail                # seeds assigned so far ARE the decisions
 
-    if WAVE:
-        head, tail, conflict, nops = _wave_propagate(
-            st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-            head, tail, conflict, nops, TRAIL_CAP, SHIFT, W)
-    else:
-        head, tail, conflict, nops = _propagate(
-            st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-            head, tail, conflict, nops, TRAIL_CAP, SHIFT)
+    head, tail, conflict, nops = _propagate_any(
+        st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+        head, tail, conflict, nops, TRAIL_CAP, SHIFT, WAVE, W)
 
     if conflict != 0:
         tl.store(conflict_ptr + k, 1)
@@ -410,14 +423,9 @@ def _bcp_trajectory_kernel(
             if picked > 0:
                 rounds += 1
                 decs += picked
-            if WAVE:
-                head, tail, conflict, nops = _wave_propagate(
-                    st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-                    head, tail, conflict, nops, TRAIL_CAP, SHIFT, W)
-            else:
-                head, tail, conflict, nops = _propagate(
-                    st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-                    head, tail, conflict, nops, TRAIL_CAP, SHIFT)
+            head, tail, conflict, nops = _propagate_any(
+                st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+                head, tail, conflict, nops, TRAIL_CAP, SHIFT, WAVE, W)
 
         if conflict != 0:
             tl.store(conflict_ptr + k, 1)
@@ -559,6 +567,16 @@ def _clean_bitmap(ab_row, ab_init_ptr, trail_row, tail, NW, W: tl.constexpr):
 
 
 @triton.jit
+def _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, occ_mid_ptr,
+                 occ_cls_ptr, tail, M, NW, W: tl.constexpr):
+    """Put a row back at the baseline from its trail: the two restores of a queued job, and the
+    barrier that orders their vector stores before the next loads of the same words."""
+    _clean_packed(st_row, init_ptr, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr, tail, M, W)
+    _clean_bitmap(ab_row, ab_init_ptr, trail_row, tail, NW, W)
+    tl.debug_barrier()
+
+
+@triton.jit
 def _bcp_queue_kernel(
     st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
     ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
@@ -601,53 +619,20 @@ def _bcp_queue_kernel(
         ndecs = tail
         head = B * 0
         nops = B * 0
-        if WAVE:
-            head, tail, conflict, nops = _wave_propagate(
-                st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-                head, tail, conflict, nops, TRAIL_CAP, SHIFT, W)
-        else:
-            head, tail, conflict, nops = _propagate(
-                st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-                head, tail, conflict, nops, TRAIL_CAP, SHIFT)
+        head, tail, conflict, nops = _propagate_any(
+            st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+            head, tail, conflict, nops, TRAIL_CAP, SHIFT, WAVE, W)
         tl.store(conf_ptr + job, (conflict != 0).to(tl.int8))
         tl.store(impl_ptr + job, tail - ndecs)
         sum_ops += nops
         sum_props += tail
         sum_decs += ndecs
-        _clean_packed(st_row, init_ptr, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-                      tail, M, W)
-        _clean_bitmap(ab_row, ab_init_ptr, trail_row, tail, NW, W)
-        tl.debug_barrier()
+        _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, occ_mid_ptr,
+                     occ_cls_ptr, tail, M, NW, W)
         job = tl.atomic_add(next_ptr, 1).to(tl.int64)
     tl.store(rowsum_ptr + k * 3, sum_ops)
     tl.store(rowsum_ptr + k * 3 + 1, sum_props)
     tl.store(rowsum_ptr + k * 3 + 2, sum_decs)
-
-
-@triton.jit
-def _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, occ_mid_ptr,
-                 occ_cls_ptr, tail, M, NW, W: tl.constexpr):
-    """Put a row back at the baseline from its trail: the two restores of a queued job, and the
-    barrier that orders their vector stores before the next loads of the same words."""
-    _clean_packed(st_row, init_ptr, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr, tail, M, W)
-    _clean_bitmap(ab_row, ab_init_ptr, trail_row, tail, NW, W)
-    tl.debug_barrier()
-
-
-@triton.jit
-def _propagate_any(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-                   head, tail, conflict, nops, TRAIL_CAP,
-                   SHIFT: tl.constexpr, WAVE: tl.constexpr, W: tl.constexpr):
-    """The kernel's own propagate, wave or scalar."""
-    if WAVE:
-        head, tail, conflict, nops = _wave_propagate(
-            st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-            head, tail, conflict, nops, TRAIL_CAP, SHIFT, W)
-    else:
-        head, tail, conflict, nops = _propagate(
-            st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-            head, tail, conflict, nops, TRAIL_CAP, SHIFT)
-    return head, tail, conflict, nops
 
 
 @triton.jit
