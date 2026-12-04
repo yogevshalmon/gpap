@@ -354,11 +354,14 @@ gpap_status gpap_probe_conflicts(const gpap_probe *p, int32_t *out, int64_t capa
  *  is a function of the formula, the same on every device, batch and memory limit, unless a
  *  budget cuts the call. Options: `seconds` and `max_tuples` bound the whole call, `max_tuples`
  *  counting probes over every pass; `batch` pins the rows; `same_var` and `refuse_over_max` are
- *  not read. Stats: `probed` = `total` = probes made, `conflicts` = failed
+ *  not read. Stats: `probed` = `total` = literals asked, each answered by a propagation or by
+ *  a mark (gpap_fixpoint_stats::marked), `conflicts` = failed
  *  literals, `exhausted` = 1 iff the fixpoint was reached (a proof that no free literal fails),
  *  `stop` as for a sweep, GPAP_PROBE_UNSAT also when the folded units conflict.
  *  On the queue (docs/ENGINE.md) every row ends at the baseline, as gpap_engine_reset(e, R)
- *  leaves an engine; in chunks the engine ends as gpap_probe_combinations leaves it. */
+ *  leaves an engine; in chunks the engine ends as gpap_probe_combinations leaves it. On an
+ *  error the baseline may already hold folded units, and a fold that failed part-way leaves it
+ *  unsettled: discard the engine. */
 gpap_status gpap_probe_fixpoint(gpap_engine *e, const gpap_probe_options *opts, gpap_probe **out);
 
 /** What only a fixpoint reports; zeros for a gpap_probe from any other call. */
@@ -368,6 +371,10 @@ typedef struct {
     int64_t folds;     /* times failed literals were folded into the baseline */
     int64_t chased;    /* probes of a fold's neighbourhood, included in `probed` */
     int64_t launches;  /* launches of probes (a fold's own two launches are not counted) */
+    int64_t marked;    /* probes answered without a propagation, included in `probed`: the
+                        * literal was true in a state that did not conflict at this root. Rows
+                        * race for the marks, so it varies from run to run, as `launches` does
+                        * where a kernel watchdog sizes launches by the clock; nothing else does */
 } gpap_fixpoint_stats;
 void gpap_probe_fixpoint_stats_get(const gpap_probe *p, gpap_fixpoint_stats *out);
 

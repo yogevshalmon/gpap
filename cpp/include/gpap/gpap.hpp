@@ -911,7 +911,8 @@ class Probe {
      *  BCP can see), where a budget-truncated sweep proves nothing. */
     bool exhausted() const { return stats_.exhausted != 0; }
     gpap_probe_stop stop() const { return static_cast<gpap_probe_stop>(stats_.stop); }
-    /** Passes, folds, chased probes and launches of a Prober::fixpoint (zeros otherwise). */
+    /** Passes, folds, chased probes, launches and marked probes of a Prober::fixpoint (zeros
+     *  otherwise). */
     const gpap_fixpoint_stats &fixpoint_stats() const { return fixpoint_; }
 
   private:

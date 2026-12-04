@@ -38,6 +38,7 @@ engine's; the engine's device is on its `GPU backend` line.
 | CLEAN mode | yes | yes |
 | the queue ([ENGINE.md](ENGINE.md) §6b), scalar and WAVE | yes | yes |
 | the width-1 fixpoint (`gpap_probe_fixpoint`), folding on the queue's rows | yes | in chunks: the `rebase` kernel is not ported yet; same answers |
+| the fixpoint's marks and kept states (the probe kernel, [ENGINE.md](ENGINE.md) §3) | yes | no: not ported yet; same answers |
 | sampling (`gpap sample`, `gpap_sampler_*`, `gpap_engine_trajectory`) | yes | no: refused |
 | device pointers (`gpap_engine_apply_dev`, `gpap_engine_trajectory_dev`) | yes | no: refused |
 

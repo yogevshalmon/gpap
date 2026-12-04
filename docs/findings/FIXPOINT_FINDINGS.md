@@ -1,19 +1,24 @@
 # The width-1 failed-literal fixpoint in the core
 
-> **Reader:** contributors and researchers — why `gpap_probe_fixpoint` folds between launches and chases each fold, how its counts were chosen, and what was measured. A dated research log, not a user guide.
+> **Reader:** contributors and researchers — why `gpap_probe_fixpoint` folds between launches and chases each fold, why its probes mark and keep states, how its counts were chosen, and what was measured. A dated research log, not a user guide.
 >
 > **Status:** built on CUDA (issue 74); the counts were tuned on seven formulas on one GPU, and
-> §5's and §6's losses (formulas with many small folds, mostly on the A100) are open. OpenCL runs
-> the same schedule in chunks until the `rebase` kernel is ported to `bcp.cl`, after issue 68's
-> row pieces.
+> §5's and §6's losses (formulas with many small folds, mostly on the A100) are open, as are
+> §7's (a few formulas of one to three seconds on the A100), and §8's (kept states on a GPU
+> whose kernel watchdog keeps launches short). OpenCL runs the same schedule in
+> chunks, without marks or kept states, until the `rebase` and probe kernels are ported to
+> `bcp.cl`, after issue 68's row pieces.
 > **Measured:** 2026-11-26 on a laptop's RTX 4080 (12 GB, WSL2), branch `fixpoint-74` on main
 > `b60717c`: a schedule emulation on the engine (§2), the build (§3, §4) and the 47 formulas of
 > the 2026-11-24 record (§5); 2026-11-26 to 27, 173 large formulas on a Colab T4 and an Athena
-> A100 against CaDiCaL on a Zeus core, and the ring-0 fix (§6). The rounds it replaces
+> A100 against CaDiCaL on a Zeus core, and the ring-0 fix (§6); 2026-11-27, marks and kept
+> states on the RTX 4080, a Colab T4 (the prototype) and an Athena A100 (§7); 2026-12-04, the
+> branch rebased onto main `5888426`, on the A100 and the RTX 4080 (§8). The rounds it replaces
 > were measured on 2026-11-24 ([PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §12's
 > formulas; data in `$GPAP_RESULTS/width1_vs_cadical_20261124/`).
-> **Rule lives in:** `cpp/src/fixpoint.cpp` (the schedule, the chase, the counts),
-> `cpp/src/engine.cpp` (`QueuedCall::fold`), `cpp/kernels/bcp.py` (`_bcp_rebase_kernel`).
+> **Rule lives in:** `cpp/src/fixpoint.cpp` (the schedule, the chase, the counts, when a launch
+> keeps states), `cpp/src/engine.cpp` (`QueuedCall::fold`, `QueuedCall::launch_probes`),
+> `cpp/kernels/bcp.py` (`_bcp_rebase_kernel`, `_bcp_probe_kernel`).
 > **Gated by:** `tests/engine/test_fixpoint.py`.
 
 The design is in [ENGINE.md](../ENGINE.md) §3 and §6b. Data, drivers and logs:
@@ -328,3 +333,185 @@ quadratic in the clause length. It now reads each clause once per fold. On the R
 Data: `$GPAP_RESULTS/fixpoint_20261126/r2_ring0/`. The T4 and A100 numbers above predate the
 fix. It changes no probe, and it saves host time only on formulas whose long clauses each lose
 many literals in one fold.
+
+## 7. Marks and kept states (2026-11-27)
+
+> 2026-12-04: on a GPU whose kernel watchdog keeps launches short (the RTX 4080 under WSL),
+> kept states keep little of the gain below since main's block rule; see §8.
+
+§5 and §6 probe every free literal from the baseline, each with a propagation of its own. A
+timing trace of the driver on the RTX 4080 (a throwaway build, `imp_spike/`) showed what a long
+fixpoint pays for:
+
+- **The sweeps**, where few literals fail. `6s281b35` is one pass and no fold. A few percent of
+  the probes hold most of the work, and they repeat each other: on `oski15a08b00s` a quarter of
+  the probes imply 11,600 literals each, and a literal is propagated 5,700 times over.
+- **The launches**, where many small folds follow each other (§6's A100 losses): a chase launch
+  waits one to five milliseconds for its deepest probe, whatever it holds.
+- **The host's clause table** on `Kakuro-easy`: 0.76 s of its 1.7 s, built at the first fold.
+  Open.
+
+The first is what this section changes ([ENGINE.md](../ENGINE.md) §3). **Marks:** a probe that
+ends without a conflict marks every literal on its trail, and a marked literal is answered
+without a propagation until the next fold. **Kept states:** in a pass, a row keeps the state of
+its last probe and sets the next literal on top of it; a conflict there, or a state that holds
+the literal's negation, sends the row back to the baseline, where the probe is exact. Both are
+in `_bcp_probe_kernel`. `GPAP_MARKS=0` is the arm without either ("plain": the queue kernel, as
+in §5 and §6) and `GPAP_PACK=0` the arm with marks alone.
+
+**When a launch keeps states** is measured in the call. A fixed rule did not hold across
+formulas:
+
+- by the share of probes that failed so far: on `6s111` a pass in which no literal fails takes
+  29% longer with states kept;
+- by the share of probes that conflicted on a kept state: `ak128` gains half again at 1.0%,
+  `Kakuro-easy` loses at 0.4% to 0.7%;
+- by the time of two launches: the second rides on the first one's marks.
+
+So a test launch keeps a quarter of the rows at the baseline and lets the rest keep states, on
+the one queue, and the launches after it keep states where a probe on a kept state walked under
+nine tenths of the occurrence entries a probe from the baseline did. Over the formulas below the
+entries walked followed the time. With states kept throughout, against marks alone:
+`Kakuro-easy` 24% more entries and 38% more time, `f9idw` 11% and 9%, `bvsub` a quarter of the
+entries and a third of the time (`marks_local/diag_local.jsonl`, `imp_spike/`).
+
+**The RTX 4080**, 16 formulas, single runs (`scripts/s7_tables.py local`; the same root and the
+same failed list on all):
+
+| formula | clauses | rows | plain s | marks s | both s | plain/marks | plain/both |
+|---|---|---|---|---|---|---|---|
+| `hwmcc17miters-xits-iso-oski15a08b00s.s` | 4,368,063 | 772 | 18.23 | 14.35 | 14.26 | 1.27 | 1.28 |
+| `grs-64-64.cnf` | 361,780 | 2784 | 15.08 | 14.79 | 14.62 | 1.02 | 1.03 |
+| `T105.2.0.cnf` | 10,684,799 | 263 | 14.57 | 13.93 | 14.32 | 1.05 | 1.02 |
+| `g2-ak128boothbg2msaig.cnf` | 1,715,262 | 2152 | 12.60 | 12.00 | 7.99 | 1.05 | 1.58 |
+| `Nb44T6.cnf` | 6,737,280 | 472 | 8.63 | 8.78 | 1.91 | 0.98 | 4.51 |
+| `bvsub_19952.smt2.cnf` | 1,616,038 | 1904 | 8.21 | 4.44 | 1.63 | 1.85 | 5.02 |
+| `hwmcc12miters-xits-iso-6s111.sanitized` | 2,102,486 | 1616 | 3.84 | 3.49 | 3.58 | 1.10 | 1.07 |
+| `f9idw.cnf` | 1,570,021 | 2347 | 2.05 | 2.05 | 2.09 | 1.00 | 0.98 |
+| `sokoban-p20.sas.cr.33.cnf` | 1,423,778 | 2784 | 2.03 | 1.96 | 1.83 | 1.03 | 1.11 |
+| `Kakuro-easy-097-ext.xml.hg_4.cnf` | 16,847,303 | 144 | 1.83 | 1.93 | 2.05 | 0.95 | 0.89 |
+| `exam_flat_0.04_2018_3.cnf` | 1,994,905 | 1297 | 1.55 | 0.80 | 0.81 | 1.93 | 1.92 |
+| `rook-42-0-1.cnf` | 297,899 | 2784 | 1.12 | 1.11 | 1.07 | 1.01 | 1.05 |
+| `goldcrest-and-9.cnf` | 1,133,240 | 2784 | 1.05 | 0.92 | 0.95 | 1.14 | 1.10 |
+| `cnf_mo_prop_4_5236_2.cnf_43.96000000.s` | 797,663 | 2784 | 0.86 | 0.83 | 0.81 | 1.03 | 1.06 |
+| `cnf_mo_prop_3_3311_2.cnf_9.30000000.sa` | 506,581 | 2784 | 0.53 | 0.53 | 0.54 | 0.98 | 0.97 |
+| `1-ZC-512-K-65.sanitized.cnf` | 1,112,502 | 2784 | 0.51 | 0.50 | 0.50 | 1.03 | 1.02 |
+
+Marks alone are 1.12 times as fast (geometric mean) and never clearly slower; with kept states
+1.35 times, and 1.91 times over the six that take 5 s or more. `Kakuro-easy` moves by a fifth of
+a second from run to run with its clause table.
+
+**A Colab T4**, the 39 formulas of §6 where CaDiCaL takes 10 s or more and the T4 finished, on
+the prototype (the same kernel logic; states kept by the failed-share rule above; single runs,
+`imp_t4/`, `scripts/s7_tables.py t4`). The same root on all 39. Total 844 s plain, 689 s with
+marks, 659 s with both. Over the 16 that take 5 s or more: marks 1.20 times, both 1.32 times,
+none under 0.97 with both. The seven largest, and the two that gain most:
+
+| formula | clauses | rows | plain s | marks s | both s | plain/marks | plain/both |
+|---|---|---|---|---|---|---|---|
+| `hwmcc17miters-xits-iso-6s281b35.saniti` | 7,214,185 | 390 | 345.15 | 241.95 | 236.52 | 1.43 | 1.46 |
+| `hwmcc17miters-xits-iso-oski15a08b00s.s` | 4,368,063 | 1074 | 73.12 | 59.99 | 60.50 | 1.22 | 1.21 |
+| `hwmcc17miters-xits-iso-oski15a08b08s.s` | 4,369,241 | 1074 | 73.06 | 60.06 | 60.55 | 1.22 | 1.21 |
+| `grs-64-64.cnf` | 361,780 | 1280 | 59.92 | 59.20 | 58.00 | 1.01 | 1.03 |
+| `T105.2.0.cnf` | 10,684,799 | 374 | 44.94 | 43.29 | 43.39 | 1.04 | 1.04 |
+| `g2-ak128boothbg2msaig.cnf` | 1,715,262 | 1280 | 43.44 | 46.09 | 31.38 | 0.94 | 1.38 |
+| `bmc_QICE_snp_vld_30.cnf` | 19,013,082 | 202 | 35.96 | 31.32 | 31.21 | 1.15 | 1.15 |
+| `bvsub_19952.smt2.cnf` | 1,616,038 | 1280 | 29.07 | 13.32 | 3.85 | 2.18 | 7.56 |
+| `exam_flat_0.04_2018_3.cnf` | 1,994,905 | 1280 | 6.20 | 1.67 | 1.83 | 3.70 | 3.39 |
+
+**An Athena A100**, §6's 173 formulas, the build, best of 3 with the three arms interleaved in
+one process (one run each where a run passes a minute; `dev` profile, shared nodes;
+`marks_a100/`, `scripts/s7_tables.py a100`). The same root and the same failed list on the 172
+that finish (`oisc` is cut by the deadline in every arm). Total 432 s plain, 401 s with marks,
+386 s with both. The 26 that take 1 s or more:
+
+| formula | clauses | rows | plain s | marks s | both s | plain/marks | plain/both |
+|---|---|---|---|---|---|---|---|
+| `grs-64-128.cnf` | 924,894 | 6912 | 199.28 | 200.62 | 189.12 | 0.99 | 1.05 |
+| `hwmcc17miters-xits-iso-6s281b35.saniti` | 7,214,185 | 1128 | 105.18 | 74.14 | 71.33 | 1.42 | 1.47 |
+| `grs-64-64.cnf` | 361,780 | 6912 | 13.21 | 13.31 | 13.28 | 0.99 | 0.99 |
+| `bmc_QICE_snp_vld_30.cnf` | 19,013,082 | 597 | 12.51 | 11.83 | 11.86 | 1.06 | 1.05 |
+| `T105.2.0.cnf` | 10,684,799 | 1087 | 10.19 | 10.34 | 10.86 | 0.99 | 0.94 |
+| `g2-T93.2.1.cnf` | 11,882,170 | 970 | 9.17 | 9.63 | 9.85 | 0.95 | 0.93 |
+| `hwmcc17miters-xits-iso-oski15a08b00s.s` | 4,368,063 | 3096 | 8.16 | 6.78 | 6.87 | 1.20 | 1.19 |
+| `hwmcc17miters-xits-iso-oski15a08b08s.s` | 4,369,241 | 3095 | 8.15 | 6.92 | 6.96 | 1.18 | 1.17 |
+| `64_25.sanitized.cnf` | 13,064,746 | 1088 | 5.56 | 5.63 | 5.87 | 0.99 | 0.95 |
+| `bvsub_19952.smt2.cnf` | 1,616,038 | 6912 | 4.68 | 2.71 | 1.66 | 1.73 | 2.81 |
+| `g2-ak128boothbg2msaig.cnf` | 1,715,262 | 6912 | 4.52 | 4.66 | 3.54 | 0.97 | 1.28 |
+| `rook-56-0-0.cnf` | 705,257 | 6912 | 4.46 | 4.55 | 4.57 | 0.98 | 0.98 |
+| `Nb44T6.cnf` | 6,737,280 | 1900 | 2.58 | 2.90 | 2.72 | 0.89 | 0.95 |
+| `hwmcc12miters-xits-iso-6s111.sanitized` | 2,102,486 | 6452 | 2.44 | 3.00 | 2.84 | 0.81 | 0.86 |
+| `1-ZC-1024-K-116.sanitized.cnf` | 6,604,136 | 6912 | 2.39 | 2.39 | 2.35 | 1.00 | 1.01 |
+| `1-ZC-1024-K-117.sanitized.cnf` | 6,702,242 | 6912 | 2.38 | 2.36 | 2.33 | 1.01 | 1.02 |
+| `constraints_18_0.5_2.sanitized.cnf` | 175,034 | 5290 | 2.23 | 2.20 | 2.21 | 1.01 | 1.01 |
+| `f9idw.cnf` | 1,570,021 | 6912 | 1.84 | 2.09 | 2.15 | 0.88 | 0.86 |
+| `constraints_18_0.4_2.sanitized.cnf` | 126,414 | 5290 | 1.73 | 1.72 | 1.73 | 1.01 | 1.00 |
+| `Kakuro-easy-097-ext.xml.hg_4.cnf` | 16,847,303 | 598 | 1.69 | 1.90 | 1.90 | 0.89 | 0.89 |
+| `test_v7_r17_vr5_c1_s25451.smt2-cvc4.cn` | 2,509,155 | 4690 | 1.46 | 1.48 | 1.54 | 0.98 | 0.94 |
+| `REGRandom-K4-L3-Seed40.sanitized.cnf` | 13,231,616 | 901 | 1.45 | 1.54 | 1.56 | 0.94 | 0.93 |
+| `rook-56-1-1.cnf` | 705,369 | 6912 | 1.33 | 1.30 | 1.29 | 1.02 | 1.03 |
+| `sokoban-p20.sas.cr.33.cnf` | 1,423,778 | 6912 | 1.29 | 1.20 | 1.20 | 1.08 | 1.08 |
+| `rook-42-0-1.cnf` | 297,899 | 6912 | 1.22 | 1.24 | 1.24 | 0.98 | 0.98 |
+| `exam_flat_0.04_2018_3.cnf` | 1,994,905 | 5183 | 1.19 | 1.03 | 0.70 | 1.15 | 1.70 |
+
+- **The long ones gain:** `6s281b35` 1.47 times, the two `oski` 1.2, `bvsub` 2.8.
+- **Under a second nothing can be read** on these nodes: five runs of one arm on a fresh engine
+  spread over a factor of two to four (`mul7`, plain: 0.09 to 0.37 s; `marks_a100/diag.jsonl`),
+  in every arm alike.
+- **Open:** `6s111` reads 0.80 to 0.88 here and in three other runs of this comparison, and
+  level in the five-run check (plain 2.47 to 3.09 s, marks 2.47 to 2.54 s). With both,
+  `f9idw`, `Kakuro-easy` and the two `T` formulas read 0.86 to 0.94.
+- **Eligibility.** This run let a launch keep states from 16 probes a row. `Nb44T6` then tests
+  at 17 a row, where no state has grown, and keeps none: 0.95, against 1.84 at a floor of 64.
+  At 64 the A100's 6,912 rows leave `bvsub` and `ak128` one eligible launch, the test itself:
+  1.69 and 1.01. The floor is 32: a row's budget doubles from one, so about that many probes
+  pass before a state takes sixteen. Checked on 11 of the formulas
+  (`marks_a100/ab_final_check.jsonl`): `bvsub` 2.72, `ak128` 1.34, `Nb44T6` 1.62, `6s281b35`
+  1.48.
+
+**What lost**, each measured on the RTX 4080 (`imp_spike/`):
+
+- **A static order, deepest first** (most binary-implied descendants first): more passes
+  (`sokoban` 3 to 5), no time saved.
+- **Long clauses that are binary at the current root, in the walk back:** `grs-64-64` 14.7 s to
+  41.8 s. The walk's blocks fill with deep probes.
+- **Ring 0 and the walk in one block after four ring-0 blocks without a failure:** `grs-64-64`
+  gains 12%; `sokoban` loses a quarter and `T105` a seventh.
+- **No chase after a fold of more than 4,096 literals**, measured only together with the
+  last: `Kakuro-easy` 2.2 times as fast, since its one fold then builds no clause table.
+
+**What the tests cannot see.** Nine mutants of the kernel and its launch were run against the
+suite (`marks_local/mutants.py`); eight fail it. Leaving the marks out of the call's sizing
+does not: the readout slice every sizing keeps holds them, as it holds a fold's units.
+
+**CaDiCaL already marks.** Every literal its probing assigns on the probe's decision level
+records how many units were fixed at the time (`propfixed`, `probe.cpp`, CaDiCaL 3.0.1), and a
+literal is not probed again until another unit is fixed. §6's `probe_all` arm keeps that (its
+patch changes only which literals are scheduled), so §6's CPU arm already had what marks give
+the GPU.
+
+## 8. After main's block rule (2026-12-04)
+
+Main gained the queue's block rule ([PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §13):
+a call with no budget, on a device whose long kernels no watchdog kills, launches all the sets
+one launch may take; otherwise launches follow the clock and stay near 50 ms. Rebased onto it
+(main `5888426`), a block runs in one launch, or, where a watchdog bounds the call, in the
+clock's launches, none of them folding, so no verdict moves. A budget is checked between
+blocks and sizes no launch: sized by it, launches only multiplied while the deadline still
+waited for the block (`test_a_budget_splits_no_block`). Data: `rebase_a100/`, `rebase_local/`,
+`scripts/rebase_compare.py`; harness `scripts/ab_marks.py` (plain / marks / both, best of 3).
+
+- **Athena A100, no watchdog**, §6's 173 formulas against §7's build: the failed list and the
+  root are the same on every formula and arm that finishes (`oisc` is cut by its deadline in
+  every arm, before and after), and the times are level. Over the 172 that finish: plain
+  432.2 s before and 432.0 s after, marks 401.3 and 403.8 s, both 385.6 and 380.1 s; per
+  formula 0.98 to 1.01 over those of a second or more. `test_v7` reads 0.70 with marks and 0.73
+  with both, `exam_flat` 0.85 with marks, formulas of one to two seconds on which earlier
+  builds spread as far. The engine tests pass there.
+- **RTX 4080 under WSL, which reports a watchdog**, §7's 16 formulas, the clock's launches
+  against a block a launch (`GPAP_QUEUE_WATCHDOG=0`, what the branch ran before): the same
+  results; plain 0.98 and marks 0.99 (geometric means over the formulas of a second or more);
+  kept states 0.82, 109.0 s to 128.5 s in all: `Nb44T6` 0.28, `bvsub` 0.72, `T105` 0.72,
+  `ak128` 0.76. A launch keeps states only where a row takes 32 of its probes (§7,
+  "Eligibility"), and the clock's launches rarely hold that many. Open: a stop inside the kernel
+  (issue 94) would let such a device take long launches again.

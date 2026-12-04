@@ -76,7 +76,10 @@ formula per call, so pass clauses in batches ([ENGINE.md](ENGINE.md) §3).
 (`gpap_probe_fixpoint`, the loop the C++ face shares): every free literal probed, the negation of
 each failed one folded in, until no free literal fails. It returns a `FixpointResult`: the
 `failed` literals in the order found, their `units`, the probes, passes and folds, and
-`exhausted` when the fixpoint was reached. Afterwards the probe's baseline is the fixpoint's
+`exhausted` when the fixpoint was reached. `marked` counts the probes answered without a
+propagation, because another probe had already shown the literal cannot fail; rows race for
+those, so it varies from run to run, as `launches` does on a GPU whose kernel watchdog sizes
+launches by the clock. Afterwards the probe's baseline is the fixpoint's
 root. The root is unique, and the failed list is a function of the formula: the same on every
 device and batch, unless the budget cuts the call ([ENGINE.md](ENGINE.md) §3).
 

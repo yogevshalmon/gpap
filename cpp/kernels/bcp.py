@@ -46,6 +46,9 @@ Memory ordering under WAVE (the scalar kernels have no atomics and are not touch
     own variable's bits.
   * The queue's job counter is the one atomic rows share. It keeps acq_rel, which costs nothing
     once per job; the barrier after a job's restores is what orders them before the next job.
+  * The probe kernel's marks are the one buffer a row reads while other rows write it. A stale
+    read is harmless there, but a branch must see one value in every thread
+    (`_bcp_probe_kernel` says how).
 Remove a barrier and the tests still pass on most runs, while a lost bit gives a wrong answer.
 So a change here gets the identity tests run many times over, on more than one GPU.
 
@@ -619,6 +622,194 @@ def _bcp_queue_kernel(
     tl.store(rowsum_ptr + k * 3, sum_ops)
     tl.store(rowsum_ptr + k * 3 + 1, sum_props)
     tl.store(rowsum_ptr + k * 3 + 2, sum_decs)
+
+
+@triton.jit
+def _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, occ_mid_ptr,
+                 occ_cls_ptr, tail, M, NW, W: tl.constexpr):
+    """Put a row back at the baseline from its trail: the two restores of a queued job, and the
+    barrier that orders their vector stores before the next loads of the same words."""
+    _clean_packed(st_row, init_ptr, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr, tail, M, W)
+    _clean_bitmap(ab_row, ab_init_ptr, trail_row, tail, NW, W)
+    tl.debug_barrier()
+
+
+@triton.jit
+def _propagate_any(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+                   head, tail, conflict, nops, TRAIL_CAP,
+                   SHIFT: tl.constexpr, WAVE: tl.constexpr, W: tl.constexpr):
+    """The kernel's own propagate, wave or scalar."""
+    if WAVE:
+        head, tail, conflict, nops = _wave_propagate(
+            st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+            head, tail, conflict, nops, TRAIL_CAP, SHIFT, W)
+    else:
+        head, tail, conflict, nops = _propagate(
+            st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+            head, tail, conflict, nops, TRAIL_CAP, SHIFT)
+    return head, tail, conflict, nops
+
+
+@triton.jit
+def _bcp_probe_kernel(
+    st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
+    ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
+    lit_ptr,       # (N_JOBS,) int32 literal indices: one probe per job, each free at the baseline
+    occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+    init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the baseline the
+    ab_init_ptr,   #   two restores read
+    trail_ptr,     # (R, TRAIL_CAP) int32 workspace
+    next_ptr,      # (1,) int32 the next job to take; zero at launch
+    verdict_ptr,   # (N_JOBS,) int8 out: 1 = the literal fails from the baseline; 0 = it does not,
+                   #   shown by a propagation; 2 = it does not, shown by a mark
+    rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, probes run.
+                   #   Its first word is the row's scratch while the launch runs.
+    mark_ptr,      # (2N,) int32 in/out, shared by the rows: VER at a literal that was true in a
+                   #   state that did not conflict, so it does not fail from this baseline
+    M, NW, TRAIL_CAP, N_JOBS,
+    VER,           # the baseline's version: marks of an older one read as no mark
+    KEEP_FROM,     # rows from this one on may keep their state; the rows before it start every
+                   #   probe from the baseline (0 = every row keeps, R = none does)
+    SHIFT: tl.constexpr,
+    WAVE: tl.constexpr,
+    W: tl.constexpr,
+):
+    """Width-1 probes for the failed-literal fixpoint (cpp/src/fixpoint.cpp): N_JOBS literals over
+    R rows, one launch, each literal's verdict exact. Two things make a probe cost less than a
+    queued job (_bcp_queue_kernel) of one literal, and neither changes a verdict:
+
+    MARKS. A literal that is true in a state which did not conflict cannot fail: unit
+    propagation from it alone derives a subset of that state. So a row that ends a propagation
+    without a conflict stamps VER on every literal it added to its trail, and a row about to
+    probe a stamped literal answers 2 and takes the next job. Marks are shared and unordered
+    between rows: a row that misses a stamp probes a literal it could have skipped, and a stamp
+    is only ever written for a literal that is known not to fail, so a race loses time, never a
+    verdict. A fold moves the baseline and the host moves VER with it.
+
+    KEPT STATES. A row keeps the state of its last probe and sets the next literal on top of it,
+    for as many probes as its budget allows, so what several probes imply in common is
+    propagated once. The state is the baseline plus literals that were set one after another
+    without a conflict, so every literal in it is marked. What a verdict needs:
+      * no conflict on top of a kept state: the literal does not fail (the argument above);
+      * a conflict on top of a kept state says nothing about the literal alone, so the row
+        restores itself and probes it again from the baseline, which is exact;
+      * a literal whose negation is true in the kept state cannot be set on it: the row
+        restores itself first and probes it from the baseline.
+    A budget of one is a probe from the baseline, restored when the next job comes, and a row
+    below KEEP_FROM stays there. In a row that keeps states, a state that used its whole budget
+    without a conflict doubles the budget, and one that conflicts sets it back to one and
+    doubles the number of clean states the row waits for before it grows again: where states
+    clash, a row probes from the baseline nearly always, and where they do not, it soon keeps
+    one state for the launch. Both kinds of row take jobs from the one queue, so a launch with
+    some of each measures them on the same literals (the row sums say what each walked).
+
+    Every row is at the baseline when the launch ends. The row's kept state is its trail: the
+    bound on one job's trail (gpap_trail_cap) holds for it, since both are one consistent
+    assignment and the wave that conflicts.
+
+    Memory order (the rules at the top of this file): the packed words and the bitmap are the
+    row's own, read after the barrier that ends a propagation or a restore. The mark is the one
+    word another program writes while this one reads it, and a scalar load runs in every
+    thread: thread 0's value goes through the row's scratch word and a barrier, so the whole
+    warp branches on one value. Load the mark straight into the branch and the threads of a
+    row can disagree on which job they are running."""
+    k = tl.program_id(0).to(tl.int64)
+    st_row = st_ptr + k * M
+    ab_row = ab_ptr + k * NW
+    trail_row = trail_ptr + k * TRAIL_CAP
+    scratch = rowsum_ptr + k * 3
+    lanes = tl.arange(0, W)
+    sum_ops = k * 0
+    sum_props = k * 0
+    sum_run = k * 0
+    tail = M * 0                      # the kept state: the literals on the row's trail,
+    head = M * 0                      #   how many of them are propagated,
+    taken = M * 0                     #   and the probes it has taken (0 = the row is at the baseline)
+    budget = M * 0 + 1                # probes a state may take
+    penalty = M * 0                   # clean states to wait for after a conflict, and those left
+    wait = M * 0
+    job = tl.atomic_add(next_ptr, 1).to(tl.int64)
+    while job < N_JOBS:
+        lit = tl.load(lit_ptr + job)
+        tl.store(scratch, tl.load(mark_ptr + lit).to(tl.int64))
+        tl.debug_barrier()
+        if tl.load(scratch) == VER:
+            tl.store(verdict_ptr + job, (lit * 0 + 2).to(tl.int8))
+        else:
+            w = tl.load(ab_row + (lit >> 5))
+            spent = taken >= budget
+            if (taken > 0) & (spent | ((w & (1 << ((lit ^ 1) & 31))) != 0)):
+                # The state has taken its budget, or holds the literal's negation: back to the
+                # baseline, where the literal is free.
+                if spent & (k >= KEEP_FROM):
+                    if wait > 0:
+                        wait -= 1
+                    else:
+                        budget = tl.minimum(budget * 2, 1 << 24)
+                sum_props += tail
+                _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr,
+                             occ_mid_ptr, occ_cls_ptr, tail, M, NW, W)
+                tail = tail * 0
+                head = head * 0
+                taken = taken * 0
+            # One propagation site, so the wave kernel has its two barriers once: a conflict on
+            # a kept state says nothing about the literal alone, and the loop runs once more,
+            # from the baseline, where a conflict is the literal's own.
+            fails = M * 0
+            base = tail                              # the state's literals before this probe
+            again = M * 0 + 1
+            while again != 0:
+                again = again * 0
+                base = tail
+                w = tl.load(ab_row + (lit >> 5))
+                if (w & (1 << (lit & 31))) == 0:     # else the kept state already holds it
+                    tl.store(ab_row + (lit >> 5), w | (1 << (lit & 31)))
+                    tl.store(trail_row + tail, lit)
+                    tail += 1
+                conflict = M * 0
+                nops = M * 0
+                head, tail, conflict, nops = _propagate_any(
+                    st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+                    head, tail, conflict, nops, TRAIL_CAP, SHIFT, WAVE, W)
+                sum_ops += nops
+                if conflict != 0:
+                    on_state = taken
+                    sum_props += tail
+                    _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr,
+                                 occ_mid_ptr, occ_cls_ptr, tail, M, NW, W)
+                    tail = tail * 0
+                    head = head * 0
+                    taken = taken * 0
+                    if on_state > 0:
+                        # And the row's budget goes back to one, for longer each time.
+                        budget = budget * 0 + 1
+                        penalty = tl.minimum(tl.maximum(penalty * 2, 8), 1 << 20)
+                        wait = penalty
+                        again = again + 1
+                    else:
+                        fails = fails + 1
+            sum_run += 1
+            if fails == 0:
+                # The state did not conflict: what this probe added to it cannot fail either.
+                # A literal on many trails is stamped once, not once a trail: a load of a word
+                # that already holds VER costs less than another store of it.
+                t = base
+                while t < tail:
+                    m = t + lanes < tail
+                    lits = tl.load(trail_row + t + lanes, mask=m, other=0)
+                    old = tl.load(mark_ptr + lits, mask=m, other=0)
+                    tl.store(mark_ptr + lits, lits * 0 + VER, mask=m & (old != VER))
+                    t += W
+                taken += 1
+            tl.store(verdict_ptr + job, fails.to(tl.int8))
+        job = tl.atomic_add(next_ptr, 1).to(tl.int64)
+    if tail > 0:                      # the last state: every row leaves at the baseline
+        sum_props += tail
+        _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, occ_mid_ptr,
+                     occ_cls_ptr, tail, M, NW, W)
+    tl.store(rowsum_ptr + k * 3, sum_ops)
+    tl.store(rowsum_ptr + k * 3 + 1, sum_props)
+    tl.store(rowsum_ptr + k * 3 + 2, sum_run)
 
 
 @triton.jit

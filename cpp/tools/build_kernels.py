@@ -128,6 +128,15 @@ def kernel_specs():
     # — a fold's rewrite of the queued rows (QueuedCall::fold). It reads no packed word's split,
     # so one binary serves both shifts. Appended last, for the same reason.
     out.append(("rebase", "bcp", "_bcp_rebase_kernel", [_PTR_I32] * 9 + ["i32"] * 2 + [WAVE_W], 1))
+    for shift in SHIFTS:
+        for wave in (0, 1):
+            # _bcp_probe_kernel(st, ab, lit, occ_off, occ_mid, occ_cls, init, ab_init, trail,
+            # next, verdict, rowsum, mark, M, NW, TRAIL_CAP, N_JOBS, VER, KEEP_FROM, SHIFT, WAVE, W)
+            # — the fixpoint's width-1 probes, with marks and kept states (QueuedCall::
+            # launch_probes). Appended last, for the same reason.
+            out.append((f"probe.s{shift}.w{wave}", "bcp", "_bcp_probe_kernel",
+                        [_PTR_I32] * 10 + [_PTR_I8, _PTR_I64, _PTR_I32] + ["i32"] * 6
+                        + [shift, wave, WAVE_W], 1))
     return out
 
 
