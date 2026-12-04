@@ -1,6 +1,6 @@
 /* GPAP's BCP kernels in OpenCL C: the fixpoint kernels of bcp.py (scalar and WAVE, plain and
- * CLEAN) and the support kernels of helpers.py, for a GPU library that cannot load Triton's
- * binaries.
+ * CLEAN), its queue and the fold's rebase, and the support kernels of helpers.py, for a GPU
+ * library that cannot load Triton's binaries.
  *
  * BUILD INPUT: CMake embeds this file in libgpap as a string; the OpenCL plug
  * (cpp/src/gpu_opencl.cpp) compiles it on the device at first use.
@@ -51,7 +51,8 @@
  *
  * Plain OpenCL C 1.2 with no vendor extension, and one host macro, GPAP_PIECES, which defaults
  * to one piece, so the same file runs under libgpap's OpenCL plug, under another host's loader
- * and on a CPU implementation. Not ported: the trajectory (sampling) kernel. */
+ * and on a CPU implementation. Not ported: the trajectory (sampling) kernel, and the probe
+ * kernel, the fixpoint's marks and kept states. */
 
 #define GPAP_PRM_N0 0
 #define GPAP_PRM_N1 1
@@ -796,6 +797,32 @@ GPAP_QUEUE_KERNEL(gpap_queue_s16_w0, 16)
 GPAP_QUEUE_KERNEL(gpap_queue_s8_w0, 8)
 GPAP_QUEUE_WAVE_KERNEL(gpap_queue_s16_w1, 16)
 GPAP_QUEUE_WAVE_KERNEL(gpap_queue_s8_w1, 8)
+
+/* bcp.py::_bcp_rebase_kernel: after a fold (QueuedCall::fold) move row k from the old baseline
+ * to the new one, `init` and `ab_init`, by the queue's restore run with the fold's trail: the
+ * packed words in its literals' long occurrence lists and the bitmap words of its literals,
+ * which are all the two baselines differ in. The fold's trail is row 0 of `trail` and its
+ * length tail[0], left there by the fold, so the host does not wait for it. A work group of
+ * GPAP_WAVE_W lanes per row, every lane at gpap_wave_clean's barrier.
+ * Extent: (rows). Scalars: M, NW. */
+__kernel GPAP_WAVE_GROUP
+void gpap_rebase(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),
+                 GPAP_ROW_PARAMS(trail), __global const int *tail, __global const int *occ_off,
+                 __global const int *occ_mid, __global const int *occ_cls,
+                 __global const uint *init, __global const uint *ab_init)
+{
+    __local int seg_s[GPAP_WAVE_W];
+    GPAP_STATE_ROWS
+    const long k = (long)get_global_id(0) / GPAP_WAVE_W;
+    if (k >= prm[GPAP_PRM_N0]) return;              /* a whole group, or none of it */
+    const long M = prm[GPAP_PRM_ARG + 0];
+    const long NW = prm[GPAP_PRM_ARG + 1];
+    const int n = tail[0];
+    __global const int *fold = (__global const int *)gpap_row(&trail, 0, 0);   /* piece 0 */
+    gpap_wave_clean(gpap_row(&st, k, M), init, fold, occ_off, occ_mid, occ_cls, seg_s, n, M);
+    gpap_clean_bitmap(gpap_row(&ab, k, NW), ab_init, fold, n, NW, (int)get_local_id(0),
+                      GPAP_WAVE_W);
+}
 
 /* ------------------------------------------------------------------ support kernels */
 

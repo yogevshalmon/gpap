@@ -61,6 +61,63 @@ def random_assumptions(rng, nv, n, wmin=0, wmax=4):
             for _ in range(n)]
 
 
+def planted_model(rng, nv):
+    """A random model of variables 1..nv, as {v: bool}."""
+    return {v: rng.random() < 0.5 for v in range(1, nv + 1)}
+
+
+def planted_clauses(rng, nv, n, lens, model, among=None):
+    """`n` random clauses of the given lengths over `among` (default every variable), each
+    satisfied by `model`."""
+    among = list(among) if among is not None else list(range(1, nv + 1))
+    out = []
+    while len(out) < n:
+        vs = rng.sample(among, rng.choice(lens))
+        c = [v if rng.random() < 0.5 else -v for v in vs]
+        if any((lit > 0) == model[abs(lit)] for lit in c):
+            out.append(c)
+    return out
+
+
+def failed_chain(rng, links, noise):
+    """A chain of failed literals no single round finds more than one link of: p_0 fails at the
+    root, and p_i fails only once ~p_{i-1} holds, through (p_{i-1} | ~p_i | q_i) and
+    (p_{i-1} | ~p_i | ~q_i). The variables are shuffled, so a pass in index order does not
+    follow the chain by luck, and `noise` planted clauses on other variables surround it (on
+    the chain's own they would let a link fail early, through another path)."""
+    nv = 2 * links + 40
+    perm = list(range(1, nv + 1))
+    rng.shuffle(perm)
+    p = perm[:links]
+    q = perm[links:2 * links]
+    clauses = [[-p[0], q[0]], [-p[0], -q[0]]]
+    for i in range(1, links):
+        clauses += [[p[i - 1], -p[i], q[i]], [p[i - 1], -p[i], -q[i]]]
+    model = planted_model(rng, nv)
+    for v in p:
+        model[v] = False
+    clauses += planted_clauses(rng, nv, noise, [2, 3, 4], model, among=perm[2 * links:])
+    rng.shuffle(clauses)
+    return nv, clauses, p
+
+
+def deep_fold(rng):
+    """A formula one fold settles almost entirely: ~x1 forces x2 .. x120 through binary clauses,
+    and every long clause holds the negation of one of them, so the fold's trail reaches every
+    packed word (the rebase's streaming branch)."""
+    n = 120
+    clauses = [[-1, 121], [-1, -121]]                  # x1 fails at the root
+    clauses += [[1, 2]] + [[-i, i + 1] for i in range(2, n)]
+    model = {v: True for v in range(1, 200)}
+    model[1] = False
+    for _ in range(400):
+        a, b = rng.sample(range(2, n + 1), 2)
+        c = rng.randrange(n + 2, 200)
+        clauses.append([-a, b, c if rng.random() < 0.5 else -c])
+    clauses += planted_clauses(rng, 199, 200, [3], model)
+    return 199, clauses
+
+
 def decision_matrix(sets):
     """Assumption sets -> the engine's (n, L) int64 literal-index matrix, padded with -1."""
     L = max(1, max((len(s) for s in sets), default=1))
