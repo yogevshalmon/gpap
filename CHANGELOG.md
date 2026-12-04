@@ -47,8 +47,10 @@ change does not.
   a function of the formula, the same on every device, batch and memory limit unless a budget
   cuts the call. C++
   `Prober::fixpoint`, Python `LiteralProbe.fixpoint`; `gpap_probe_fixpoint_stats_get` reports
-  passes and folds. On OpenCL it runs in chunks until the kernel is ported. Additive ABI, same
-  soname.
+  passes and folds. On OpenCL it folds on the queue's rows too (the `rebase` kernel is in
+  `bcp.cl`), three times as fast as in chunks there, without the marks and kept states below
+  ([docs/findings/FIXPOINT_FINDINGS.md](docs/findings/FIXPOINT_FINDINGS.md) §9). Additive ABI,
+  same soname.
 - The fixpoint's probes mark and keep states (a new probe kernel, CUDA): a literal that was true
   in a state which did not conflict is not probed again at that root, and in a pass a row sets
   the next literal on the state it already has, where each call's own test launch shows that

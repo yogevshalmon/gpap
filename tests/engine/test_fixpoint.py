@@ -6,7 +6,6 @@ gpap_assume_units, repeat) and, on small formulas, the pure-Python reference BCP
 fail depends on the schedule, so the failed list is checked for what it must be (entailed, and
 nothing left to fail), never against a list.
 """
-import os
 import random
 
 import numpy as np
@@ -15,14 +14,15 @@ import pytest
 from gpap.engine import _core
 from gpap.engine.probe import LiteralProbe, ProbeBudget
 from tests.reference.bcp import ref_bcp
+from tests.support import deep_fold, failed_chain, planted_clauses, planted_model, use_backend
 
 pytestmark = pytest.mark.engine
 
-#: The fixpoint folds on the queue's rows, with marks and kept states, only where the plug has
-#: the rebase and probe kernels. The OpenCL plug has neither yet and runs it in chunks
-#: (docs/OPENCL.md): the same results, and nothing for these tests to look at.
-ON_OPENCL = os.environ.get("GPAP_BACKEND", "cuda") == "opencl"
-queue_only = pytest.mark.skipif(ON_OPENCL, reason="the fixpoint runs in chunks on OpenCL")
+#: Marks and kept states run on the probe kernel, which only the CUDA plug has. The OpenCL plug
+#: folds on the queue's rows too (the rebase kernel) and runs a queued job a literal
+#: (docs/OPENCL.md): the same results, and no marks for these tests to look at. A marks test
+#: that asserts answers alone runs on both.
+marks_only = pytest.mark.cuda_only
 
 
 @pytest.fixture(autouse=True)
@@ -39,45 +39,6 @@ def _no_limit(monkeypatch):
 
 def _engine(nv, clauses, **kw):
     return _core.Engine(_core.Formula.from_clauses(nv, clauses), **kw)
-
-
-def _model(rng, nv):
-    return {v: rng.random() < 0.5 for v in range(1, nv + 1)}
-
-
-def _planted(rng, nv, n, lens, model, among=None):
-    """`n` random clauses of the given lengths over `among` (default every variable), each
-    satisfied by `model`."""
-    among = list(among) if among is not None else list(range(1, nv + 1))
-    out = []
-    while len(out) < n:
-        vs = rng.sample(among, rng.choice(lens))
-        c = [v if rng.random() < 0.5 else -v for v in vs]
-        if any((lit > 0) == model[abs(lit)] for lit in c):
-            out.append(c)
-    return out
-
-
-def _chain(rng, links, noise):
-    """A chain of failed literals no single round finds more than one link of: p_0 fails at the
-    root, and p_i fails only once ~p_{i-1} holds, through (p_{i-1} | ~p_i | q_i) and
-    (p_{i-1} | ~p_i | ~q_i). The variables are shuffled, so a pass in index order does not
-    follow the chain by luck, and `noise` planted clauses on other variables surround it (on
-    the chain's own they would let a link fail early, through another path)."""
-    nv = 2 * links + 40
-    perm = list(range(1, nv + 1))
-    rng.shuffle(perm)
-    p = perm[:links]
-    q = perm[links:2 * links]
-    clauses = [[-p[0], q[0]], [-p[0], -q[0]]]
-    for i in range(1, links):
-        clauses += [[p[i - 1], -p[i], q[i]], [p[i - 1], -p[i], -q[i]]]
-    model = _model(rng, nv)
-    for v in p:
-        model[v] = False
-    clauses += _planted(rng, nv, noise, [2, 3, 4], model, among=perm[2 * links:])
-    rng.shuffle(clauses)
-    return nv, clauses, p
 
 
 def _rounds_root(nv, clauses, **kw):
@@ -140,8 +101,9 @@ def test_the_root_is_the_one_todays_rounds_reach(seed):
     chunks."""
     rng = random.Random(seed)
     nv = rng.choice([60, 120, 300])
-    model = _model(rng, nv)
-    clauses = _planted(rng, nv, int(nv * rng.choice([2.0, 3.0, 4.0])), [2, 2, 3, 3, 4], model)
+    model = planted_model(rng, nv)
+    clauses = planted_clauses(rng, nv, int(nv * rng.choice([2.0, 3.0, 4.0])), [2, 2, 3, 3, 4],
+                              model)
     want, _ = _rounds_root(nv, clauses)
     for kw in ({"batch": 16}, {}):
         e, rec = _fixpoint(nv, clauses, **kw)
@@ -149,14 +111,13 @@ def test_the_root_is_the_one_todays_rounds_reach(seed):
         assert np.array_equal(_root(e), want), kw
 
 
-@queue_only
 def test_a_formula_without_long_clauses_folds_on_the_queue():
-    """A 2-CNF has no packed words (M = 0): a fold moves only the bitmap, and the root is still
-    the rounds' root, on the queue."""
+    """A 2-CNF has no packed words (M = 0): a fold moves only the bitmap, so every queued row's
+    assignment ends as the root, and the root is still the rounds' root, on the queue."""
     rng = random.Random(21)
     nv = 300
-    model = _model(rng, nv)
-    clauses = _planted(rng, nv, 700, [2], model)
+    model = planted_model(rng, nv)
+    clauses = planted_clauses(rng, nv, 700, [2], model)
     for v in rng.sample(range(1, nv + 1), 30):          # make some literal fail: v -> w, v -> ~w
         w = rng.choice([u for u in range(1, nv + 1) if u != v])
         lit = v if not model[v] else -v                  # false in the model, so it may fail
@@ -165,6 +126,8 @@ def test_a_formula_without_long_clauses_folds_on_the_queue():
     e, rec = _fixpoint(nv, clauses, batch=16)
     assert e.num_long == 0 and rec["folds"] >= 1 and e.queue_stats()[0] > 0
     assert np.array_equal(_root(e), want)
+    rows = e.rows_assignment(np.arange(e.K, dtype=np.int32))
+    assert all(np.array_equal(row, want) for row in rows), "a row's bitmap is not at the baseline"
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -173,8 +136,8 @@ def test_the_root_is_the_python_references(seed):
     shares no code with the engine."""
     rng = random.Random(100 + seed)
     nv = 24
-    model = _model(rng, nv)
-    clauses = _planted(rng, nv, 70, [2, 3, 3], model)
+    model = planted_model(rng, nv)
+    clauses = planted_clauses(rng, nv, 70, [2, 3, 3], model)
     want = _ref_root(nv, clauses)
     e, rec = _fixpoint(nv, clauses, batch=4)
     assert _as_set(_root(e)) == want
@@ -186,7 +149,7 @@ def test_a_chain_is_followed_without_a_round_per_link():
     one pass and verified by a second, where today's loop needs a round per link. The root is
     the rounds' root."""
     rng = random.Random(7)
-    nv, clauses, p = _chain(rng, links=40, noise=300)
+    nv, clauses, p = failed_chain(rng, links=40, noise=300)
     want, rounds = _rounds_root(nv, clauses)
     assert rounds > 40, "precondition: the chain takes a round per link"
     e, rec = _fixpoint(nv, clauses, batch=16)
@@ -204,7 +167,7 @@ def test_every_failed_literal_is_entailed_and_none_is_left():
     probing every literal still free from that root finds no conflict. The stats say what was
     done: total = probed, conflicts = failed literals, launches counted."""
     rng = random.Random(3)
-    nv, clauses, _ = _chain(rng, links=12, noise=200)
+    nv, clauses, _ = failed_chain(rng, links=12, noise=200)
     e, rec = _fixpoint(nv, clauses, batch=8)
     root = _as_set(_root(e))
     assert len(rec["failed"]) > 0
@@ -220,7 +183,7 @@ def test_every_failed_literal_is_entailed_and_none_is_left():
 def test_the_failed_literals_are_each_listed_once():
     """A literal fails at most once: its variable is settled by the fold that follows."""
     rng = random.Random(11)
-    nv, clauses, _ = _chain(rng, links=25, noise=250)
+    nv, clauses, _ = failed_chain(rng, links=25, noise=250)
     for kw in ({"batch": 16}, {}):
         _, rec = _fixpoint(nv, clauses, **kw)
         failed = [int(x) for x in rec["failed"]]
@@ -254,7 +217,7 @@ def test_a_work_budget_stops_it_with_sound_units():
     claim the fixpoint, and every unit it found is entailed: it is at the root of the whole
     fixpoint, which today's rounds reach."""
     rng = random.Random(5)
-    nv, clauses, _ = _chain(rng, links=30, noise=200)
+    nv, clauses, _ = failed_chain(rng, links=30, noise=200)
     e, rec = _fixpoint(nv, clauses, batch=8, max_tuples=40)
     assert rec["stop"] == "max_tuples" and not rec["exhausted"], rec
     assert rec["probed"] <= 40 and len(rec["failed"]) > 0
@@ -268,19 +231,18 @@ def test_a_deadline_stops_it_between_blocks():
     """The deadline is checked between blocks, never inside one: a deadline already past
     stops the call before its first block, and it claims no fixpoint."""
     rng = random.Random(6)
-    nv, clauses, _ = _chain(rng, links=30, noise=200)
+    nv, clauses, _ = failed_chain(rng, links=30, noise=200)
     _, rec = _fixpoint(nv, clauses, batch=8, seconds=1e-9)
     assert rec["stop"] == "deadline" and not rec["exhausted"], rec
 
 
-@queue_only
 def test_a_budget_splits_no_block(monkeypatch):
     """A deadline is checked between blocks, so it sizes no launch: with no watchdog, a call
     under a budget it never reaches runs a block a launch, the same launches as a call with no
     budget, where launches sized by the clock would only add launches."""
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
     rng = random.Random(14)
-    nv, clauses, _ = _chain(rng, links=30, noise=400)
+    nv, clauses, _ = failed_chain(rng, links=30, noise=400)
     a = _fixpoint(nv, clauses, batch=4)[1]
     b = _fixpoint(nv, clauses, batch=4, seconds=3600.0)[1]
     assert np.array_equal(a["failed"], b["failed"])
@@ -294,7 +256,7 @@ def test_chunks_reach_the_same_root(monkeypatch, env):
     """Where the queue is off (GPAP_QUEUE=0, or GPAP_CLEAN=0, whose queued rows could not restore
     themselves) the same schedule runs in chunks, folding with gpap_assume_units: same root."""
     rng = random.Random(9)
-    nv, clauses, _ = _chain(rng, links=20, noise=300)
+    nv, clauses, _ = failed_chain(rng, links=20, noise=300)
     want, _ = _rounds_root(nv, clauses)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
@@ -306,10 +268,10 @@ def test_chunks_reach_the_same_root(monkeypatch, env):
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 def test_a_pinned_kernel_reaches_the_same_root(mode):
     rng = random.Random(10)
-    nv, clauses, _ = _chain(rng, links=20, noise=300)
+    nv, clauses, _ = failed_chain(rng, links=20, noise=300)
     want, _ = _rounds_root(nv, clauses)
     e, rec = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=16)
-    assert ON_OPENCL or e.queue_stats()[0] > 0, "the call did not run on the queue"
+    assert e.queue_stats()[0] > 0, "the call did not run on the queue"
     assert np.array_equal(_root(e), want)
 
 
@@ -321,19 +283,43 @@ def test_the_failed_list_is_the_same_on_any_rows(monkeypatch, seed):
     launches (a watchdog's rule, which splits a block across launches), and in chunks of 8 or
     of what fits."""
     rng = random.Random(12 + seed)
-    nv, clauses, _ = _chain(rng, links=30, noise=400)
+    nv, clauses, _ = failed_chain(rng, links=30, noise=400)
     runs = []
     for watchdog in ("0", "1"):
         monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", watchdog)
         runs += [_fixpoint(nv, clauses, **kw)[1] for kw in ({"batch": 4}, {"batch": 64}, {})]
-    if not ON_OPENCL:                      # the clock's first launch is the chunk: more launches
-        assert runs[3]["launches"] > runs[0]["launches"]
+    assert runs[3]["launches"] > runs[0]["launches"]  # the clock's first launch is the chunk
     monkeypatch.setenv("GPAP_QUEUE", "0")
     runs += [_fixpoint(nv, clauses, **kw)[1] for kw in ({"batch": 8}, {})]
     a = runs[0]
     for b in runs[1:]:
         assert np.array_equal(a["failed"], b["failed"])
         assert (a["probed"], a["folds"], a["passes"]) == (b["probed"], b["folds"], b["passes"])
+
+
+@pytest.mark.gpu
+@pytest.mark.opencl
+@pytest.mark.parametrize("which", ["chain", "deep"])
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_opencl_folds_on_the_queue_and_fails_what_cuda_fails(mode, which):
+    """The OpenCL plug has the rebase kernel and no probe kernel: there the fixpoint folds on the
+    queue's rows with a queued job a literal, where CUDA marks and keeps states. Its blocks are
+    fixed counts, so the failed literals in order, the schedule's counts and the root are CUDA's,
+    on a chain of folds and on a fold that takes the rebase's streaming branch, with either
+    kernel pinned."""
+    rng = random.Random(16)
+    nv, clauses = failed_chain(rng, links=20, noise=300)[:2] if which == "chain" else deep_fold(rng)
+    runs = {}
+    for backend in ("cuda", "opencl"):
+        with use_backend(backend):
+            e, rec = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=16)
+            runs[backend] = rec, _root(e), e.queue_stats()[0]
+    (a, root_a, queued_a), (b, root_b, queued_b) = runs["cuda"], runs["opencl"]
+    assert queued_a > 0 and queued_b > 0 and b["folds"] >= 1, (queued_a, queued_b, b)
+    assert np.array_equal(a["failed"], b["failed"])
+    counts = ("probed", "folds", "passes", "chased")
+    assert [a[k] for k in counts] == [b[k] for k in counts], (a, b)
+    assert np.array_equal(root_a, root_b)
 
 
 # ------------------------------------------------- marks and kept states: time, no verdict
@@ -364,7 +350,7 @@ def _hub(roots, cone):
     return roots + 1 + cone, clauses
 
 
-@queue_only
+@marks_only
 def test_a_mark_answers_a_literal_another_probe_implied(monkeypatch):
     """A probe that does not conflict marks every literal it made true, and a marked literal is
     answered without a propagation: on one row, in index order, the probe of a_1 answers a_2 to
@@ -379,7 +365,6 @@ def test_a_mark_answers_a_literal_another_probe_implied(monkeypatch):
     assert np.array_equal(_root(e), _root(e0)) and rec["probed"] == rec0["probed"]
 
 
-@queue_only
 def test_a_probe_that_conflicts_marks_nothing(monkeypatch):
     """x forces y, and y fails on its own, so x fails too, and its trail holds y. A probe that
     conflicts marks nothing: marked from x's trail, y would be answered "does not fail" in the
@@ -400,7 +385,6 @@ def test_a_probe_that_conflicts_marks_nothing(monkeypatch):
     assert np.array_equal(_root(e), _root(e0))
 
 
-@queue_only
 def test_a_conflict_on_a_kept_state_is_not_the_literals_own():
     """A row that keeps its state sets the next literal on top of it, and a conflict there says
     nothing about the literal alone: it is probed again from the baseline. Here y conflicts
@@ -415,7 +399,7 @@ def test_a_conflict_on_a_kept_state_is_not_the_literals_own():
     assert np.array_equal(_root(e), want)
 
 
-@queue_only
+@marks_only
 def test_kept_states_propagate_what_probes_share_once(monkeypatch):
     """40,000 literals each force the same 50: probed one by one from the baseline, each
     propagates them again; a row that keeps its state propagates them once per state. The
@@ -432,6 +416,7 @@ def test_kept_states_propagate_what_probes_share_once(monkeypatch):
     assert np.array_equal(_root(e), _root(e0))
 
 
+@marks_only
 @pytest.mark.parametrize("env", [{"GPAP_MARKS": "0"}, {"GPAP_PACK": "0"}])
 @pytest.mark.parametrize("seed", range(4))
 def test_marks_and_kept_states_change_no_result(monkeypatch, env, seed):
@@ -440,9 +425,9 @@ def test_marks_and_kept_states_change_no_result(monkeypatch, env, seed):
     chain with noise and on a random formula, with rows few enough that states are kept."""
     rng = random.Random(40 + seed)
     nv = 200
-    model = _model(rng, nv)
-    formulas = [_chain(rng, links=30, noise=400)[:2],
-                (nv, _planted(rng, nv, 500, [2, 3], model))]
+    model = planted_model(rng, nv)
+    formulas = [failed_chain(rng, links=30, noise=400)[:2],
+                (nv, planted_clauses(rng, nv, 500, [2, 3], model))]
     runs = [_fixpoint(n, c, batch=2) for n, c in formulas]
     for k, v in env.items():
         monkeypatch.setenv(k, v)
@@ -455,35 +440,18 @@ def test_marks_and_kept_states_change_no_result(monkeypatch, env, seed):
 
 # -------------------------------------------------------------------- the engine afterwards
 
-def _deep_fold(rng):
-    """A formula one fold settles almost entirely: ~x1 forces x2 .. x120 through binary clauses,
-    and every long clause holds the negation of one of them, so the fold's trail reaches every
-    packed word (the rebase's streaming branch)."""
-    n = 120
-    clauses = [[-1, 121], [-1, -121]]                  # x1 fails at the root
-    clauses += [[1, 2]] + [[-i, i + 1] for i in range(2, n)]
-    model = {v: True for v in range(1, 200)}
-    model[1] = False
-    for _ in range(400):
-        a, b = rng.sample(range(2, n + 1), 2)
-        c = rng.randrange(n + 2, 200)
-        clauses.append([-a, b, c if rng.random() < 0.5 else -c])
-    clauses += _planted(rng, 199, 200, [3], model)
-    return 199, clauses
-
-
-@queue_only
 @pytest.mark.parametrize("which", ["chain", "deep"])
 def test_every_queued_row_is_at_the_new_baseline(which):
     """After folds on the queue, every one of the call's rows holds the new baseline's packed
-    words: the rebase rewrote exactly what each fold changed. Compared against an engine that
-    reached the same root by gpap_assume_units and a reset (a broadcast), word for word, with a
-    shallow chain of folds and with one fold deep enough to take the streaming branch."""
+    words and bitmap: the rebase rewrote exactly what each fold changed. Compared against an
+    engine that reached the same root by gpap_assume_units and a reset (a broadcast), word for
+    word, with a shallow chain of folds and with one fold deep enough to take the streaming
+    branch."""
     rng = random.Random(13)
     if which == "chain":
-        nv, clauses, _ = _chain(rng, links=20, noise=300)
+        nv, clauses, _ = failed_chain(rng, links=20, noise=300)
     else:
-        nv, clauses = _deep_fold(rng)
+        nv, clauses = deep_fold(rng)
     e, rec = _fixpoint(nv, clauses, batch=16)
     assert rec["folds"] >= 1 and e.queue_stats()[0] > 0
     root = e.flushed_assignment()
@@ -495,13 +463,15 @@ def test_every_queued_row_is_at_the_new_baseline(which):
     want = ref.packed_rows([0])[0]
     got = e.packed_rows(list(range(e.K)))
     assert all(np.array_equal(row, want) for row in got), "a row is not at the baseline"
+    bits = e.rows_assignment(np.arange(e.K, dtype=np.int32))
+    assert all(np.array_equal(row, root) for row in bits), "a row's bitmap is not at the baseline"
 
 
 def test_the_engine_answers_afterwards_as_one_with_the_units_assumed():
     """After the call, sweeps and checks on the engine answer as on an engine that assumed the
     same units, and a recache and a readout are allowed."""
     rng = random.Random(14)
-    nv, clauses, _ = _chain(rng, links=15, noise=300)
+    nv, clauses, _ = failed_chain(rng, links=15, noise=300)
     e, rec = _fixpoint(nv, clauses, batch=16)
     ref = _engine(nv, clauses)
     ref.assume_units((-rec["failed"]).astype(np.int32))
@@ -524,7 +494,7 @@ def test_the_python_face_folds_the_units_into_the_probe():
     """LiteralProbe.fixpoint returns the failed literals and their units, and the probe's free
     literals afterwards are the root's, so a later sweep runs on the narrowed formula."""
     rng = random.Random(15)
-    nv, clauses, p = _chain(rng, links=10, noise=200)
+    nv, clauses, p = failed_chain(rng, links=10, noise=200)
     probe = LiteralProbe(nv, clauses)
     before = probe.free_literals().size
     r = probe.fixpoint()

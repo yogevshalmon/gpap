@@ -179,6 +179,11 @@ again before relying on it, or before calling the direction closed.
   formulas whose probes repeat each other and cost elsewhere, so each call measures them on a
   test launch. [FIXPOINT](FIXPOINT_FINDINGS.md), §7
 
+- **On OpenCL the fixpoint folds on the queue too (2026-12-04):** with the `rebase` kernel
+  ported, it runs 3.1 times as fast as in chunks on a laptop GPU, with CUDA's failed lists, and
+  at about CUDA's speed without marks or kept states, which need the probe kernel.
+  [FIXPOINT](FIXPOINT_FINDINGS.md), §9
+
 - **On a GPU with a kernel watchdog the fixpoint's kept states lose most of their gain
   (2026-12-04):** since main's block rule, such a device runs a block in short launches, and a
   launch keeps states only where a row takes enough of its probes. Same results; on an A100,

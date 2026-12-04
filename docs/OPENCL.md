@@ -37,7 +37,7 @@ engine's; the engine's device is on its `GPU backend` line.
 | the WAVE propagate kernel | yes | yes |
 | CLEAN mode | yes | yes |
 | the queue ([ENGINE.md](ENGINE.md) §6b), scalar and WAVE | yes | yes |
-| the width-1 fixpoint (`gpap_probe_fixpoint`), folding on the queue's rows | yes | in chunks: the `rebase` kernel is not ported yet; same answers |
+| the width-1 fixpoint (`gpap_probe_fixpoint`), folding on the queue's rows | yes | yes |
 | the fixpoint's marks and kept states (the probe kernel, [ENGINE.md](ENGINE.md) §3) | yes | no: not ported yet; same answers |
 | sampling (`gpap sample`, `gpap_sampler_*`, `gpap_engine_trajectory`) | yes | no: refused |
 | device pointers (`gpap_engine_apply_dev`, `gpap_engine_trajectory_dev`) | yes | no: refused |
@@ -170,9 +170,12 @@ measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §
   kernel gives a row one work group of 32 work items. Triton's lanes exchange values through
   warp shuffles, which OpenCL C does not have: here the lanes share the trail's tail and the
   conflict flag in local memory and meet at two barriers per wave. The packed word and the
-  bitmap word are updated by the same single atomics as in Triton. The WAVE kernels declare
-  that group size (`reqd_work_group_size`), so a host that launches them itself cannot get it
-  wrong silently: any other launch is refused.
+  bitmap word are updated by the same single atomics as in Triton. The fixpoint's fold moves
+  every row to the new baseline with the `rebase` kernel, which gives a row one work group of 32
+  whatever kernel the queue runs, as Triton does. These kernels declare that group size
+  (`reqd_work_group_size`), so a host that launches them itself cannot get it wrong silently:
+  any other launch is refused. A device that cannot form such a group has none of them: the
+  engine dispatches scalar, and the fixpoint runs in chunks.
 - **A conflicted row under WAVE.** The lanes race for the order of the trail, so a conflicted
   row's counters can differ between two launches. The kernel contract leaves a conflicted row
   unspecified; the conflict flags, and every surviving row, are exact.
@@ -190,7 +193,9 @@ kernel first.
 2. Keep the translation function by function: each OpenCL function names its Triton
    counterpart, and the Triton docstring is the contract.
 3. A new OpenCL kernel is one entry in `kSpecs` (`gpu_opencl.cpp`) and one `gpap_<key>`
-   function in `bcp.cl`; `test_the_kernel_list_matches_bcp_cl` keeps the two lists equal.
+   function in `bcp.cl`; `test_the_kernel_list_matches_bcp_cl` keeps the two lists equal. A
+   kernel the plug launches a work group a row (`LANES`) declares that group size
+   (`test_the_plug_launches_the_group_sizes_bcp_cl_is_written_for`).
 4. Run the tests on both backends (below).
 
 ## Testing

@@ -785,8 +785,6 @@ def test_the_fixpoint_folds_on_the_queue_under_a_limit_that_holds_its_units():
     never passes the limit. Leaving the units or the marks out of begin's sizing would not fail
     this: every sizing also keeps a readout slice of 32 rows of 2N bytes (exact_terms), which a
     fixpoint does not use and which always holds a fold's at most 16N bytes and the marks' 8N."""
-    if os.environ.get("GPAP_BACKEND", "cuda") == "opencl":
-        pytest.skip("the fixpoint runs in chunks on OpenCL: no fold on the queue (docs/OPENCL.md)")
     n = 20_000
     nv = 2 * n
     clauses = [c for v in range(1, n + 1) for c in ([-v, n + v], [-v, -(n + v)])]  # x_v fails

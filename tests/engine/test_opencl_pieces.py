@@ -218,6 +218,44 @@ def _wide_sets_workload(mode: str, shift: int) -> dict:
     return out
 
 
+# The fixpoint's rows: under the limit, more than three pieces of packed words on both formulas
+# below, and no more than the sixteen a row buffer may span.
+FIX_ROWS = 64
+
+
+def _fixpoint_workload(mode: str, shift: int) -> dict:
+    """The width-1 fixpoint on the queue's rows, on a chain of folds and on a fold that takes the
+    rebase's streaming branch: each fold propagates the units on row 0, copies it out of the
+    pieces as the new baseline and rebases every row across them. Per formula: the failed
+    literals, the schedule's counts, the root and every row's packed words and assignment
+    afterwards."""
+    import random
+
+    import numpy as np
+
+    from gpap.engine import _core
+    from tests.support import deep_fold, failed_chain
+
+    out = {}
+    for which in ("chain", "deep"):
+        rng = random.Random(74)
+        nv, clauses = (failed_chain(rng, links=30, noise=600)[:2] if which == "chain"
+                       else deep_fold(rng))
+        e = _core.Engine(_core.Formula.from_clauses(nv, clauses), mode=mode, force_shift=shift)
+        with e.probe_fixpoint(batch=FIX_ROWS) as s:
+            fx = s.fixpoint_stats()
+            got = {"failed": s.conflicts().reshape(-1).tolist(), "probed": int(s.stats.probed),
+                   "folds": int(fx.folds), "passes": int(fx.passes)}
+        got["queued"] = e.queue_stats()[0]
+        got["rows"] = e.K
+        got["rows_per_buffer"] = LIMIT // (4 * e.num_long)
+        got["root"] = e.flushed_assignment().astype(int).tolist()
+        got["packed"] = e.packed_rows(np.arange(e.K, dtype=np.int32)).tolist()
+        got["assignment"] = e.rows_assignment(np.arange(e.K, dtype=np.int32)).astype(int).tolist()
+        out[which] = got
+    return out
+
+
 def _child(args: list, limit: "int | str | None", tmp_path,
            name: str) -> subprocess.CompletedProcess:
     """Run `args` in a process of its own on the OpenCL backend, under `limit` if given, with
@@ -336,6 +374,28 @@ def test_wide_probes_and_checks_answer_as_one_buffer(mode, tmp_path):
         assert len(whole[f"probe{k}"]) == conflicts
 
 
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_the_fixpoints_folds_move_rows_in_pieces_as_in_one_buffer(mode, tmp_path):
+    """The fixpoint folds on the queue's rows (QueuedCall::fold): row 0 propagates the units and
+    is copied out as the new baseline, and the rebase kernel moves every row to it from row 0 of
+    the trail, three row buffers a launch. Under the limit, with the rows in more than three
+    pieces, the failed literals, the schedule's counts, the root and every row's packed words
+    and assignment are the ones given in one buffer, on a chain of folds and on a fold that
+    takes the rebase's streaming branch, and every row ends at the new baseline: its packed
+    words row 0's, its assignment the root."""
+    split = _run("fixpoint", mode, 16, LIMIT, tmp_path)
+    whole = _run("fixpoint", mode, 16, None, tmp_path)
+    for which in ("chain", "deep"):
+        s, w = split[which], whole[which]
+        assert s["queued"] > 0 and s["folds"] >= 1, (which, s["queued"], s["folds"])
+        assert s["rows"] == FIX_ROWS > 3 * s["rows_per_buffer"], (which, s["rows_per_buffer"])
+        for key in w:
+            if key != "queued":          # the launches are the path's; the answers are not
+                assert s[key] == w[key], (which, key)
+        assert all(row == s["packed"][0] for row in s["packed"]), which
+        assert all(row == s["root"] for row in s["assignment"]), which
+
+
 def test_a_buffer_past_the_limit_is_refused_as_memory_with_the_limit_named(tmp_path):
     """Every buffer but the row state is one buffer, and the plug checks each against the limit
     itself, so on any runtime one past it fails as a memory error naming the limit. A formula's
@@ -409,5 +469,5 @@ def test_a_malformed_limit_is_an_error(tmp_path):
 
 if __name__ == "__main__":
     work = {"main": _main_workload, "wide": _wide_workload, "queue": _queue_workload,
-            "wide_sets": _wide_sets_workload}[sys.argv[1]]
+            "wide_sets": _wide_sets_workload, "fixpoint": _fixpoint_workload}[sys.argv[1]]
     print(json.dumps(work(sys.argv[2], int(sys.argv[3]))))

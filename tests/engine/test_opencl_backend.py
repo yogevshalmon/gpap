@@ -544,6 +544,11 @@ def test_an_unknown_backend_is_an_error():
 
 # ---------------------------------------------------------------- the kernel list
 
+#: A kernel bcp.cl writes out: `__kernel void gpap_x(`, or with its group size,
+#: `__kernel GPAP_WAVE_GROUP` and `void gpap_x(` on the next line. Group 1 holds the group-size
+#: attribute where there is one, group 2 the function's name.
+_WRITTEN_OUT = r"^__kernel (GPAP_WAVE_GROUP\s+)?void (gpap_\w+)\("
+
 def test_the_kernel_list_matches_bcp_cl():
     """Every kernel key the OpenCL plug lists is defined in bcp.cl under the name the plug
     derives from it, and bcp.cl defines no kernel the plug cannot reach. No device needed."""
@@ -553,7 +558,7 @@ def test_the_kernel_list_matches_bcp_cl():
     assert len(keys) == len(set(keys)) >= 17, keys
 
     src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
-    defined = set(re.findall(r"^__kernel void (gpap_\w+)\(", src, re.M))
+    defined = set(m.group(2) for m in re.finditer(_WRITTEN_OUT, src, re.M))
     defined |= set(re.findall(r"^GPAP_\w+_KERNEL\((gpap_\w+),", src, re.M))
     assert {"gpap_" + k.replace(".", "_") for k in keys} == defined
 
@@ -613,10 +618,10 @@ def _row_params_in_bcp_cl(src: str) -> dict:
     state = {m.group(1): int(m.group(2))
              for m in re.finditer(r"GPAP_ROW_SET\((\w+), (\d+)\)", state_def)}
     out = {}
-    for m in re.finditer(r"^__kernel void (gpap_\w+)\(", src, re.M):
+    for m in re.finditer(_WRITTEN_OUT, src, re.M):
         params, after = params_after(src, m.end())
         body_end = src.index("\n}\n", after)
-        out[m.group(1)] = describe(params, src[after:body_end])
+        out[m.group(2)] = describe(params, src[after:body_end])
     macros = {}
     for m in re.finditer(r"^#define (GPAP_\w+_KERNEL)\(NAME, SHIFT\)((?:.*\\\n)+.*)$", src,
                          re.M):
@@ -678,27 +683,41 @@ def test_the_plugs_row_slots_and_piece_bounds_match_bcp_cl():
 
 
 def _launch_sizes(plug: str, src: str) -> dict:
-    """The group sizes the plug launches with and the ones bcp.cl is written for, and the
-    WAVE kernel macros' headers."""
+    """The group sizes the plug launches with and the ones bcp.cl is written for."""
     num = lambda pattern, text: int(re.search(pattern, text).group(1))  # noqa: E731
     return {
         "plug_wave": num(r"constexpr int kWaveW = (\d+);", plug),
         "cl_wave": num(r"#define GPAP_WAVE_W (\d+)", src),
         "plug_reduce": num(r"constexpr size_t kReduceGroup = (\d+);", plug),
         "cl_reduce": num(r"#define GPAP_GROUP_MAX (\d+)", src),
-        "wave_macros": re.findall(r"#define (GPAP_WAVE(?:_CLEAN)?_KERNEL)\(NAME, SHIFT\)\s*\\\n"
-                                  r"\s*__kernel (\w*)", src),
     }
+
+
+def _declared_groups(src: str) -> dict:
+    """{kernel function: whether it declares its group size (GPAP_WAVE_GROUP)}, for the kernels
+    written out and for the ones a kernel macro defines (in its text before `NAME(`)."""
+    out = {m.group(2): bool(m.group(1)) for m in re.finditer(_WRITTEN_OUT, src, re.M)}
+    macros = {m.group(1): "GPAP_WAVE_GROUP" in m.group(2).split("NAME(")[0]
+              for m in re.finditer(r"^#define (GPAP_\w+_KERNEL)\(NAME, SHIFT\)((?:.*\\\n)+.*)$",
+                                   src, re.M)}
+    for m in re.finditer(r"^(GPAP_\w+_KERNEL)\((gpap_\w+),", src, re.M):
+        out[m.group(2)] = macros[m.group(1)]
+    return out
 
 
 def test_the_plug_launches_the_group_sizes_bcp_cl_is_written_for():
     """A WAVE kernel's rows are its work groups of GPAP_WAVE_W lanes, and a reduction sums at
     most GPAP_GROUP_MAX items: a launch of any other shape would mix rows or lose a sum without
-    an error. The plug's two constants equal bcp.cl's, and both WAVE kernel macros declare the
-    group size (reqd_work_group_size), so a host that launches them otherwise is refused."""
-    sizes = _launch_sizes(open(os.path.join(REPO_ROOT, "cpp", "src", "gpu_opencl.cpp")).read(),
-                          open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read())
+    an error. The plug's two constants equal bcp.cl's, and exactly the kernels the plug launches
+    a group a row (LANES) declare the group size (reqd_work_group_size), so a host that launches
+    them otherwise is refused."""
+    plug = open(os.path.join(REPO_ROOT, "cpp", "src", "gpu_opencl.cpp")).read()
+    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    sizes = _launch_sizes(plug, src)
     assert sizes["plug_wave"] == sizes["cl_wave"]
     assert sizes["plug_reduce"] == sizes["cl_reduce"]
-    assert sizes["wave_macros"] == [("GPAP_WAVE_KERNEL", "GPAP_WAVE_GROUP"),
-                                    ("GPAP_WAVE_CLEAN_KERNEL", "GPAP_WAVE_GROUP")], sizes
+    table = plug[plug.index("kSpecs[] = {"):plug.index("constexpr size_t kGroup")]
+    lanes = {"gpap_" + k.replace(".", "_")
+             for k in re.findall(r'\{"([a-z0-9_.]+)",\s*LANES', table)}
+    declared = {fn for fn, group in _declared_groups(src).items() if group}
+    assert len(lanes) >= 6 and declared == lanes, (sorted(declared ^ lanes), sorted(lanes))

@@ -5,21 +5,24 @@
 > **Status:** built on CUDA (issue 74); the counts were tuned on seven formulas on one GPU, and
 > §5's and §6's losses (formulas with many small folds, mostly on the A100) are open, as are
 > §7's (a few formulas of one to three seconds on the A100), and §8's (kept states on a GPU
-> whose kernel watchdog keeps launches short). OpenCL runs the same schedule in
-> chunks, without marks or kept states, until the `rebase` and probe kernels are ported to
-> `bcp.cl`, after issue 68's row pieces.
+> whose kernel watchdog keeps launches short). OpenCL folds on the queue's rows too (the
+> `rebase` kernel, §9), without marks or kept states until the probe kernel is ported to
+> `bcp.cl`.
 > **Measured:** 2026-11-26 on a laptop's RTX 4080 (12 GB, WSL2), branch `fixpoint-74` on main
 > `b60717c`: a schedule emulation on the engine (§2), the build (§3, §4) and the 47 formulas of
 > the 2026-11-24 record (§5); 2026-11-26 to 27, 173 large formulas on a Colab T4 and an Athena
 > A100 against CaDiCaL on a Zeus core, and the ring-0 fix (§6); 2026-11-27, marks and kept
 > states on the RTX 4080, a Colab T4 (the prototype) and an Athena A100 (§7); 2026-12-04, the
-> branch rebased onto main `5888426`, on the A100 and the RTX 4080 (§8). The rounds it replaces
+> branch rebased onto main `5888426`, on the A100 and the RTX 4080 (§8); 2026-12-04, OpenCL's
+> fold on the queue against its chunks on the RTX 4080 (§9). The rounds it replaces
 > were measured on 2026-11-24 ([PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §12's
 > formulas; data in `$GPAP_RESULTS/width1_vs_cadical_20261124/`).
 > **Rule lives in:** `cpp/src/fixpoint.cpp` (the schedule, the chase, the counts, when a launch
 > keeps states), `cpp/src/engine.cpp` (`QueuedCall::fold`, `QueuedCall::launch_probes`),
-> `cpp/kernels/bcp.py` (`_bcp_rebase_kernel`, `_bcp_probe_kernel`).
-> **Gated by:** `tests/engine/test_fixpoint.py`.
+> `cpp/kernels/bcp.py` (`_bcp_rebase_kernel`, `_bcp_probe_kernel`), `cpp/kernels/bcp.cl`
+> (`gpap_rebase`).
+> **Gated by:** `tests/engine/test_fixpoint.py`, `tests/engine/test_opencl_pieces.py` (the
+> rebase across row pieces).
 
 The design is in [ENGINE.md](../ENGINE.md) §3 and §6b. Data, drivers and logs:
 `$GPAP_RESULTS/fixpoint_20261126/`.
@@ -515,3 +518,24 @@ waited for the block (`test_a_budget_splits_no_block`). Data: `rebase_a100/`, `r
   `ak128` 0.76. A launch keeps states only where a row takes 32 of its probes (§7,
   "Eligibility"), and the clock's launches rarely hold that many. Open: a stop inside the kernel
   (issue 94) would let such a device take long launches again.
+
+## 9. On OpenCL: the fold on the queue (2026-12-04)
+
+The `rebase` kernel is now in `bcp.cl` (`gpap_rebase`: the queue's restore run with the fold's
+trail, a work group of 32 a row, across row pieces where the plug splits the rows), so OpenCL
+folds in place on the queue's rows as CUDA does. It has no probe kernel yet: its probes are
+plain queued jobs, a literal a job, without marks or kept states. Before, OpenCL ran the
+fixpoint in chunks: a reset and a CLEAN launch per chunk of a block, and `gpap_assume_units` per
+fold. `GPAP_QUEUE=0` still runs that path, which is the arm it is compared with here. Harness
+`scripts/ab_ocl.py` (OpenCL on the queue, OpenCL in chunks and CUDA, interleaved in one process,
+best of 3) and `scripts/ocl_compare.py`; data `ocl_local/`.
+
+- **RTX 4080 under WSL, through PoCL 7.2's CUDA driver**, §7's 16 formulas, each device's
+  watchdog as it reports it: the failed list and the root are the same on all 16 in the three
+  arms. On the queue OpenCL takes 186 s in all against 824 s in chunks, 3.14 times as fast
+  (geometric mean; from 1.08 on `sokoban-p20` to 9.8 on `exam_flat`). The gap is widest where a
+  block takes many chunks: `T105` ran 1,057 queued launches against 98,276 in chunks. Against
+  CUDA without marks or kept states (§8's `rebase_local/ab_wd1.jsonl`: the same queued jobs)
+  OpenCL on the queue takes 1.20 times as long (1.03 to 1.45). Against CUDA as it ships it
+  takes 1.13 to 1.50 times as long, except on `bvsub` (4.5) and `exam_flat` (2.7), where CUDA's
+  marks and kept states pay: porting the probe kernel would close that.
