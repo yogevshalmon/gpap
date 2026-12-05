@@ -232,9 +232,9 @@ def test_a_deadline_stops_it_between_blocks():
 
 
 def test_a_budget_splits_no_block(monkeypatch):
-    """A deadline is checked between blocks, so it sizes no launch: with no watchdog, a call
-    under a budget it never reaches runs a block a launch, the same launches as a call with no
-    budget, where launches sized by the clock would only add launches."""
+    """A deadline the call never nears sizes no launch: with no watchdog, a call under a budget
+    it never reaches runs a block a launch, the same launches as a call with no budget, where
+    launches sized by the clock would only add launches."""
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
     rng = random.Random(14)
     nv, clauses, _ = failed_chain(rng, links=30, noise=400)
@@ -242,6 +242,56 @@ def test_a_budget_splits_no_block(monkeypatch):
     b = _fixpoint(nv, clauses, batch=4, seconds=3600.0)[1]
     assert np.array_equal(a["failed"], b["failed"])
     assert a["exhausted"] and b["exhausted"] and b["launches"] == a["launches"], (a, b)
+
+
+def _block_bound():
+    """y implies x, and x fails: probed in one block, both fail; with a block boundary between
+    them, x's fold settles y before its probe. 600,000 literals, so the pass takes several
+    blocks."""
+    x, y, z, nv = 200_000, 290_000, 295_000, 300_000
+    return nv, [[-x, z], [-x, -z], [-y, x]]
+
+
+def test_a_deadline_that_does_not_cut_the_call_moves_no_fold():
+    """The clock may split a block into launches, never move a fold: every call under a
+    deadline that reaches the fixpoint reports the failed list of a call without one. Deadlines
+    of 0.95 to 1.2 times the call's own time, where the next block would not fit before the
+    deadline. A rule that holds a block back there moves a fold (y then never fails), and one
+    of these calls then reaches the fixpoint with the shorter list. Timed from the call alone,
+    after the engine is built."""
+    import time
+    nv, clauses = _block_bound()
+
+    def timed(**kw):
+        e = _engine(nv, clauses)
+        t0 = time.perf_counter()
+        with e.probe_fixpoint(**kw) as s:
+            failed, exhausted = s.conflicts().reshape(-1).tolist(), bool(s.stats.exhausted)
+        return failed, exhausted, time.perf_counter() - t0
+
+    timed()                                            # warm the kernels
+    ref, done, _ = timed()
+    assert done and ref == [200_000, 290_000], ref
+    wall = min(timed()[2] for _ in range(3))
+    reached = 0
+    for f in np.repeat(np.linspace(0.95, 1.2, 10), 3):
+        failed, done, _ = timed(seconds=float(f * wall))
+        if done:
+            reached += 1
+            assert failed == ref, (f, failed)
+    assert reached > 0, "no call under a deadline reached the fixpoint"
+
+
+def test_a_call_whose_last_block_ran_is_complete_whatever_its_budget():
+    """A probe budget the call needs exactly is not a cut: the schedule is asked first, so a
+    call whose last block ran reports the fixpoint, not the budget. One probe fewer is a cut."""
+    nv, clauses = _block_bound()
+    _, ref = _fixpoint(nv, clauses)
+    _, rec = _fixpoint(nv, clauses, max_tuples=ref["probed"])
+    assert rec["exhausted"] and rec["stop"] not in ("max_tuples", "deadline"), rec
+    assert rec["failed"].tolist() == ref["failed"].tolist() and rec["passes"] == ref["passes"]
+    _, cut = _fixpoint(nv, clauses, max_tuples=ref["probed"] - 1)
+    assert not cut["exhausted"] and cut["stop"] == "max_tuples", cut
 
 
 # ---------------------------------------------------------- the ways it runs, the same root

@@ -559,7 +559,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
 
 /* Local memory must be declared in the kernel function itself. */
 #define GPAP_WAVE_LOCALS                                                                      \
-    volatile __local int sh[2];                                                               \
+    volatile __local int sh[GPAP_SH_CONFLICT + 1];                                            \
     __local int seg_s[GPAP_WAVE_W];                                                           \
     __local int seg_e[GPAP_WAVE_W];                                                           \
     __local uint seg_neg[GPAP_WAVE_W];
@@ -810,7 +810,7 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *conf,      \
                        __global int *impl, __global long *rowsum)                            \
     {                                                                                         \
-        volatile __local int sh[3];                                                           \
+        volatile __local int sh[GPAP_SH_JOB + 1];                                             \
         __local int seg_s[GPAP_WAVE_W];                                                       \
         __local int seg_e[GPAP_WAVE_W];                                                       \
         __local uint seg_neg[GPAP_WAVE_W];                                                    \
@@ -953,7 +953,7 @@ void gpap_probe_scalar_row(__global const long *prm, const gpap_rows *st, const 
             gpap_budget_clash(&b);
         }
         sum_run += 1;
-        if (fails == 0) {        /* what this probe added cannot fail either: stamp it once */
+        if (fails == 0) {        /* what this probe added cannot fail either: stamp each */
             for (int i = base; i < t.tail; ++i) gpap_mark_stamp(marks, trail_row[i], VER);
             taken += 1;
         }
@@ -1070,7 +1070,7 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
                 sum_run += 1;
                 verdict[job] = (char)fails;
             }
-            if (fails == 0) {    /* what this probe added cannot fail either: stamp it once */
+            if (fails == 0) {    /* what this probe added cannot fail either: stamp each */
                 for (int i = base + lane; i < tail; i += W)
                     gpap_mark_stamp(marks, trail_row[i], VER);
                 taken += 1;
@@ -1113,7 +1113,7 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *verdict,   \
                        __global long *rowsum, __global int *marks)                           \
     {                                                                                         \
-        volatile __local int sh[4];                                                           \
+        volatile __local int sh[GPAP_SH_FLAG + 1];                                            \
         __local int seg_s[GPAP_WAVE_W];                                                       \
         __local int seg_e[GPAP_WAVE_W];                                                       \
         __local uint seg_neg[GPAP_WAVE_W];                                                    \

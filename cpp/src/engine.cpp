@@ -892,6 +892,10 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     }
 
     GPAP_TRY(use_ctx(e));
+    /* The marks before the rows: a refit below changes the row buffers ahead of e->K, so a
+     * refused buffer there would leave K over smaller rows. */
+    if (want_marks)
+        GPAP_TRY(e->probe_marks.reserve(e->mem, (size_t)probe_mark_bytes(e->fs->num_vars)));
     /* A grow is a realloc: those rows are no longer the baseline, on failure too. */
     const size_t packed_cap = e->packed.bytes;
     const bool refit = exact_sizing(e) || e->refit_next;
@@ -921,10 +925,8 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     GPAP_TRY(e->nprops.zero());
     GPAP_TRY(e->nops.zero());
     GPAP_TRY(e->ndecs.zero());
-    if (want_marks) {             /* no literal is marked: zero is no version */
-        GPAP_TRY(e->probe_marks.reserve(e->mem, (size_t)probe_mark_bytes(e->fs->num_vars)));
+    if (want_marks)               /* no literal is marked: zero is no version */
         GPAP_TRY(e->probe_marks.zero());
-    }
     e->K = (int32_t)rows;
     e->mode = mode;               /* the queue's kernel, until the call ends */
     e->queued_call = 1;
