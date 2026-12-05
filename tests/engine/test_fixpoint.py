@@ -6,6 +6,7 @@ gpap_assume_units, repeat) and, on small formulas, the pure-Python reference BCP
 fail depends on the schedule, so the failed list is checked for what it must be (entailed, and
 nothing left to fail), never against a list.
 """
+import os
 import random
 
 import numpy as np
@@ -17,12 +18,6 @@ from tests.reference.bcp import ref_bcp
 from tests.support import deep_fold, failed_chain, planted_clauses, planted_model, use_backend
 
 pytestmark = pytest.mark.engine
-
-#: Marks and kept states run on the probe kernel, which only the CUDA plug has. The OpenCL plug
-#: folds on the queue's rows too (the rebase kernel) and runs a queued job a literal
-#: (docs/OPENCL.md): the same results, and no marks for these tests to look at. A marks test
-#: that asserts answers alone runs on both.
-marks_only = pytest.mark.cuda_only
 
 
 @pytest.fixture(autouse=True)
@@ -302,11 +297,11 @@ def test_the_failed_list_is_the_same_on_any_rows(monkeypatch, seed):
 @pytest.mark.parametrize("which", ["chain", "deep"])
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 def test_opencl_folds_on_the_queue_and_fails_what_cuda_fails(mode, which):
-    """The OpenCL plug has the rebase kernel and no probe kernel: there the fixpoint folds on the
-    queue's rows with a queued job a literal, where CUDA marks and keeps states. Its blocks are
-    fixed counts, so the failed literals in order, the schedule's counts and the root are CUDA's,
-    on a chain of folds and on a fold that takes the rebase's streaming branch, with either
-    kernel pinned."""
+    """Both plugs have the rebase and the probe kernel: the fixpoint folds on the queue's rows
+    and its probes mark. Its blocks are fixed counts and a mark changes no verdict, so the failed
+    literals in order, the schedule's counts and the root are the same on both, on a chain of
+    folds and on a fold that takes the rebase's streaming branch, with either kernel pinned;
+    which probes a mark answers is a race, so only that both mark is checked."""
     rng = random.Random(16)
     nv, clauses = failed_chain(rng, links=20, noise=300)[:2] if which == "chain" else deep_fold(rng)
     runs = {}
@@ -316,10 +311,36 @@ def test_opencl_folds_on_the_queue_and_fails_what_cuda_fails(mode, which):
             runs[backend] = rec, _root(e), e.queue_stats()[0]
     (a, root_a, queued_a), (b, root_b, queued_b) = runs["cuda"], runs["opencl"]
     assert queued_a > 0 and queued_b > 0 and b["folds"] >= 1, (queued_a, queued_b, b)
+    assert a["marked"] > 0 and b["marked"] > 0, (a["marked"], b["marked"])
     assert np.array_equal(a["failed"], b["failed"])
     counts = ("probed", "folds", "passes", "chased")
     assert [a[k] for k in counts] == [b[k] for k in counts], (a, b)
     assert np.array_equal(root_a, root_b)
+
+
+@pytest.mark.gpu
+@pytest.mark.opencl
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_one_row_marks_and_keeps_states_as_cuda_does(monkeypatch, mode):
+    """On one row, with full blocks, every job runs in order, so the literals a probe stamps, how
+    a state's budget grows and which probes restore the row are a function of the formula: the
+    probes a mark answers are CUDA's on OpenCL with either kernel, and with the scalar kernel,
+    whose propagation order is fixed too, so are the literals set. Fails if OpenCL's budget
+    rule, its restores or the trail range it stamps differ from bcp.py's."""
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
+    rng = random.Random(16)
+    nv, clauses = failed_chain(rng, links=20, noise=300)[:2]
+    runs = {}
+    for backend in ("cuda", "opencl"):
+        with use_backend(backend):
+            e, rec = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=1)
+            assert e.queue_stats()[0] > 0, (backend, "the call did not run on the queue")
+            runs[backend] = rec
+    a, b = runs["cuda"], runs["opencl"]
+    assert a["marked"] > 0 and a["marked"] == b["marked"], (a["marked"], b["marked"])
+    assert np.array_equal(a["failed"], b["failed"])
+    if mode == "scalar":
+        assert a["props"] == b["props"], (a["props"], b["props"])
 
 
 # ------------------------------------------------- marks and kept states: time, no verdict
@@ -350,34 +371,36 @@ def _hub(roots, cone):
     return roots + 1 + cone, clauses
 
 
-@marks_only
-def test_a_mark_answers_a_literal_another_probe_implied(monkeypatch):
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_a_mark_answers_a_literal_another_probe_implied(monkeypatch, mode):
     """A probe that does not conflict marks every literal it made true, and a marked literal is
     answered without a propagation: on one row, in index order, the probe of a_1 answers a_2 to
-    a_40. With GPAP_MARKS=0 every literal is probed; the result is the same."""
+    a_40, with either kernel. With GPAP_MARKS=0 every literal is probed; the result is the
+    same."""
     nv, clauses = _implication_chain(40)
-    e, rec = _fixpoint(nv, clauses, batch=1)
+    e, rec = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=1)
     assert e.queue_stats()[0] > 0, "the call did not run on the queue"
     assert rec["marked"] >= 39 and len(rec["failed"]) == 0 and rec["exhausted"], rec
     monkeypatch.setenv("GPAP_MARKS", "0")
-    e0, rec0 = _fixpoint(nv, clauses, batch=1)
+    e0, rec0 = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=1)
     assert rec0["marked"] == 0, rec0
     assert np.array_equal(_root(e), _root(e0)) and rec["probed"] == rec0["probed"]
 
 
-def test_a_probe_that_conflicts_marks_nothing(monkeypatch):
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_a_probe_that_conflicts_marks_nothing(monkeypatch, mode):
     """x forces y, and y fails on its own, so x fails too, and its trail holds y. A probe that
     conflicts marks nothing: marked from x's trail, y would be answered "does not fail" in the
     block that probes it, and found only after another fold. The schedule's counts are those of
-    a run without marks."""
+    a run without marks, with either kernel."""
     clauses = []
     for g in range(30):
         x, y, z = (3 * g + i for i in range(1, 4))
         clauses += [[-x, y], [-y, z], [-y, -z]]
-    e, rec = _fixpoint(90, clauses, batch=1)
+    e, rec = _fixpoint(90, clauses, engine_kw={"mode": mode}, batch=1)
     assert e.queue_stats()[0] > 0, "the call did not run on the queue"
     monkeypatch.setenv("GPAP_MARKS", "0")
-    e0, rec0 = _fixpoint(90, clauses, batch=1)
+    e0, rec0 = _fixpoint(90, clauses, engine_kw={"mode": mode}, batch=1)
     assert rec0["conflicts"] == 60, "precondition: every x and every y fails"
     assert np.array_equal(rec["failed"], rec0["failed"])
     assert (rec["probed"], rec["folds"], rec["passes"]) == \
@@ -385,54 +408,79 @@ def test_a_probe_that_conflicts_marks_nothing(monkeypatch):
     assert np.array_equal(_root(e), _root(e0))
 
 
-def test_a_conflict_on_a_kept_state_is_not_the_literals_own():
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_a_conflict_on_a_kept_state_is_not_the_literals_own(mode):
     """A row that keeps its state sets the next literal on top of it, and a conflict there says
     nothing about the literal alone: it is probed again from the baseline. Here y conflicts
-    with the state that holds ~x and does not fail alone, so the fixpoint has no failed literal.
-    Fails if a conflict on a kept state is reported as the literal's."""
+    with the state that holds ~x and does not fail alone, so the fixpoint has no failed literal,
+    with either kernel. Fails if a conflict on a kept state is reported as the literal's."""
     nv, clauses = _clash_gadgets(40)
     want, rounds = _rounds_root(nv, clauses)
     assert rounds == 1, "precondition: no literal fails"
-    e, rec = _fixpoint(nv, clauses, batch=1)
+    e, rec = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=1)
     assert e.queue_stats()[0] > 0, "the call did not run on the queue"
     assert len(rec["failed"]) == 0 and rec["exhausted"], rec
     assert np.array_equal(_root(e), want)
 
 
-@marks_only
-def test_kept_states_propagate_what_probes_share_once(monkeypatch):
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_a_literal_whose_negation_the_state_holds_is_probed_from_the_baseline(mode):
+    """A kept state that holds ~l never takes l on top: both would sit in one state, and a probe
+    set on it could then imply both polarities of a variable without a conflict, each push
+    finding its literal already true. Twenty variables without clauses grow the one row's
+    budget, so the state that holds p is still kept when ~p comes; z implies both p and ~p, so z
+    fails, and on a state holding p and ~p its probe would pass. Fails if the scalar kernel sets
+    a literal on a state that holds its negation. The WAVE kernel's push looks at a literal's
+    negation before asking whether it is already true, so there such a state conflicts on z's
+    push and z is probed again from the baseline: that half shows only the same answer."""
+    clauses = [[-22, 21], [-22, -21]]
+    e, rec = _fixpoint(22, clauses, engine_kw={"mode": mode}, batch=1)
+    assert e.queue_stats()[0] > 0, "the call did not run on the queue"
+    assert rec["failed"].tolist() == [22], rec
+    want, _ = _rounds_root(22, clauses)
+    assert np.array_equal(_root(e), want)
+
+
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_kept_states_propagate_what_probes_share_once(monkeypatch, mode):
     """40,000 literals each force the same 50: probed one by one from the baseline, each
     propagates them again; a row that keeps its state propagates them once per state. The
-    first pass launch tests it, a quarter of the rows as the control, and those after it keep states:
-    the literals set fall by more than half, and the result is the same as with GPAP_PACK=0."""
+    first pass launch tests it, a quarter of the rows as the control, and those after it keep
+    states: with either kernel the literals set fall by more than half, and the result is the
+    same as with GPAP_PACK=0."""
+    if os.environ.get("OCLGRIND_LOG"):
+        pytest.skip("80,000 probes of a 50-literal cone are past what Oclgrind simulates in a "
+                    "test's time; the kept states it checks run on every other device")
     nv, clauses = _hub(40_000, 50)
-    e, rec = _fixpoint(nv, clauses, batch=32)
+    e, rec = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=32)
     assert e.queue_stats()[0] > 0, "the call did not run on the queue"
     monkeypatch.setenv("GPAP_PACK", "0")
-    e0, rec0 = _fixpoint(nv, clauses, batch=32)
+    e0, rec0 = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=32)
     assert rec0["props"] > 40_000 * 50, "precondition: without kept states every root pays the cone"
     assert 2 * rec["props"] < rec0["props"], (rec["props"], rec0["props"])
     assert len(rec["failed"]) == 0 and len(rec0["failed"]) == 0
     assert np.array_equal(_root(e), _root(e0))
 
 
-@marks_only
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("env", [{"GPAP_MARKS": "0"}, {"GPAP_PACK": "0"}])
 @pytest.mark.parametrize("seed", range(4))
-def test_marks_and_kept_states_change_no_result(monkeypatch, env, seed):
+def test_marks_and_kept_states_change_no_result(monkeypatch, env, seed, mode):
     """Marks and kept states change how long a block takes, never a verdict: with either
     switched off, the failed literals, their order and the schedule's counts are the same, on a
-    chain with noise and on a random formula, with rows few enough that states are kept."""
+    chain with noise and on a random formula, with rows few enough that states are kept, with
+    either kernel."""
     rng = random.Random(40 + seed)
     nv = 200
     model = planted_model(rng, nv)
     formulas = [failed_chain(rng, links=30, noise=400)[:2],
                 (nv, planted_clauses(rng, nv, 500, [2, 3], model))]
-    runs = [_fixpoint(n, c, batch=2) for n, c in formulas]
+    kw = {"mode": mode}
+    runs = [_fixpoint(n, c, engine_kw=kw, batch=2) for n, c in formulas]
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     for (n, c), (e, a) in zip(formulas, runs):
-        e0, b = _fixpoint(n, c, batch=2)
+        e0, b = _fixpoint(n, c, engine_kw=kw, batch=2)
         assert np.array_equal(a["failed"], b["failed"])
         assert (a["probed"], a["folds"], a["passes"]) == (b["probed"], b["folds"], b["passes"])
         assert np.array_equal(_root(e), _root(e0))
@@ -440,19 +488,20 @@ def test_marks_and_kept_states_change_no_result(monkeypatch, env, seed):
 
 # -------------------------------------------------------------------- the engine afterwards
 
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("which", ["chain", "deep"])
-def test_every_queued_row_is_at_the_new_baseline(which):
+def test_every_queued_row_is_at_the_new_baseline(which, mode):
     """After folds on the queue, every one of the call's rows holds the new baseline's packed
-    words and bitmap: the rebase rewrote exactly what each fold changed. Compared against an
-    engine that reached the same root by gpap_assume_units and a reset (a broadcast), word for
-    word, with a shallow chain of folds and with one fold deep enough to take the streaming
-    branch."""
+    words and bitmap: the rebase rewrote exactly what each fold changed, and the probe kernel
+    left every row it ran at the baseline. Compared against an engine that reached the same root
+    by gpap_assume_units and a reset (a broadcast), word for word, with a shallow chain of folds
+    and with one fold deep enough to take the streaming branch, with either kernel."""
     rng = random.Random(13)
     if which == "chain":
         nv, clauses, _ = failed_chain(rng, links=20, noise=300)
     else:
         nv, clauses = deep_fold(rng)
-    e, rec = _fixpoint(nv, clauses, batch=16)
+    e, rec = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=16)
     assert rec["folds"] >= 1 and e.queue_stats()[0] > 0
     root = e.flushed_assignment()
     ref = _engine(nv, clauses)

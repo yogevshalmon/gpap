@@ -53,7 +53,7 @@ def pytest_collection_modifyitems(config, items):
     build, the sizing arithmetic). `opencl` marks one that runs the OpenCL backend whatever the
     suite runs on: a built libgpap and an OpenCL device. A test whose need is missing is skipped
     here, so no test file checks for itself. `cuda_only` marks a test of something only the CUDA
-    backend has (the device's resident-warp count, device pointers, the fixpoint's marks), skipped
+    backend has (the device's resident-warp count, device pointers), skipped
     under `GPAP_BACKEND=opencl`."""
     from gpap.engine import core_available
     have_core = core_available()

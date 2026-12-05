@@ -38,7 +38,7 @@ engine's; the engine's device is on its `GPU backend` line.
 | CLEAN mode | yes | yes |
 | the queue ([ENGINE.md](ENGINE.md) §6b), scalar and WAVE | yes | yes |
 | the width-1 fixpoint (`gpap_probe_fixpoint`), folding on the queue's rows | yes | yes |
-| the fixpoint's marks and kept states (the probe kernel, [ENGINE.md](ENGINE.md) §3) | yes | no: not ported yet; same answers |
+| the fixpoint's marks and kept states (the probe kernel, [ENGINE.md](ENGINE.md) §3) | yes | yes |
 | sampling (`gpap sample`, `gpap_sampler_*`, `gpap_engine_trajectory`) | yes | no: refused |
 | device pointers (`gpap_engine_apply_dev`, `gpap_engine_trajectory_dev`) | yes | no: refused |
 
@@ -170,9 +170,11 @@ measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §
   kernel gives a row one work group of 32 work items. Triton's lanes exchange values through
   warp shuffles, which OpenCL C does not have: here the lanes share the trail's tail and the
   conflict flag in local memory and meet at two barriers per wave. The packed word and the
-  bitmap word are updated by the same single atomics as in Triton. The fixpoint's fold moves
-  every row to the new baseline with the `rebase` kernel, which gives a row one work group of 32
-  whatever kernel the queue runs, as Triton does. These kernels declare that group size
+  bitmap word are updated by the same single atomics as in Triton. The fixpoint's probe kernel
+  runs scalar or WAVE as the queue does; in its WAVE kernel lane 0 reads a job's mark and hands
+  it to the lanes in local memory, so every lane keeps the row's state alike. The fixpoint's
+  fold moves every row to the new baseline with the `rebase` kernel, which gives a row one work
+  group of 32 whatever kernel the queue runs, as Triton does. These kernels declare that group size
   (`reqd_work_group_size`), so a host that launches them itself cannot get it wrong silently:
   any other launch is refused. A device that cannot form such a group has none of them: the
   engine dispatches scalar, and the fixpoint runs in chunks.

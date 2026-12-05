@@ -245,7 +245,7 @@ def _fixpoint_workload(mode: str, shift: int) -> dict:
         with e.probe_fixpoint(batch=FIX_ROWS) as s:
             fx = s.fixpoint_stats()
             got = {"failed": s.conflicts().reshape(-1).tolist(), "probed": int(s.stats.probed),
-                   "folds": int(fx.folds), "passes": int(fx.passes)}
+                   "folds": int(fx.folds), "passes": int(fx.passes), "marked": int(fx.marked)}
         got["queued"] = e.queue_stats()[0]
         got["rows"] = e.K
         got["rows_per_buffer"] = LIMIT // (4 * e.num_long)
@@ -378,19 +378,22 @@ def test_wide_probes_and_checks_answer_as_one_buffer(mode, tmp_path):
 def test_the_fixpoints_folds_move_rows_in_pieces_as_in_one_buffer(mode, tmp_path):
     """The fixpoint folds on the queue's rows (QueuedCall::fold): row 0 propagates the units and
     is copied out as the new baseline, and the rebase kernel moves every row to it from row 0 of
-    the trail, three row buffers a launch. Under the limit, with the rows in more than three
-    pieces, the failed literals, the schedule's counts, the root and every row's packed words
-    and assignment are the ones given in one buffer, on a chain of folds and on a fold that
-    takes the rebase's streaming branch, and every row ends at the new baseline: its packed
-    words row 0's, its assignment the root."""
+    the trail, three row buffers a launch, as the probe kernel probes and marks on them. Under
+    the limit, with the rows in more than three pieces, the failed literals, the schedule's
+    counts, the root and every row's packed words and assignment are the ones given in one
+    buffer, on a chain of folds and on a fold that takes the rebase's streaming branch, and
+    every row ends at the new baseline: its packed words row 0's, its assignment the root.
+    Which probes a mark answers is a race, so of the marks only that both runs mark is
+    checked."""
     split = _run("fixpoint", mode, 16, LIMIT, tmp_path)
     whole = _run("fixpoint", mode, 16, None, tmp_path)
     for which in ("chain", "deep"):
         s, w = split[which], whole[which]
         assert s["queued"] > 0 and s["folds"] >= 1, (which, s["queued"], s["folds"])
         assert s["rows"] == FIX_ROWS > 3 * s["rows_per_buffer"], (which, s["rows_per_buffer"])
+        assert s["marked"] > 0 and w["marked"] > 0, (which, s["marked"], w["marked"])
         for key in w:
-            if key != "queued":          # the launches are the path's; the answers are not
+            if key not in ("queued", "marked"):   # the path's and the race's; not the answers
                 assert s[key] == w[key], (which, key)
         assert all(row == s["packed"][0] for row in s["packed"]), which
         assert all(row == s["root"] for row in s["assignment"]), which

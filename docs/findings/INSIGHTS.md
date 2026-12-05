@@ -179,10 +179,16 @@ again before relying on it, or before calling the direction closed.
   formulas whose probes repeat each other and cost elsewhere, so each call measures them on a
   test launch. [FIXPOINT](FIXPOINT_FINDINGS.md), §7
 
+- **On OpenCL the fixpoint marks and keeps states too (2026-12-05):** with the probe kernel
+  ported, OpenCL gives CUDA's failed lists and gains 1.4 times from them on a laptop GPU and
+  1.2 on an A100 (geometric means; 3 to 6 on `bvsub`), which brings it to 1.15 times CUDA's
+  time on the laptop and 1.02 on the A100. Its marks are atomics, which cost nothing measurable
+  and keep the Oclgrind race check clean. [FIXPOINT](FIXPOINT_FINDINGS.md), §10
+
 - **On OpenCL the fixpoint folds on the queue too (2026-12-04):** with the `rebase` kernel
   ported, it runs 3.1 times as fast as in chunks on a laptop GPU, with CUDA's failed lists, and
-  at about CUDA's speed without marks or kept states, which need the probe kernel.
-  [FIXPOINT](FIXPOINT_FINDINGS.md), §9
+  at about CUDA's speed without marks or kept states, which need the probe kernel (ported the
+  next day, §10). [FIXPOINT](FIXPOINT_FINDINGS.md), §9
 
 - **On a GPU with a kernel watchdog the fixpoint's kept states lose most of their gain
   (2026-12-04):** since main's block rule, such a device runs a block in short launches, and a

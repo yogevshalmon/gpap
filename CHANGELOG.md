@@ -48,10 +48,10 @@ change does not.
   cuts the call. C++
   `Prober::fixpoint`, Python `LiteralProbe.fixpoint`; `gpap_probe_fixpoint_stats_get` reports
   passes and folds. On OpenCL it folds on the queue's rows too (the `rebase` kernel is in
-  `bcp.cl`), three times as fast as in chunks there, without the marks and kept states below
-  ([docs/findings/FIXPOINT_FINDINGS.md](docs/findings/FIXPOINT_FINDINGS.md) §9). Additive ABI,
-  same soname.
-- The fixpoint's probes mark and keep states (a new probe kernel, CUDA): a literal that was true
+  `bcp.cl`), three times as fast as in chunks there
+  ([docs/findings/FIXPOINT_FINDINGS.md](docs/findings/FIXPOINT_FINDINGS.md) §9), and marks and
+  keeps states as below (§10). Additive ABI, same soname.
+- The fixpoint's probes mark and keep states (a new probe kernel): a literal that was true
   in a state which did not conflict is not probed again at that root, and in a pass a row sets
   the next literal on the state it already has, where each call's own test launch shows that
   pays. Same root and same failed list on every formula measured; how much faster, per GPU, is
