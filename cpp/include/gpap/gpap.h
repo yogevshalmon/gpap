@@ -375,7 +375,8 @@ typedef struct {
     int64_t marked;    /* probes answered without a propagation, included in `probed`: the
                         * literal was true in a state that did not conflict at this root. Rows
                         * race for the marks, so it varies from run to run, as `launches` does
-                        * where a kernel watchdog sizes launches by the clock; nothing else does */
+                        * where a kernel watchdog sizes launches by the clock or a deadline is
+                        * near; nothing else does */
 } gpap_fixpoint_stats;
 void gpap_probe_fixpoint_stats_get(const gpap_probe *p, gpap_fixpoint_stats *out);
 

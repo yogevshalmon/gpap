@@ -14,9 +14,9 @@
 > states on the RTX 4080, a Colab T4 (the prototype) and an Athena A100 (§7); 2026-12-04, the
 > branch rebased onto main `5888426`, on the A100 and the RTX 4080 (§8); 2026-12-04, OpenCL's
 > fold on the queue against its chunks on the RTX 4080 (§9); 2026-12-05, OpenCL's marks and kept
-> states on the RTX 4080 and an Athena A100 (§10). The rounds it replaces
-> were measured on 2026-11-24 ([PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §12's
-> formulas; data in `$GPAP_RESULTS/width1_vs_cadical_20261124/`).
+> states on the RTX 4080, an Athena A100 and the laptop's CPU through PoCL (§10). The rounds it
+> replaces were measured on 2026-11-24 ([PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md)
+> §12's formulas; data in `$GPAP_RESULTS/width1_vs_cadical_20261124/`).
 > **Rule lives in:** `cpp/src/fixpoint.cpp` (the schedule, the chase, the counts, when a launch
 > keeps states), `cpp/src/engine.cpp` (`QueuedCall::fold`, `QueuedCall::launch_probes`),
 > `cpp/kernels/bcp.py` (`_bcp_rebase_kernel`, `_bcp_probe_kernel`), `cpp/kernels/bcp.cl`
@@ -588,10 +588,12 @@ data `ocl_probe_local/ab_final.jsonl` (`ab.jsonl` is the build with plain access
   the 26 of a second or more, up to 24 on `64_25`), and the chunks miss the deadline on
   `6s281b35` and `bmc_QICE`, which the queue finishes in 137 s and 23 s. The engine tests pass
   there on both backends and across row pieces.
-- **PoCL's CPU driver (the CI's device), the laptop's CPU**, the hub formula of
-  `test_kept_states_propagate_what_probes_share_once` (40,000 roots, a cone of 50): the scalar
-  kernel kept no state at 32 or 64 rows (the same literals set with `GPAP_PACK=0`), 1.23 times
-  fewer at 128 and 10.3 at 256; WAVE 4.1 to 4.5 at every count. PoCL runs a work group's items
-  one after another, and the plug's scalar kernels take 64 rows a group, so the first rows, the
-  test launch's control, took every job and the test never compared. A test where one side ran
-  no probe now keeps states (`cpp/src/fixpoint.cpp`).
+- **PoCL's CPU driver (the CI's device), the laptop's CPU**, before the fix below, on the hub
+  formula `test_kept_states_propagate_what_probes_share_once` had then (40,000 roots, a cone of
+  50): the scalar kernel kept no state at 32 or 64 rows (the same literals set with
+  `GPAP_PACK=0`), 1.23 times fewer at 128 and 10.3 at 256; WAVE 4.1 to 4.5 at every count. PoCL
+  runs a work group's items one after another, and the plug's scalar kernels take 64 rows a
+  group, so the first rows, the test launch's control, took every job and the test never
+  compared. A test where one side ran no probe now keeps states (`cpp/src/fixpoint.cpp`): 1.8
+  times fewer at 32 rows on that hub, where one row taking every job alternates a root and its
+  negation, so the test's hub gained a literal whose probe marks the negations (4.3 times).
