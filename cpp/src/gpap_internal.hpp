@@ -218,7 +218,9 @@ class QueuedCall {
      * kernel back. */
     gpap_status begin(int32_t requested, int64_t n_sets, int64_t width, int64_t first_block,
                       int64_t fold_units = 0, bool marks = false);
-    /* Whether begin started a call: the caller then launches, else it runs its chunk loop. */
+    /* Whether begin started a call: the caller then launches, else it runs its chunk loop.
+     * Read only after begin returned GPAP_OK: one that failed part-way may read true over rows
+     * it never set up, and its caller returns the error instead. */
     bool engaged() const { return rows_ > 0; }
     /* Sets the next launch takes, with `seconds_left` of the call's deadline (infinity without
      * one): the block rule of queue_blocks.hpp, given `first_block`, the sets and seconds of
