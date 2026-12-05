@@ -64,7 +64,11 @@ constexpr int32_t kChaseIdle = 2;
  *    a kept state walked under nine tenths of what a probe from the baseline did (a probe that
  *    clashes with a state runs twice, and that is counted). The quarter is the control: where
  *    states pay they pay several times over, and where they do not they cost a fraction, so
- *    the test itself leans their way.
+ *    the test itself leans their way;
+ *  - a test where one side ran no probe cannot compare, and keeps them. A GPU runs every row
+ *    at once, so both sides take jobs; a device that runs a group's rows one after another
+ *    (PoCL on a CPU) gives every job to the first rows, the control, and without this would
+ *    never keep a state.
  * A chase block never keeps states: its literals are the ones likely to fail. */
 constexpr int64_t kKeepJobsPerRow = 32;
 constexpr int64_t kKeepTestEvery = 4;
@@ -344,8 +348,9 @@ class QueueRows {
         const int32_t keep_from = !keep_states ? rows : test ? rows / 4 : keep_wins_ ? 0 : rows;
         gpap::QueuedCall::ProbeWork w;
         GPAP_TRY(q_.launch_probes(jobs, n, keep_from, flags, &w));
-        if (test && w.run[0] > 0 && w.run[1] > 0)      /* ops a probe: kept under 0.9 of plain */
-            keep_wins_ = 10.0 * static_cast<double>(w.ops[1]) * static_cast<double>(w.run[0]) <
+        if (test)                                  /* ops a probe: kept under 0.9 of plain */
+            keep_wins_ = w.run[0] == 0 || w.run[1] == 0 ||
+                         10.0 * static_cast<double>(w.ops[1]) * static_cast<double>(w.run[0]) <
                          9.0 * static_cast<double>(w.ops[0]) * static_cast<double>(w.run[1]);
         for (int64_t i = 0; i < n; ++i) {          /* a mark's verdict is "does not fail" */
             if (flags[i] != 2) continue;
