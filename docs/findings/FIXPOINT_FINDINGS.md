@@ -495,6 +495,14 @@ the GPU.
 
 ## 8. After main's block rule (2026-12-04)
 
+> 2026-12-05, the review of PR 97: near a deadline the call used to stop growing its blocks,
+> which moved folds, so a call that still reached the fixpoint could report a shorter failed
+> list (the same root). Blocks now always grow; a block that would not fit before the deadline,
+> at the last block's pace, runs in launches no larger than the last one, the deadline checked
+> between them, and one it passes cuts the call there
+> (`test_a_deadline_that_does_not_cut_the_call_moves_no_fold`). A call far from its deadline
+> runs as below.
+
 Main gained the queue's block rule ([PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §13):
 a call with no budget, on a device whose long kernels no watchdog kills, launches all the sets
 one launch may take; otherwise launches follow the clock and stay near 50 ms. Rebased onto it

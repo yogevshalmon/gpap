@@ -12,9 +12,9 @@
  *    negations of the free literals of every long clause that lost a literal; once ring 0 finds
  *    nothing, a walk back from it along binary implications, a block at a time, until kChaseIdle
  *    chase blocks in a row (ring 0's count) find nothing.
- * Block sizes are fixed counts, never the rows, the batch, the memory or a time (unless a
- * deadline is set), and folds happen only between blocks, so which literals fail, and in which
- * order, is a function of the formula alone. The measurements behind each choice are the
+ * Block sizes are fixed counts, never the rows, the batch, the memory or a time, and folds
+ * happen only between blocks, so which literals fail, and in which order, is a function of the
+ * formula alone, unless a budget cuts the call. The measurements behind each choice are the
  * fixpoint's findings.
  *
  * Two ways to run a block's launches and the folds, each its own class behind one driver: on
@@ -163,7 +163,7 @@ class Neighbourhood {
         if (expanded_ >= walk.size()) return false;
         const size_t nx = static_cast<size_t>(walk[expanded_++] ^ 1);
         for (int32_t o = f_.occ_offsets[nx]; o < f_.occ_mid[nx]; ++o) {
-            const int32_t l = (f_.occ_clauses[static_cast<size_t>(o)] & 0x7FFFFFFF) ^ 1;
+            const int32_t l = (f_.occ_clauses[static_cast<size_t>(o)] & ~GPAP_OCC_BIN_TAG) ^ 1;
             if (!free_var[static_cast<size_t>(l >> 1)]) continue;
             int32_t &s = seen_[static_cast<size_t>(l)];
             if (s == stamp_) continue;
@@ -219,12 +219,13 @@ class Schedule {
     }
 
     /* The next block, at most `cap` literals; false when nothing is pending: the fixpoint.
-     * `grow` = a pass block may grow (false while a deadline would not leave room for it).
-     * A chase block takes ring 0 alone first; once ring 0 is spent without a failure, the walk
-     * back along binary implications. A literal further back implies more, so its probe is
-     * deeper: mixing them into ring 0's blocks is slower where ring 0 finds the chain
+     * Nothing here reads the clock: a deadline may split a block into launches (drive), never
+     * move a fold. Counted only once recorded, so a block the budget leaves unrun counts
+     * nowhere. A chase block takes ring 0 alone first; once ring 0 is spent without a failure,
+     * the walk back along binary implications. A literal further back implies more, so its
+     * probe is deeper: mixing them into ring 0's blocks is slower where ring 0 finds the chain
      * (measured: the fixpoint's findings). */
-    bool next(std::vector<int32_t> &jobs, int64_t cap, bool grow) {
+    bool next(std::vector<int32_t> &jobs, int64_t cap) {
         jobs.clear();
         while (jobs.empty()) {
             if (chasing_) {
@@ -239,7 +240,6 @@ class Schedule {
                     }
                 }
                 if (!jobs.empty()) {
-                    chased_ += static_cast<int64_t>(jobs.size());
                     last_chased_ = true;
                     return true;
                 }
@@ -255,9 +255,9 @@ class Schedule {
             if (!jobs.empty()) {
                 if (!pass_launched_) {
                     pass_launched_ = true;
-                    ++passes_;
+                    new_pass_ = true;
                 }
-                if (grow) block_ = std::min<int64_t>(block_ * 8, gpap::kQueueMaxJobs);
+                block_ = std::min<int64_t>(block_ * 8, gpap::kQueueMaxJobs);
                 return true;
             }
             if (!pass_launched_) return false;         /* a whole pass with nothing pending */
@@ -267,11 +267,15 @@ class Schedule {
         return true;
     }
 
-    /* A block's flags for `jobs`: the failed ones go to `failed`, the rest are shown. A chase
-     * block that found nothing counts against the chase, which stops after kChaseIdle. */
+    /* A block's flags for `jobs` (the whole block, or the part a deadline let run): the failed
+     * ones go to `failed`, the rest are shown. A chase block that found nothing counts against
+     * the chase, which stops after kChaseIdle. */
     void record(const std::vector<int32_t> &jobs, const int8_t *flags,
                 std::vector<int32_t> &failed) {
         failed.clear();
+        if (last_chased_) chased_ += static_cast<int64_t>(jobs.size());
+        passes_ += new_pass_ ? 1 : 0;
+        new_pass_ = false;
         for (size_t i = 0; i < jobs.size(); ++i) {
             if (flags[i]) failed.push_back(jobs[i]);
             else shown_[static_cast<size_t>(jobs[i])] = version_;
@@ -316,6 +320,7 @@ class Schedule {
     std::vector<uint8_t> free_var_;
     int32_t cursor_ = 0;
     bool pass_launched_ = false;
+    bool new_pass_ = false;           /* the next recorded block opens a pass */
     int64_t passes_ = 0, folds_ = 0, chased_ = 0;
     Neighbourhood near_;
     bool chasing_ = false, last_chased_ = false;
@@ -414,7 +419,14 @@ class ChunkRows {
 /* The one driver: next block, its launches, record, fold what failed; between blocks the
  * budget. A block runs in as many launches as the executor gives it, with no fold between
  * them, so the blocks, and with them which literals fail, do not depend on the rows, the
- * launches or the clock (unless a deadline is set). */
+ * launches or the clock, unless a budget cuts the call.
+ *
+ * Under a deadline, a block whose time at the last block's pace would not fit before it runs
+ * in launches no larger than the last one (nor smaller than a first pass block), the deadline
+ * checked between them; one it passes
+ * cuts the block there, and the part that ran is recorded and folded like a whole block, so
+ * the baseline holds every literal reported failed. The schedule is asked before the budget,
+ * so a call whose last block ran is complete, whatever its budget. */
 template <typename Rows>
 gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Clock &clock,
                   gpap_probe *out) {
@@ -422,10 +434,12 @@ gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Cl
     std::vector<int8_t> flags;
     std::vector<int64_t> units;
     int64_t left = o.max_tuples > 0 ? o.max_tuples : std::numeric_limits<int64_t>::max();
-    double took = 0.0;
+    double took = 0.0;     /* the last block's seconds, its literals, and the last launch's */
+    int64_t ran = 0, step = 0;
     out->stats.stop = GPAP_PROBE_COMPLETE;
     for (;;) {
-        /* Checked BETWEEN blocks: abandoning a launch mid-flight leaves rows half-written. */
+        if (!s.next(jobs, std::max<int64_t>(left, 1))) break;        /* the fixpoint */
+        /* Checked BETWEEN launches: abandoning one mid-flight leaves rows half-written. */
         const double now = clock.seconds();
         if (o.seconds > 0.0 && now > o.seconds) {
             out->stats.stop = GPAP_PROBE_DEADLINE;
@@ -435,23 +449,35 @@ gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Cl
             out->stats.stop = GPAP_PROBE_CEILING;
             break;
         }
-        const bool grow = o.seconds <= 0.0 || 8.0 * took < o.seconds - now;
-        if (!s.next(jobs, left, grow)) break;          /* the fixpoint */
+        const int64_t n = static_cast<int64_t>(jobs.size());
+        const double left_s = o.seconds - now;
+        const bool tight = o.seconds > 0.0 && ran > 0 && step > 0 &&
+                           took * static_cast<double>(n) >= left_s * static_cast<double>(ran);
         const double t0 = clock.seconds();
         flags.resize(jobs.size());
-        const int64_t n = static_cast<int64_t>(jobs.size());
-        for (int64_t a = 0; a < n;) {
-            const int64_t m = rows.launch_size(n - a);
+        int64_t a = 0;
+        while (a < n) {
+            if (a > 0 && o.seconds > 0.0 && clock.seconds() > o.seconds) break;
+            const int64_t m = std::min(rows.launch_size(n - a),
+                                       tight ? std::max(step, kPassFirst) : n - a);
             const bool keep = !s.chased_last() && m >= kKeepJobsPerRow * rows.rows();
             GPAP_TRY(rows.launch(jobs.data() + a, m, keep, flags.data() + a, &out->fixpoint.marked));
             out->fixpoint.launches += 1;
+            step = m;
             a += m;
         }
+        const bool cut = a < n;
+        jobs.resize(static_cast<size_t>(a));
         took = clock.seconds() - t0;
-        out->stats.probed += static_cast<int64_t>(jobs.size());
-        left -= static_cast<int64_t>(jobs.size());
+        ran = a;
+        out->stats.probed += a;
+        left -= a;
         s.record(jobs, flags.data(), failed);
-        if (failed.empty()) continue;
+        if (cut) out->stats.stop = GPAP_PROBE_DEADLINE;
+        if (failed.empty()) {
+            if (cut) break;
+            continue;
+        }
         units.resize(failed.size());
         for (size_t i = 0; i < failed.size(); ++i) {
             units[i] = failed[i] ^ 1;                  /* l failed, so ~l holds */
@@ -465,15 +491,13 @@ gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Cl
             break;
         }
         s.folded(fixed);
+        if (cut) break;
     }
     return GPAP_OK;
 }
 
-}  // namespace
-
-extern "C" gpap_status gpap_probe_fixpoint(gpap_engine *e, const gpap_probe_options *opts,
-                                           gpap_probe **out) {
-    if (!e || !out) return GPAP_ERR_ARG;
+/* The call; the entry point below guards it. */
+gpap_status fixpoint_call(gpap_engine *e, const gpap_probe_options *opts, gpap_probe **out) {
     const gpap_probe_options o = opts ? *opts : gpap_probe_options{};
     const Clock clock;
     auto p = std::make_unique<gpap_probe>();
@@ -523,6 +547,16 @@ extern "C" gpap_status gpap_probe_fixpoint(gpap_engine *e, const gpap_probe_opti
     p->fixpoint.folds = s.folds();
     p->fixpoint.chased = s.chased();
     return finish();
+}
+
+}  // namespace
+
+/* guard_entry: the formula's size sets the host containers the chase builds at its first fold
+ * (gpap_internal.hpp). */
+extern "C" gpap_status gpap_probe_fixpoint(gpap_engine *e, const gpap_probe_options *opts,
+                                           gpap_probe **out) {
+    if (!e || !out) return GPAP_ERR_ARG;
+    return gpap::guard_entry("gpap_probe_fixpoint", [&] { return fixpoint_call(e, opts, out); });
 }
 
 extern "C" void gpap_probe_fixpoint_stats_get(const gpap_probe *p, gpap_fixpoint_stats *out) {

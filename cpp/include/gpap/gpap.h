@@ -359,9 +359,10 @@ gpap_status gpap_probe_conflicts(const gpap_probe *p, int32_t *out, int64_t capa
  *  literals, `exhausted` = 1 iff the fixpoint was reached (a proof that no free literal fails),
  *  `stop` as for a sweep, GPAP_PROBE_UNSAT also when the folded units conflict.
  *  On the queue (docs/ENGINE.md) every row ends at the baseline, as gpap_engine_reset(e, R)
- *  leaves an engine; in chunks the engine ends as gpap_probe_combinations leaves it. On an
- *  error the baseline may already hold folded units, and a fold that failed part-way leaves it
- *  unsettled: discard the engine. */
+ *  leaves an engine, unless the folded units conflict: the rows then hold a conflicting
+ *  baseline, and a reset comes before any readout of them. In chunks the engine ends as
+ *  gpap_probe_combinations leaves it. On an error the baseline may already hold folded units,
+ *  and a fold that failed part-way leaves it unsettled: discard the engine. */
 gpap_status gpap_probe_fixpoint(gpap_engine *e, const gpap_probe_options *opts, gpap_probe **out);
 
 /** What only a fixpoint reports; zeros for a gpap_probe from any other call. */
