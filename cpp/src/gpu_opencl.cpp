@@ -189,24 +189,24 @@ constexpr uint32_t rows_at(std::initializer_list<int> positions) {
 constexpr uint32_t kNoRows = 0;
 constexpr uint32_t kFixRows = rows_at({0, 1, 8});      /* st, ab, ..., trail */
 constexpr uint32_t kCleanRows = rows_at({0, 1, 9});    /* st, ab, ..., init, trail */
-constexpr uint32_t kQueueRows = rows_at({0, 1, 8});    /* st, ab, ..., ab_init, trail */
+constexpr uint32_t kQueueRows = rows_at({0, 1, 8});    /* st, ab, ..., ab_init, trail; the
+                                                          * probe kernel's too */
 constexpr uint32_t kFirstRows = rows_at({0});          /* bcast_rows' dst, or ab */
 constexpr uint32_t kSoundRows = rows_at({0, 1});       /* st, ab */
 constexpr uint32_t kRebaseRows = rows_at({0, 1, 2});   /* st, ab, trail (the fold's: row 0) */
 constexpr int kRowSlots = 3;             /* prm[3], prm[4], prm[5] in bcp.cl */
 /* At most 16 pieces: GPAP_PIECES' bound in bcp.cl. */
 constexpr int kMaxPieces = 16;
-/* The pointer arguments of the widest kernel besides its row buffers: the queue's ten other
- * buffers and its parameter block. */
+/* The pointer arguments of the widest kernel besides its row buffers: the queue's (or the
+ * probe kernel's) ten other buffers and its parameter block. */
 constexpr int kOtherArgs = 11;
 /* Rows per piece of a row buffer in one piece: every row is in piece 0. */
 constexpr int64_t kOnePiece = (int64_t)1 << 62;
 
 /* THE list of kernels this plug ships: bcp.cl defines `gpap_<key with . as _>` for each. A key
- * missing here is a kernel the OpenCL backend does not have: the trajectory, and the fixpoint's
- * probe kernel, without which the engine runs the fixpoint's probes as plain queued jobs.
- * A scalar fixpoint kernel (.w0) runs a row on one work item, a WAVE one (.w1) on a work group
- * of kWaveW. A row per work item, not per warp, because the scalar kernel is dispatched on
+ * missing here is a kernel the OpenCL backend does not have: the trajectory.
+ * A scalar kernel (.w0) runs a row on one work item, a WAVE one (.w1) on a work group of
+ * kWaveW. A row per work item, not per warp, because the scalar kernel is dispatched on
  * small formulas, where a warp per row loses (docs/findings/OPENCL_FINDINGS.md §9). The fold's
  * rebase runs a row on a work group of kWaveW whatever the queue's kernel, as Triton runs it.
  * bcast_rows copies 4 columns per work item (measured: §8). */
@@ -229,6 +229,10 @@ constexpr ClSpec kSpecs[] = {
     {"queue.s8.w0", ROWS, 1, kQueueRows},
     {"queue.s16.w1", LANES, kWaveW, kQueueRows},
     {"queue.s8.w1", LANES, kWaveW, kQueueRows},
+    {"probe.s16.w0", ROWS, 1, kQueueRows},
+    {"probe.s8.w0", ROWS, 1, kQueueRows},
+    {"probe.s16.w1", LANES, kWaveW, kQueueRows},
+    {"probe.s8.w1", LANES, kWaveW, kQueueRows},
     {"rebase", LANES, kWaveW, kRebaseRows},
     {"bcast_rows", GRID, 4, kFirstRows},
     {"fill_i8", ROWS, 1, kNoRows},

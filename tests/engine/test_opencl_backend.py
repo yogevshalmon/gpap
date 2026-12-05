@@ -720,4 +720,4 @@ def test_the_plug_launches_the_group_sizes_bcp_cl_is_written_for():
     lanes = {"gpap_" + k.replace(".", "_")
              for k in re.findall(r'\{"([a-z0-9_.]+)",\s*LANES', table)}
     declared = {fn for fn, group in _declared_groups(src).items() if group}
-    assert len(lanes) >= 6 and declared == lanes, (sorted(declared ^ lanes), sorted(lanes))
+    assert len(lanes) >= 8 and declared == lanes, (sorted(declared ^ lanes), sorted(lanes))

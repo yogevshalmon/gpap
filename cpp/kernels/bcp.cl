@@ -1,6 +1,6 @@
 /* GPAP's BCP kernels in OpenCL C: the fixpoint kernels of bcp.py (scalar and WAVE, plain and
- * CLEAN), its queue and the fold's rebase, and the support kernels of helpers.py, for a GPU
- * library that cannot load Triton's binaries.
+ * CLEAN), its queue, the failed-literal fixpoint's probes and the fold's rebase, and the support
+ * kernels of helpers.py, for a GPU library that cannot load Triton's binaries.
  *
  * BUILD INPUT: CMake embeds this file in libgpap as a string; the OpenCL plug
  * (cpp/src/gpu_opencl.cpp) compiles it on the device at first use.
@@ -48,11 +48,14 @@
  *     the extent before touching memory.
  *   * WORDS ARE UNSIGNED. The packed word's sum field wraps off the top by design; that is
  *     defined for `uint` and undefined for `int` in C.
+ *   * THE FIXPOINT'S MARKS ARE ATOMICS. Its probe rows read and stamp one shared word per literal
+ *     and race for it by design (gpap_mark_*). Triton reads and stamps it with plain loads and
+ *     stores; in OpenCL C two work items that touch one word without an atomic are a data
+ *     race, which the Oclgrind check reports (docs/OPENCL.md), so here every access is one.
  *
  * Plain OpenCL C 1.2 with no vendor extension, and one host macro, GPAP_PIECES, which defaults
  * to one piece, so the same file runs under libgpap's OpenCL plug, under another host's loader
- * and on a CPU implementation. Not ported: the trajectory (sampling) kernel, and the probe
- * kernel, the fixpoint's marks and kept states. */
+ * and on a CPU implementation. Not ported: the trajectory (sampling) kernel. */
 
 #define GPAP_PRM_N0 0
 #define GPAP_PRM_N1 1
@@ -377,19 +380,20 @@ int gpap_wave_entry(__global uint *st_row, __global uint *ab_row, __global int *
  * `occ_mid` is read by the CLEAN tail only: the propagate reads the binary/long split off the
  * payload's tag bit. */
 
-/* bcp.py::_wave_propagate — the waves of one row, from a seeded trail to its fixpoint or a
- * conflict, with the frontier flattened over the lanes as there. Every lane enters
- * straight from a barrier, with the tail and the conflict flag in `sh`, and leaves straight
- * from one. Gives each lane the trail depth, the conflict flag and the entries walked. */
+/* bcp.py::_wave_propagate — the waves of one row, from trail entry `head` (0 on a seeded row;
+ * a kept state's depth in the probe kernel) to its fixpoint or a conflict, with the frontier
+ * flattened over the lanes as there. Every lane enters straight from a barrier, with the tail
+ * and the conflict flag in `sh`, and leaves straight from one. Gives each lane the trail depth,
+ * the conflict flag and the entries walked. */
 void gpap_wave_propagate(__global uint *st_row, __global uint *ab_row, __global int *trail_row,
                          __global const int *occ_off, __global const int *occ_cls,
                          volatile __local int *sh, __local int *seg_s, __local int *seg_e,
-                         __local uint *seg_neg, const int TRAIL_CAP, const int SHIFT,
+                         __local uint *seg_neg, int head, const int TRAIL_CAP, const int SHIFT,
                          int *tail_out, int *conflicted_out, int *n_ops_out)
 {
     const int W = GPAP_WAVE_W;
     const int lane = (int)get_local_id(0);
-    int head = 0, n_ops = 0, tail = 0, conflicted = 0;
+    int n_ops = 0, tail = 0, conflicted = 0;
     for (;;) {
         tail = sh[GPAP_SH_TAIL];
         conflicted = sh[GPAP_SH_CONFLICT];
@@ -509,7 +513,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
 
     int tail = 0, conflicted = 0, n_ops = 0;
     gpap_wave_propagate(st_row, ab_row, trail_row, occ_off, occ_cls, sh, seg_s, seg_e, seg_neg,
-                        TRAIL_CAP, SHIFT, &tail, &conflicted, &n_ops);
+                        0, TRAIL_CAP, SHIFT, &tail, &conflicted, &n_ops);
     if (lane == 0)
         gpap_row_results(k, active, conflict, nprops, nops, ndecs, tail, conflicted, n_ops,
                          decided);
@@ -646,6 +650,30 @@ void gpap_clean_bitmap(__global uint *ab_row, __global const uint *ab_init,
     }
 }
 
+/* bcp.py::_restore_row on one work item: put a row back at the baseline from its trail, its
+ * packed words and its bitmap words. */
+void gpap_restore_row(__global uint *st_row, __global uint *ab_row, __global const uint *init,
+                      __global const uint *ab_init, __global const int *trail_row,
+                      __global const int *occ_off, __global const int *occ_mid,
+                      __global const int *occ_cls, const int tail, const long M, const long NW)
+{
+    gpap_clean_packed(st_row, init, trail_row, occ_off, occ_mid, occ_cls, tail, M);
+    gpap_clean_bitmap(ab_row, ab_init, trail_row, tail, NW, 0, 1);
+}
+
+/* bcp.py::_restore_row on the lanes of a row: the two restores, and the barrier that orders
+ * their stores before the next loads of the same words. Every lane calls it: two barriers. */
+void gpap_wave_restore(__global uint *st_row, __global uint *ab_row, __global const uint *init,
+                       __global const uint *ab_init, __global const int *trail_row,
+                       __global const int *occ_off, __global const int *occ_mid,
+                       __global const int *occ_cls, __local int *seg_s, const int tail,
+                       const long M, const long NW)
+{
+    gpap_wave_clean(st_row, init, trail_row, occ_off, occ_mid, occ_cls, seg_s, tail, M);
+    gpap_clean_bitmap(ab_row, ab_init, trail_row, tail, NW, (int)get_local_id(0), GPAP_WAVE_W);
+    barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE);
+}
+
 /* bcp.py::_bcp_queue_kernel, WAVE = 0: one work item per row. The row takes the next job from
  * the shared counter, seeds and propagates it, writes the job's flag and implied count,
  * restores the packed words and the bitmap words it touched, and takes another, until the
@@ -683,8 +711,8 @@ void gpap_queue_scalar_row(__global const long *prm, const gpap_rows *st, const 
         sum_ops += t.nops;
         sum_props += t.tail;
         sum_decs += decided;
-        gpap_clean_packed(st_row, init, trail_row, occ_off, occ_mid, occ_cls, t.tail, M);
-        gpap_clean_bitmap(ab_row, ab_init, trail_row, t.tail, NW, 0, 1);
+        gpap_restore_row(st_row, ab_row, init, ab_init, trail_row, occ_off, occ_mid, occ_cls,
+                         t.tail, M, NW);
     }
     rowsum[k * 3] = sum_ops;
     rowsum[k * 3 + 1] = sum_props;
@@ -693,8 +721,8 @@ void gpap_queue_scalar_row(__global const long *prm, const gpap_rows *st, const 
 
 /* bcp.py::_bcp_queue_kernel, WAVE = 1: a work group of GPAP_WAVE_W lanes per row. Lane 0 takes
  * the job and seeds it while the others wait at the barrier; the lanes propagate it and
- * restore what it touched; a second barrier closes the job. The job index travels in `sh`, so
- * every lane leaves the loop on the same pass. */
+ * restore what it touched, and the restore's last barrier closes the job. The job index
+ * travels in `sh`, so every lane leaves the loop on the same pass. */
 #define GPAP_SH_JOB 2
 
 void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
@@ -741,7 +769,7 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
 
         int tail = 0, conflicted = 0, n_ops = 0;
         gpap_wave_propagate(st_row, ab_row, trail_row, occ_off, occ_cls, sh, seg_s, seg_e,
-                            seg_neg, TRAIL_CAP, SHIFT, &tail, &conflicted, &n_ops);
+                            seg_neg, 0, TRAIL_CAP, SHIFT, &tail, &conflicted, &n_ops);
         if (lane == 0) {
             conf[job] = (char)(conflicted != 0);
             impl[job] = tail - decided;
@@ -749,9 +777,8 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
             sum_props += tail;
             sum_decs += decided;
         }
-        gpap_wave_clean(st_row, init, trail_row, occ_off, occ_mid, occ_cls, seg_s, tail, M);
-        gpap_clean_bitmap(ab_row, ab_init, trail_row, tail, NW, lane, W);
-        barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE);
+        gpap_wave_restore(st_row, ab_row, init, ab_init, trail_row, occ_off, occ_mid, occ_cls,
+                          seg_s, tail, M, NW);
     }
     if (lane == 0) {
         rowsum[k * 3] = sum_ops;
@@ -797,6 +824,309 @@ GPAP_QUEUE_KERNEL(gpap_queue_s16_w0, 16)
 GPAP_QUEUE_KERNEL(gpap_queue_s8_w0, 8)
 GPAP_QUEUE_WAVE_KERNEL(gpap_queue_s16_w1, 16)
 GPAP_QUEUE_WAVE_KERNEL(gpap_queue_s8_w1, 8)
+
+/* ------------------------------------------------------------------ the fixpoint's probes */
+
+/* bcp.py::_bcp_probe_kernel: width-1 probes for the failed-literal fixpoint
+ * (cpp/src/fixpoint.cpp), N_JOBS literals over the rows, one launch, each literal's verdict
+ * exact: 1 = it fails from the baseline, 0 = it does not, shown by a propagation, 2 = it does
+ * not, shown by a mark. Why MARKS and KEPT STATES change no verdict is that docstring's; here
+ * they run as there, with the same budget rule and constants:
+ *   * marks[lit] == VER: the literal was true in a state that did not conflict. A row stamps
+ *     every literal a probe added to its trail once the probe ends without a conflict, and
+ *     answers a marked literal without a propagation. Rows race for the marks, through atomics
+ *     (gpap_mark_is, gpap_mark_stamp): a read that comes before another row's stamp probes a
+ *     literal that could have been answered, and a stamp only ever writes VER, so a race
+ *     costs time, never a verdict.
+ *   * a row keeps the state of its last probe (its trail, propagated to `head`) and sets the
+ *     next literal on top of it, for as many probes as its budget allows; a conflict there is
+ *     probed again from the baseline, and a literal whose negation the state holds is set only
+ *     after a restore. Rows below KEEP_FROM probe from the baseline every time.
+ * Every row is at the baseline when the launch ends.
+ * Extent: (rows). Scalars: M, NW, TRAIL_CAP, N_JOBS, VER, KEEP_FROM. */
+
+/* A literal's mark, read and stamped as atomics (the header says why). A stamp only ever raises
+ * a word to VER, the call's newest version, so it needs no read first. */
+int gpap_mark_is(__global int *marks, const int lit, const int VER)
+{
+    return atomic_or((volatile __global int *)(marks + lit), 0) == VER;
+}
+
+void gpap_mark_stamp(__global int *marks, const int lit, const int VER)
+{
+    atomic_max((volatile __global int *)(marks + lit), VER);
+}
+
+/* The budget of a row's states, as _bcp_probe_kernel keeps it: a state that took its whole
+ * budget doubles it (after `wait` such states, once a conflict set it back), and a conflict
+ * on a kept state sets it back to one and doubles the wait. */
+typedef struct {
+    int budget, penalty, wait;
+} gpap_budget;
+
+void gpap_budget_spent(gpap_budget *b, const int keeps)
+{
+    if (!keeps) return;
+    if (b->wait > 0)
+        b->wait -= 1;
+    else
+        b->budget = b->budget * 2 < (1 << 24) ? b->budget * 2 : (1 << 24);
+}
+
+void gpap_budget_clash(gpap_budget *b)
+{
+    b->budget = 1;
+    b->penalty = b->penalty * 2 > 8 ? b->penalty * 2 : 8;
+    if (b->penalty > (1 << 20)) b->penalty = 1 << 20;
+    b->wait = b->penalty;
+}
+
+/* WAVE = 0: one work item per row. */
+void gpap_probe_scalar_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
+                           __global const int *lits, __global const int *occ_off,
+                           __global const int *occ_mid, __global const int *occ_cls,
+                           __global const uint *init, __global const uint *ab_init,
+                           const gpap_rows *trail, volatile __global int *next,
+                           __global char *verdict, __global long *rowsum, __global int *marks,
+                           const int SHIFT)
+{
+    const long k = (long)get_global_id(0);
+    if (k >= prm[GPAP_PRM_N0]) return;
+    const long M = prm[GPAP_PRM_ARG + 0];
+    const long NW = prm[GPAP_PRM_ARG + 1];
+    const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 2];
+    const int n_jobs = (int)prm[GPAP_PRM_ARG + 3];
+    const int VER = (int)prm[GPAP_PRM_ARG + 4];
+    const int keeps = k >= prm[GPAP_PRM_ARG + 5];   /* KEEP_FROM */
+    __global uint *st_row = gpap_row(st, k, M);
+    __global uint *ab_row = gpap_row(ab, k, NW);
+    __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
+
+    long sum_ops = 0, sum_props = 0, sum_run = 0;
+    gpap_trail t = {0, 0, 0, 0};                    /* the kept state: its trail and head */
+    int taken = 0;                                  /* probes on it; 0 = at the baseline */
+    gpap_budget b = {1, 0, 0};
+    for (;;) {
+        const int job = atomic_inc(next);
+        if (job >= n_jobs) break;
+        const int lit = lits[job];
+        if (gpap_mark_is(marks, lit, VER)) {
+            verdict[job] = 2;
+            continue;
+        }
+        const int spent = taken >= b.budget;
+        if (taken > 0 && (spent || (ab_row[lit >> 5] & (1u << ((lit ^ 1) & 31))) != 0u)) {
+            /* The state took its budget, or holds the literal's negation: back to the
+             * baseline, where the literal is free. */
+            if (spent) gpap_budget_spent(&b, keeps);
+            sum_props += t.tail;
+            gpap_restore_row(st_row, ab_row, init, ab_init, trail_row, occ_off, occ_mid, occ_cls,
+                             t.tail, M, NW);
+            t.head = t.tail = 0;
+            taken = 0;
+        }
+        int fails = 0, base = 0;
+        for (;;) {               /* twice at most: a conflict on a kept state, then the baseline */
+            base = t.tail;
+            const uint w = ab_row[lit >> 5];
+            if ((w & (1u << (lit & 31))) == 0u) {   /* else the kept state already holds it */
+                ab_row[lit >> 5] = w | (1u << (lit & 31));
+                trail_row[t.tail] = lit;
+                t.tail += 1;
+            }
+            t.conflict = 0;
+            t.nops = 0;
+            gpap_propagate(st_row, ab_row, trail_row, occ_off, occ_mid, occ_cls, &t, TRAIL_CAP,
+                           SHIFT);
+            sum_ops += t.nops;
+            if (t.conflict == 0) break;
+            const int on_state = taken;
+            sum_props += t.tail;
+            gpap_restore_row(st_row, ab_row, init, ab_init, trail_row, occ_off, occ_mid, occ_cls,
+                             t.tail, M, NW);
+            t.head = t.tail = 0;
+            taken = 0;
+            if (on_state == 0) {                    /* from the baseline: the literal's own */
+                fails = 1;
+                break;
+            }
+            gpap_budget_clash(&b);
+        }
+        sum_run += 1;
+        if (fails == 0) {        /* what this probe added cannot fail either: stamp it once */
+            for (int i = base; i < t.tail; ++i) gpap_mark_stamp(marks, trail_row[i], VER);
+            taken += 1;
+        }
+        verdict[job] = (char)fails;
+    }
+    if (t.tail > 0) {                               /* the last state: back to the baseline */
+        sum_props += t.tail;
+        gpap_restore_row(st_row, ab_row, init, ab_init, trail_row, occ_off, occ_mid, occ_cls,
+                         t.tail, M, NW);
+    }
+    rowsum[k * 3] = sum_ops;
+    rowsum[k * 3 + 1] = sum_props;
+    rowsum[k * 3 + 2] = sum_run;
+}
+
+/* WAVE = 1: a work group of GPAP_WAVE_W lanes per row. Lane 0 takes the job, reads its mark and
+ * whether the kept state holds its negation, and hands both to the lanes in `sh`; it sets the
+ * literal and the lanes propagate it. Every lane keeps the state and its budget alike, from
+ * what they all read after a barrier, so they take every branch together. A barrier closes
+ * each job, so lane 0 writes the next one's words only once every lane has read this one's. */
+#define GPAP_SH_FLAG 3            /* 1 = the job's literal is marked, 2 = the state holds ~lit */
+
+void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
+                         __global const int *lits, __global const int *occ_off,
+                         __global const int *occ_mid, __global const int *occ_cls,
+                         __global const uint *init, __global const uint *ab_init,
+                         const gpap_rows *trail, volatile __global int *next,
+                         __global char *verdict, __global long *rowsum, __global int *marks,
+                         volatile __local int *sh, __local int *seg_s, __local int *seg_e,
+                         __local uint *seg_neg, const int SHIFT)
+{
+    const int W = GPAP_WAVE_W;
+    const int lane = (int)get_local_id(0);
+    const long k = (long)get_global_id(0) / W;
+    if (k >= prm[GPAP_PRM_N0]) return;              /* a whole group, or none of it */
+    const long M = prm[GPAP_PRM_ARG + 0];
+    const long NW = prm[GPAP_PRM_ARG + 1];
+    const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 2];
+    const int n_jobs = (int)prm[GPAP_PRM_ARG + 3];
+    const int VER = (int)prm[GPAP_PRM_ARG + 4];
+    const int keeps = k >= prm[GPAP_PRM_ARG + 5];   /* KEEP_FROM */
+    __global uint *st_row = gpap_row(st, k, M);
+    __global uint *ab_row = gpap_row(ab, k, NW);
+    __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
+
+    long sum_ops = 0, sum_props = 0, sum_run = 0;  /* lane 0's */
+    int head = 0, tail = 0, taken = 0;              /* the kept state, alike in every lane */
+    gpap_budget b = {1, 0, 0};
+    for (;;) {
+        if (lane == 0) {
+            const int job = atomic_inc(next);
+            int flag = 0;
+            if (job < n_jobs) {
+                const int lit = lits[job];
+                if (gpap_mark_is(marks, lit, VER))
+                    flag = 1;
+                else if ((ab_row[lit >> 5] & (1u << ((lit ^ 1) & 31))) != 0u)
+                    flag = 2;
+            }
+            sh[GPAP_SH_JOB] = job < n_jobs ? job : -1;
+            sh[GPAP_SH_FLAG] = flag;
+        }
+        barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE);
+        const int job = sh[GPAP_SH_JOB];
+        const int flag = sh[GPAP_SH_FLAG];
+        if (job < 0) break;
+        if (flag == 1) {
+            if (lane == 0) verdict[job] = 2;
+        } else {
+            const int lit = lits[job];
+            const int spent = taken >= b.budget;
+            if (taken > 0 && (spent || flag == 2)) {
+                if (spent) gpap_budget_spent(&b, keeps);
+                if (lane == 0) sum_props += tail;
+                gpap_wave_restore(st_row, ab_row, init, ab_init, trail_row, occ_off, occ_mid,
+                                  occ_cls, seg_s, tail, M, NW);
+                head = tail = 0;
+                taken = 0;
+            }
+            int fails = 0, base = 0;
+            for (;;) {           /* twice at most: a conflict on a kept state, then the baseline */
+                base = tail;
+                if (lane == 0) {
+                    const uint w = ab_row[lit >> 5];
+                    int top = tail;
+                    if ((w & (1u << (lit & 31))) == 0u) {   /* else the state already holds it */
+                        ab_row[lit >> 5] = w | (1u << (lit & 31));
+                        trail_row[top] = lit;
+                        top += 1;
+                    }
+                    sh[GPAP_SH_TAIL] = top;
+                    sh[GPAP_SH_CONFLICT] = 0;
+                }
+                barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE);
+                int conflicted = 0, n_ops = 0;
+                gpap_wave_propagate(st_row, ab_row, trail_row, occ_off, occ_cls, sh, seg_s, seg_e,
+                                    seg_neg, head, TRAIL_CAP, SHIFT, &tail, &conflicted, &n_ops);
+                if (lane == 0) sum_ops += n_ops;
+                head = tail;
+                if (conflicted == 0) break;
+                const int on_state = taken;
+                if (lane == 0) sum_props += tail;
+                gpap_wave_restore(st_row, ab_row, init, ab_init, trail_row, occ_off, occ_mid,
+                                  occ_cls, seg_s, tail, M, NW);
+                head = tail = 0;
+                taken = 0;
+                if (on_state == 0) {                /* from the baseline: the literal's own */
+                    fails = 1;
+                    break;
+                }
+                gpap_budget_clash(&b);
+            }
+            if (lane == 0) {
+                sum_run += 1;
+                verdict[job] = (char)fails;
+            }
+            if (fails == 0) {    /* what this probe added cannot fail either: stamp it once */
+                for (int i = base + lane; i < tail; i += W)
+                    gpap_mark_stamp(marks, trail_row[i], VER);
+                taken += 1;
+            }
+        }
+        barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE);
+    }
+    if (tail > 0) {                                 /* the last state: back to the baseline */
+        if (lane == 0) sum_props += tail;
+        gpap_wave_restore(st_row, ab_row, init, ab_init, trail_row, occ_off, occ_mid, occ_cls,
+                          seg_s, tail, M, NW);
+    }
+    if (lane == 0) {
+        rowsum[k * 3] = sum_ops;
+        rowsum[k * 3 + 1] = sum_props;
+        rowsum[k * 3 + 2] = sum_run;
+    }
+}
+
+#define GPAP_PROBE_KERNEL(NAME, SHIFT)                                                        \
+    __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
+                       __global const int *lits, __global const int *occ_off,                \
+                       __global const int *occ_mid, __global const int *occ_cls,             \
+                       __global const uint *init, __global const uint *ab_init,              \
+                       GPAP_ROW_PARAMS(trail), __global int *next, __global char *verdict,   \
+                       __global long *rowsum, __global int *marks)                           \
+    {                                                                                         \
+        GPAP_STATE_ROWS                                                                       \
+        gpap_probe_scalar_row(prm, &st, &ab, lits, occ_off, occ_mid, occ_cls, init, ab_init, \
+                              &trail, (volatile __global int *)next, verdict, rowsum, marks, \
+                              SHIFT);                                                        \
+    }
+
+#define GPAP_PROBE_WAVE_KERNEL(NAME, SHIFT)                                                   \
+    __kernel GPAP_WAVE_GROUP                                                                  \
+    void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),            \
+                       __global const int *lits, __global const int *occ_off,                \
+                       __global const int *occ_mid, __global const int *occ_cls,             \
+                       __global const uint *init, __global const uint *ab_init,              \
+                       GPAP_ROW_PARAMS(trail), __global int *next, __global char *verdict,   \
+                       __global long *rowsum, __global int *marks)                           \
+    {                                                                                         \
+        volatile __local int sh[4];                                                           \
+        __local int seg_s[GPAP_WAVE_W];                                                       \
+        __local int seg_e[GPAP_WAVE_W];                                                       \
+        __local uint seg_neg[GPAP_WAVE_W];                                                    \
+        GPAP_STATE_ROWS                                                                       \
+        gpap_probe_wave_row(prm, &st, &ab, lits, occ_off, occ_mid, occ_cls, init, ab_init,   \
+                            &trail, (volatile __global int *)next, verdict, rowsum, marks,   \
+                            sh, seg_s, seg_e, seg_neg, SHIFT);                               \
+    }
+
+GPAP_PROBE_KERNEL(gpap_probe_s16_w0, 16)
+GPAP_PROBE_KERNEL(gpap_probe_s8_w0, 8)
+GPAP_PROBE_WAVE_KERNEL(gpap_probe_s16_w1, 16)
+GPAP_PROBE_WAVE_KERNEL(gpap_probe_s8_w1, 8)
 
 /* bcp.py::_bcp_rebase_kernel: after a fold (QueuedCall::fold) move row k from the old baseline
  * to the new one, `init` and `ab_init`, by the queue's restore run with the fold's trail: the

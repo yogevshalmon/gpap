@@ -6,23 +6,23 @@
 > §5's and §6's losses (formulas with many small folds, mostly on the A100) are open, as are
 > §7's (a few formulas of one to three seconds on the A100), and §8's (kept states on a GPU
 > whose kernel watchdog keeps launches short). OpenCL folds on the queue's rows too (the
-> `rebase` kernel, §9), without marks or kept states until the probe kernel is ported to
-> `bcp.cl`.
+> `rebase` kernel, §9), and its probes mark and keep states (the probe kernel, §10).
 > **Measured:** 2026-11-26 on a laptop's RTX 4080 (12 GB, WSL2), branch `fixpoint-74` on main
 > `b60717c`: a schedule emulation on the engine (§2), the build (§3, §4) and the 47 formulas of
 > the 2026-11-24 record (§5); 2026-11-26 to 27, 173 large formulas on a Colab T4 and an Athena
 > A100 against CaDiCaL on a Zeus core, and the ring-0 fix (§6); 2026-11-27, marks and kept
 > states on the RTX 4080, a Colab T4 (the prototype) and an Athena A100 (§7); 2026-12-04, the
 > branch rebased onto main `5888426`, on the A100 and the RTX 4080 (§8); 2026-12-04, OpenCL's
-> fold on the queue against its chunks on the RTX 4080 (§9). The rounds it replaces
+> fold on the queue against its chunks on the RTX 4080 (§9); 2026-12-05, OpenCL's marks and kept
+> states on the RTX 4080 and an Athena A100 (§10). The rounds it replaces
 > were measured on 2026-11-24 ([PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §12's
 > formulas; data in `$GPAP_RESULTS/width1_vs_cadical_20261124/`).
 > **Rule lives in:** `cpp/src/fixpoint.cpp` (the schedule, the chase, the counts, when a launch
 > keeps states), `cpp/src/engine.cpp` (`QueuedCall::fold`, `QueuedCall::launch_probes`),
 > `cpp/kernels/bcp.py` (`_bcp_rebase_kernel`, `_bcp_probe_kernel`), `cpp/kernels/bcp.cl`
-> (`gpap_rebase`).
+> (`gpap_rebase`, `gpap_probe_*`).
 > **Gated by:** `tests/engine/test_fixpoint.py`, `tests/engine/test_opencl_pieces.py` (the
-> rebase across row pieces).
+> rebase and the probe kernel across row pieces).
 
 The design is in [ENGINE.md](../ENGINE.md) §3 and §6b. Data, drivers and logs:
 `$GPAP_RESULTS/fixpoint_20261126/`.
@@ -521,6 +521,10 @@ waited for the block (`test_a_budget_splits_no_block`). Data: `rebase_a100/`, `r
 
 ## 9. On OpenCL: the fold on the queue (2026-12-04)
 
+> 2026-12-05: the probe kernel is in `bcp.cl` too, so OpenCL's probes mark and keep states
+> (§10). What follows measured its plain queued jobs, which `GPAP_MARKS=0` still runs; §10
+> measures them against the chunks on an A100 too.
+
 The `rebase` kernel is now in `bcp.cl` (`gpap_rebase`: the queue's restore run with the fold's
 trail, a work group of 32 a row, across row pieces where the plug splits the rows), so OpenCL
 folds in place on the queue's rows as CUDA does. It has no probe kernel yet: its probes are
@@ -539,3 +543,40 @@ best of 3) and `scripts/ocl_compare.py`; data `ocl_local/`.
   OpenCL on the queue takes 1.20 times as long (1.03 to 1.45). Against CUDA as it ships it
   takes 1.13 to 1.50 times as long, except on `bvsub` (4.5) and `exam_flat` (2.7), where CUDA's
   marks and kept states pay: porting the probe kernel would close that.
+
+## 10. On OpenCL: marks and kept states (2026-12-05)
+
+The probe kernel is in `bcp.cl` too (`gpap_probe_*`, scalar and WAVE), so OpenCL's fixpoint
+marks and keeps states as CUDA's does (§7), by the same budget rule. Its marks are atomics where
+Triton's are plain loads and stores: rows race for them by design, and Oclgrind's race check
+reported a plain access that races (741 events on a test of two rows) and reports nothing with
+atomics. The atomics did not move the times below: 114.1 s in all with plain accesses, 114.3 s
+with atomics. Harness `scripts/ab_ocl2.py` (OpenCL with the probe kernel, its plain queued jobs
+under `GPAP_MARKS=0`, its chunks under `GPAP_QUEUE=0`, and CUDA with and without marks,
+interleaved in one process, best of 3; a run picks its arms) and `scripts/ocl_probe_compare.py`;
+data `ocl_probe_local/ab_final.jsonl` (`ab.jsonl` is the build with plain accesses) and
+`ocl_probe_a100/` (the rows, and the cells that ran the tests).
+
+- **RTX 4080 under WSL, through PoCL 7.2's CUDA driver**, §7's 16 formulas, full blocks on both
+  backends (`GPAP_QUEUE_WATCHDOG=0`, as on a device without a watchdog; §8 says what a watchdog
+  costs kept states): the failed list and the root are the same on all 16 in the four arms. The
+  probe kernel makes OpenCL 1.39 times as fast as its plain queued jobs (geometric mean; 155.8 s
+  to 114.3 s in all; from 0.89 on `Kakuro-easy`, a formula of two seconds whose plain arm moved
+  by 12% between two runs, to 5.8 on `bvsub`), as it makes CUDA 1.42 times as fast. OpenCL now
+  takes 1.15 times CUDA's time (0.95 to 1.34): `bvsub` 0.96 and `exam_flat` 1.17, which §9 read
+  at 4.5 and 2.7.
+- **Athena A100 through NVIDIA's OpenCL, no watchdog**, §6's 173 formulas with §8's 600 s
+  deadline, full blocks on both backends (a launch a block, as many on each): the failed list
+  and the root are the same in every arm that finishes, on the 172 formulas that finish (`oisc`
+  reaches the deadline in every arm, as in §8). Over the 28 of a second or more on CUDA, the
+  probe kernel makes OpenCL 1.21 times as fast as its plain queued jobs (geometric mean; 0.95 on
+  `rook-56-0-0` to 3.16 on `bvsub`; 514.2 s to 435.8 s over the 172). OpenCL then takes 1.02
+  times CUDA's time (0.66 to 1.81), where its plain jobs take 1.23 times. Its slowest are the
+  longest formulas, where it runs fewer rows and its plain jobs lag as much (`bmc_QICE` 1.81
+  with 487 rows against 591, `T105` 1.26 with 883 against 1,075); its fastest are `spg_200_316`
+  and `exam_flat` (0.66 and 0.68), formulas of one to two seconds on which §8 read CUDA's marks
+  and kept states at 0.64 and 0.98. In all, 435.8 s against CUDA's 389.7 s. On the queue the
+  plain jobs are 3.39 times as fast as the chunks (over the 170 formulas both finish; 3.55 over
+  the 26 of a second or more, up to 24 on `64_25`), and the chunks miss the deadline on
+  `6s281b35` and `bmc_QICE`, which the queue finishes in 137 s and 23 s. The engine tests pass
+  there on both backends and across row pieces.
