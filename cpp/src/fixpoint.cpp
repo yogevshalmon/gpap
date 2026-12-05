@@ -20,8 +20,8 @@
  * Two ways to run a block's launches and the folds, each its own class behind one driver: on
  * the queue, folding in place (QueuedCall::fold), and in chunks, folding with
  * gpap_assume_units. A block runs in as many launches as the executor gives it (on the queue,
- * whole blocks unless a watchdog bounds the call), none of them folding, so the launches never
- * change what fails.
+ * whole blocks unless a watchdog bounds the call or a deadline is near), none of them folding,
+ * so the launches never change what fails.
  *
  * On the queue a probe costs less than a queued job where the plug has the probe kernel
  * (bcp.py, _bcp_probe_kernel): a literal that was true in a state which did not conflict is
@@ -68,7 +68,7 @@ constexpr int32_t kChaseIdle = 2;
  *  - a test where one side ran no probe cannot compare, and keeps them. A GPU runs every row
  *    at once, so both sides take jobs; a device that runs a group's rows one after another
  *    (PoCL on a CPU) gives every job to the first rows, the control, and without this would
- *    never keep a state.
+ *    never keep a state. Under four rows there is no control: states are kept.
  * A chase block never keeps states: its literals are the ones likely to fail. */
 constexpr int64_t kKeepJobsPerRow = 32;
 constexpr int64_t kKeepTestEvery = 4;
@@ -218,18 +218,18 @@ class Schedule {
                 !(assignment[static_cast<size_t>(2 * v)] || assignment[static_cast<size_t>(2 * v + 1)]);
     }
 
-    /* The next block, at most `cap` literals; false when nothing is pending: the fixpoint.
-     * Nothing here reads the clock: a deadline may split a block into launches (drive), never
-     * move a fold. Counted only once recorded, so a block the budget leaves unrun counts
-     * nowhere. A chase block takes ring 0 alone first; once ring 0 is spent without a failure,
-     * the walk back along binary implications. A literal further back implies more, so its
-     * probe is deeper: mixing them into ring 0's blocks is slower where ring 0 finds the chain
-     * (measured: the fixpoint's findings). */
-    bool next(std::vector<int32_t> &jobs, int64_t cap) {
+    /* The next block; false when nothing is pending: the fixpoint. Nothing here reads a
+     * budget: a deadline may split a block into launches and a budget may cut one short
+     * (drive), never move a fold. Counted only once recorded, so a block the budget leaves
+     * unrun counts nowhere. A chase block takes ring 0 alone first; once ring 0 is spent
+     * without a failure, the walk back along binary implications. A literal further back
+     * implies more, so its probe is deeper: mixing them into ring 0's blocks is slower where
+     * ring 0 finds the chain (measured: the fixpoint's findings). */
+    bool next(std::vector<int32_t> &jobs) {
         jobs.clear();
         while (jobs.empty()) {
             if (chasing_) {
-                const int64_t want = std::max<int64_t>(1, std::min(cap, kChaseBlock));
+                const int64_t want = kChaseBlock;
                 const bool in_ring0 = head_ < ring0_end_;
                 while (static_cast<int64_t>(jobs.size()) < want) {
                     if (head_ < walk_.size() && (!in_ring0 || head_ < ring0_end_)) {
@@ -247,7 +247,7 @@ class Schedule {
                 continue;                              /* ring 0 held nothing pending: walk on */
             }
             last_chased_ = false;
-            const int64_t want = std::min<int64_t>(cap, block_);
+            const int64_t want = block_;
             while (cursor_ < n_lit_ && static_cast<int64_t>(jobs.size()) < want) {
                 if (pending(cursor_)) jobs.push_back(cursor_);
                 ++cursor_;
@@ -335,11 +335,11 @@ class Schedule {
 class QueueRows {
   public:
     QueueRows(gpap::QueuedCall &q, int64_t rows) : q_(q), rows_(rows) {}
-    /* The sets of a block's next launch, `left` of it still to run. Only a watchdog splits a
-     * block, by the clock's rule of queue_blocks.hpp with no budget: a deadline is checked
-     * between blocks, so launches sized by it would add launches and bound nothing. A split
-     * launch takes at least the chunk, which that rule's first launch takes too, so a small
-     * chase block before it does not restart the growth from a few sets. */
+    /* The sets of a block's next launch, `left` of it still to run. A watchdog splits a
+     * block by the clock's rule of queue_blocks.hpp with no budget: a deadline sizes no launch
+     * here (only a near one does, in drive). A split launch takes at least the chunk, which
+     * that rule's first launch takes too, so a small chase block before it does not restart
+     * the growth from a few sets. */
     int64_t launch_size(int64_t left) const {
         const int64_t rule = q_.next_block(std::numeric_limits<double>::infinity());
         return std::min(left, std::max(rule, q_.work().first));
@@ -416,17 +416,18 @@ class ChunkRows {
     std::vector<int32_t> lits_;
 };
 
-/* The one driver: next block, its launches, record, fold what failed; between blocks the
- * budget. A block runs in as many launches as the executor gives it, with no fold between
- * them, so the blocks, and with them which literals fail, do not depend on the rows, the
- * launches or the clock, unless a budget cuts the call.
+/* The one driver: next block, its launches, record, fold what failed. A block runs in as
+ * many launches as the executor gives it, with no fold between them, so the blocks, and with
+ * them which literals fail, do not depend on the rows, the launches or the clock, unless a
+ * budget cuts the call.
  *
- * Under a deadline, a block whose time at the last block's pace would not fit before it runs
- * in launches no larger than the last one (nor smaller than a first pass block), the deadline
- * checked between them; one it passes
- * cuts the block there, and the part that ran is recorded and folded like a whole block, so
- * the baseline holds every literal reported failed. The schedule is asked before the budget,
- * so a call whose last block ran is complete, whatever its budget. */
+ * The budget cuts a block, never reshapes one: `max_tuples` ends a block at the probe it
+ * allows, and under a deadline a block whose time at the last block's pace would not fit
+ * before it runs in launches no larger than the last one (nor smaller than a first pass block),
+ * the deadline checked between them. The part of a cut block that ran is recorded and folded
+ * like a whole block, so the baseline holds every literal reported failed, and the call stops.
+ * The schedule is asked before the budget, so a call whose last block ran in full is
+ * complete, whatever its budget. */
 template <typename Rows>
 gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Clock &clock,
                   gpap_probe *out) {
@@ -438,7 +439,7 @@ gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Cl
     int64_t ran = 0, step = 0;
     out->stats.stop = GPAP_PROBE_COMPLETE;
     for (;;) {
-        if (!s.next(jobs, std::max<int64_t>(left, 1))) break;        /* the fixpoint */
+        if (!s.next(jobs)) break;                      /* the fixpoint */
         /* Checked BETWEEN launches: abandoning one mid-flight leaves rows half-written. */
         const double now = clock.seconds();
         if (o.seconds > 0.0 && now > o.seconds) {
@@ -450,16 +451,17 @@ gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Cl
             break;
         }
         const int64_t n = static_cast<int64_t>(jobs.size());
+        const int64_t end = std::min(n, left);         /* the probes the budget allows */
         const double left_s = o.seconds - now;
         const bool tight = o.seconds > 0.0 && ran > 0 && step > 0 &&
-                           took * static_cast<double>(n) >= left_s * static_cast<double>(ran);
+                           took * static_cast<double>(end) >= left_s * static_cast<double>(ran);
         const double t0 = clock.seconds();
         flags.resize(jobs.size());
         int64_t a = 0;
-        while (a < n) {
+        while (a < end) {
             if (a > 0 && o.seconds > 0.0 && clock.seconds() > o.seconds) break;
-            const int64_t m = std::min(rows.launch_size(n - a),
-                                       tight ? std::max(step, kPassFirst) : n - a);
+            const int64_t m = std::min(rows.launch_size(end - a),
+                                       tight ? std::max(step, kPassFirst) : end - a);
             const bool keep = !s.chased_last() && m >= kKeepJobsPerRow * rows.rows();
             GPAP_TRY(rows.launch(jobs.data() + a, m, keep, flags.data() + a, &out->fixpoint.marked));
             out->fixpoint.launches += 1;
@@ -473,7 +475,7 @@ gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Cl
         out->stats.probed += a;
         left -= a;
         s.record(jobs, flags.data(), failed);
-        if (cut) out->stats.stop = GPAP_PROBE_DEADLINE;
+        if (cut) out->stats.stop = a < end ? GPAP_PROBE_DEADLINE : GPAP_PROBE_CEILING;
         if (failed.empty()) {
             if (cut) break;
             continue;

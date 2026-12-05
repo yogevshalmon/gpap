@@ -892,10 +892,6 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     }
 
     GPAP_TRY(use_ctx(e));
-    /* The marks before the rows: a refit below changes the row buffers ahead of e->K, so a
-     * refused buffer there would leave K over smaller rows. */
-    if (want_marks)
-        GPAP_TRY(e->probe_marks.reserve(e->mem, (size_t)probe_mark_bytes(e->fs->num_vars)));
     /* A grow is a realloc: those rows are no longer the baseline, on failure too. */
     const size_t packed_cap = e->packed.bytes;
     const bool refit = exact_sizing(e) || e->refit_next;
@@ -903,6 +899,16 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     const gpap_status alloc = ensure_state(e, (int32_t)rows, refit);
     if (alloc != GPAP_OK || e->packed.bytes != packed_cap) e->packed_clean_rows = 0;
     if (alloc != GPAP_OK) return drop_rows(e, alloc);
+    /* The buffers hold `rows` from here, and a failure releases what the call holds
+     * (~QueuedCall). The marks come after the refit: the sizing counted the rows it gives back
+     * as their room. A refused one leaves the rows as a refused reset does. */
+    e->K = (int32_t)rows;
+    rows_ = (int32_t)rows;
+    if (want_marks) {
+        const size_t bytes = (size_t)probe_mark_bytes(e->fs->num_vars);
+        const gpap_status st = e->probe_marks.reserve(e->mem, bytes);
+        if (st != GPAP_OK) return drop_rows(e, st);
+    }
     for (int i = 0; i < GPAP_SLOTS; ++i) {
         e->slots[i].rows_valid = false;
         e->slots[i].count = 0;
@@ -927,10 +933,8 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     GPAP_TRY(e->ndecs.zero());
     if (want_marks)               /* no literal is marked: zero is no version */
         GPAP_TRY(e->probe_marks.zero());
-    e->K = (int32_t)rows;
     e->mode = mode;               /* the queue's kernel, until the call ends */
     e->queued_call = 1;
-    rows_ = (int32_t)rows;
     watchdog_ = watchdog;
     /* The job matrix (4 bytes a literal) is one buffer: on a device that limits one, a block
      * holds no more sets of `width` than fit, and the flags and counts it returns are smaller. */

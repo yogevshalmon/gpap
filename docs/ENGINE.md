@@ -128,9 +128,12 @@ reached:
   The clause table this needs is built on the host from the engine's host copy, at the first
   fold: the device holds no clause-to-literal table.
 - **Fixed counts.** Blocks are counts, never the rows, the batch or a time, and folds happen
-  only between blocks, so the failed literals and their order are a function of the formula.
-  A block runs in one launch, or, on a device whose long kernels a watchdog kills, in the
-  clock's launches (§6b), none of them folding. A budget is checked between blocks.
+  only between blocks, so the failed literals and their order are a function of the formula,
+  unless a budget cuts the call. A block runs in one launch, or, on a device whose long kernels
+  a watchdog kills, in the clock's launches (§6b), none of them folding. A budget cuts a block,
+  never reshapes one: `max_tuples` ends it at the last probe it allows, and a deadline is
+  checked between launches; a block that would not fit before the deadline runs in launches no
+  larger than the last one. The part of a cut block that ran is folded, and the call stops.
 - **Marks.** A literal that is true in a state which did not conflict cannot fail: propagation
   from it alone derives a subset of that state. A probe that ends without a conflict marks
   every literal on its trail, and a marked literal is answered without a propagation until the

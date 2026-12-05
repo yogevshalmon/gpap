@@ -223,7 +223,7 @@ def test_a_work_budget_stops_it_with_sound_units():
 
 
 def test_a_deadline_stops_it_between_blocks():
-    """The deadline is checked between blocks, never inside one: a deadline already past
+    """The deadline is checked between launches, never inside one: a deadline already past
     stops the call before its first block, and it claims no fixpoint."""
     rng = random.Random(6)
     nv, clauses, _ = failed_chain(rng, links=30, noise=200)
@@ -256,9 +256,9 @@ def test_a_deadline_that_does_not_cut_the_call_moves_no_fold():
     """The clock may split a block into launches, never move a fold: every call under a
     deadline that reaches the fixpoint reports the failed list of a call without one. Deadlines
     of 0.95 to 1.2 times the call's own time, where the next block would not fit before the
-    deadline. A rule that holds a block back there moves a fold (y then never fails), and one
-    of these calls then reaches the fixpoint with the shorter list. Timed from the call alone,
-    after the engine is built."""
+    deadline, and three that leave room to finish. A rule that holds a block back there moves a
+    fold (y then never fails), and one of these calls then reaches the fixpoint with the
+    shorter list. Timed from the call alone, after the engine is built."""
     import time
     nv, clauses = _block_bound()
 
@@ -273,8 +273,8 @@ def test_a_deadline_that_does_not_cut_the_call_moves_no_fold():
     ref, done, _ = timed()
     assert done and ref == [200_000, 290_000], ref
     wall = min(timed()[2] for _ in range(3))
-    reached = 0
-    for f in np.repeat(np.linspace(0.95, 1.2, 10), 3):
+    reached = 0                                        # the last three leave room to finish
+    for f in np.concatenate([np.repeat(np.linspace(0.95, 1.2, 10), 3), [1.5, 2.0, 3.0]]):
         failed, done, _ = timed(seconds=float(f * wall))
         if done:
             reached += 1
@@ -292,6 +292,26 @@ def test_a_call_whose_last_block_ran_is_complete_whatever_its_budget():
     assert rec["failed"].tolist() == ref["failed"].tolist() and rec["passes"] == ref["passes"]
     _, cut = _fixpoint(nv, clauses, max_tuples=ref["probed"] - 1)
     assert not cut["exhausted"] and cut["stop"] == "max_tuples", cut
+
+
+@pytest.mark.parametrize("chunks", [False, True])
+def test_a_probe_budget_that_cuts_a_block_cuts_the_call(monkeypatch, chunks):
+    """A probe budget ends a block early, and that is a cut: x1 fails, and so would ~x2 and ~x3
+    in the same block, but a budget of one probe folds x1 alone, which settles every variable.
+    The call then reports the budget and no fixpoint, never the fixpoint with a list that a
+    shorter block made. On the queue and in chunks."""
+    if chunks:
+        monkeypatch.setenv("GPAP_QUEUE", "0")
+    clauses = [[-1, 2], [-1, -2], [1, 3], [1, 2]]
+    _, ref = _fixpoint(3, clauses)
+    assert ref["exhausted"] and ref["failed"].tolist() == [1, -2, -3], ref
+    for budget in (1, 2):
+        e, rec = _fixpoint(3, clauses, max_tuples=budget, batch=1)
+        assert (e.queue_stats()[0] > 0) != chunks, "the call ran on the wrong path"
+        assert rec["stop"] == "max_tuples" and not rec["exhausted"], (budget, rec)
+        assert rec["failed"].tolist() == [1] and rec["probed"] == budget, (budget, rec)
+        want, _ = _rounds_root(3, clauses)
+        assert np.array_equal(_root(e), want)
 
 
 # ---------------------------------------------------------- the ways it runs, the same root

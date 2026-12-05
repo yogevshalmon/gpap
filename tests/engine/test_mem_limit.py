@@ -803,6 +803,28 @@ def test_the_fixpoint_folds_on_the_queue_under_a_limit_that_holds_its_units():
 
 
 @pytest.mark.engine
+def test_a_fixpoint_takes_its_marks_from_the_rows_a_larger_reset_left():
+    """The queue's sizing counts the rows an engine holds as room, since its refit gives them
+    back, so the marks are allocated after the refit: a limit with room for a quarter of the
+    marks beside 256 rows a reset and a readout left still runs the fixpoint, on the queue and
+    under the limit. Allocating the marks before the refit is refused here."""
+    n = 20_000
+    nv = 2 * n
+    clauses = [c for v in range(1, n + 1) for c in ([-v, n + v], [-v, -(n + v)])]  # x_v fails
+    e = _core.Engine(_core.Formula.from_clauses(nv, clauses))
+    e.free_literals()
+    e.reset(256)
+    e.rows_assignment(np.arange(256, dtype=np.int32))
+    _core.set_mem_limit(_settled_held() + 2 * nv, 0)    # a quarter of the marks' 8N bytes
+    _core.mem_reset_peak(0)
+    limit = _core.mem_limit(0)
+    with e.probe_fixpoint() as s:
+        assert s.stats.exhausted and s.stats.conflicts == n
+    assert e.queue_stats()[0] > 0, "the fixpoint did not run on the queue"
+    assert _core.mem_peak(0) <= limit
+
+
+@pytest.mark.engine
 def test_a_reset_refused_part_way_leaves_no_rows_and_a_usable_engine():
     """A grow frees each buffer before it allocates the next, so a limit can refuse it half
     done. The engine then holds no rows (K reads 0), a readout touches nothing freed, and the
