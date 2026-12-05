@@ -580,3 +580,10 @@ data `ocl_probe_local/ab_final.jsonl` (`ab.jsonl` is the build with plain access
   the 26 of a second or more, up to 24 on `64_25`), and the chunks miss the deadline on
   `6s281b35` and `bmc_QICE`, which the queue finishes in 137 s and 23 s. The engine tests pass
   there on both backends and across row pieces.
+- **PoCL's CPU driver (the CI's device), the laptop's CPU**, the hub formula of
+  `test_kept_states_propagate_what_probes_share_once` (40,000 roots, a cone of 50): the scalar
+  kernel kept no state at 32 or 64 rows (the same literals set with `GPAP_PACK=0`), 1.23 times
+  fewer at 128 and 10.3 at 256; WAVE 4.1 to 4.5 at every count. PoCL runs a work group's items
+  one after another, and the plug's scalar kernels take 64 rows a group, so the first rows, the
+  test launch's control, took every job and the test never compared. A test where one side ran
+  no probe now keeps states (`cpp/src/fixpoint.cpp`).

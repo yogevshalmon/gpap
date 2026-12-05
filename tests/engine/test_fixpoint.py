@@ -364,11 +364,14 @@ def _clash_gadgets(n):
 
 def _hub(roots, cone):
     """`roots` literals that each force h, and h forces `cone` more: every root's probe
-    propagates the same cone. Nothing fails."""
-    h = roots + 1
-    clauses = [[-r, h] for r in range(1, roots + 1)]
+    propagates the same cone. Variable 1, x, comes first and forces every root's negation, so
+    its probe marks them and a row is handed the roots one after another with nothing between
+    them that a kept state must drop (a root's negation is one). Nothing fails."""
+    h = roots + 2
+    clauses = [[-1, -r] for r in range(2, roots + 2)]
+    clauses += [[-r, h] for r in range(2, roots + 2)]
     clauses += [[-h, h + j] for j in range(1, cone + 1)]
-    return roots + 1 + cone, clauses
+    return roots + 2 + cone, clauses
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
@@ -447,7 +450,10 @@ def test_kept_states_propagate_what_probes_share_once(monkeypatch, mode):
     propagates them again; a row that keeps its state propagates them once per state. The
     first pass launch tests it, a quarter of the rows as the control, and those after it keep
     states: with either kernel the literals set fall by more than half, and the result is the
-    same as with GPAP_PACK=0."""
+    same as with GPAP_PACK=0. Its 32 rows are one work group of the OpenCL plug's scalar
+    kernels, which PoCL on a CPU runs one row after another, so there the control takes every
+    job of the test launch and one row takes every job after it: the test cannot compare and
+    must keep states all the same, and the formula's marks let that one row share the cone."""
     if os.environ.get("OCLGRIND_LOG"):
         pytest.skip("80,000 probes of a 50-literal cone are past what Oclgrind simulates in a "
                     "test's time; the kept states it checks run on every other device")

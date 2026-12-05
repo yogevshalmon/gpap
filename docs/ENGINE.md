@@ -143,7 +143,8 @@ reached:
   Whether a formula's probes share enough to pay for that is measured, not guessed: a test
   launch keeps a quarter of the rows at the baseline and lets the rest keep states, on the one
   queue, so both kinds see the same literals, and the launches after it keep states only where
-  a probe on a kept state walked less.
+  a probe on a kept state walked less, or where one kind took no job (a device that runs a work
+  group's rows one after another, as PoCL does on a CPU, gives every job to the first rows).
 
 Marks and kept states change how long a block takes and no verdict, so the rule for when a
 launch keeps states may read the rows and what the launches report (`cpp/src/fixpoint.cpp`).
