@@ -72,10 +72,8 @@ def test_the_trajectory_matrix_matches_the_kernel_guard():
             f"{key} specializes on VSCAN, which that kernel never reads"
 
 
-def _sass_counts(blob, tmp_path, key):
-    """How often a WAVE row's ordering instructions occur in one cubin's machine code: the
-    GPU-wide fence (MEMBAR), the L1 flush that comes with an acquire (CCTL.IVALL) and the
-    program's barrier (BAR.SYNC). cuobjdump ships with triton, beside ptxas."""
+def _sass(blob, tmp_path, key) -> str:
+    """One cubin's machine code. cuobjdump ships with triton, beside ptxas."""
     import subprocess
     triton = pytest.importorskip("triton")
     tool = os.path.join(os.path.dirname(triton.__file__), "backends", "nvidia", "bin",
@@ -84,10 +82,37 @@ def _sass_counts(blob, tmp_path, key):
         pytest.skip("this triton ships no cuobjdump")
     path = tmp_path / f"{key}.cubin"
     path.write_bytes(blob)
-    sass = subprocess.run([tool, "-sass", str(path)], capture_output=True, text=True,
+    return subprocess.run([tool, "-sass", str(path)], capture_output=True, text=True,
                           check=True).stdout
-    found = re.findall(r"\b(MEMBAR|CCTL\.IVALL|BAR\.SYNC)", sass)
+
+
+def _sass_counts(blob, tmp_path, key):
+    """How often a WAVE row's ordering instructions occur in one cubin's machine code: the
+    GPU-wide fence (MEMBAR), the L1 flush that comes with an acquire (CCTL.IVALL) and the
+    program's barrier (BAR.SYNC)."""
+    found = re.findall(r"\b(MEMBAR|CCTL\.IVALL|BAR\.SYNC)", _sass(blob, tmp_path, key))
     return {op: found.count(op) for op in ("MEMBAR", "CCTL.IVALL", "BAR.SYNC")}
+
+
+def test_the_clock_stamp_is_shipped():
+    """A queued call maps its deadline onto the device clock from a stamp the `clock` kernel
+    takes (QueuedCall), so the table holds it: without it no call on CUDA can stop a launch."""
+    assert "clock" in _kernel_table()
+
+
+def test_every_claim_loop_reads_the_device_clock(tmp_path):
+    """Every queued kernel can read the device clock before it claims a job (SR_GLOBALTIMER, the
+    `%globaltimer` register), and the stamp reads the same clock: a launch stops at a deadline
+    only on the clock the host mapped it onto. Past it a row may take only the launch's first
+    job, by a compare-and-swap. Fails if a claim loop goes back to a bare atomic_add."""
+    table = _kernel_table()
+    keys = sorted(k for k in table if k.startswith(("queue.", "probe.")) or k == "clock")
+    assert len(keys) == 9, keys
+    for key in keys:
+        sass = _sass(table[key], tmp_path, key)
+        assert "SR_GLOBALTIMER" in sass, f"{key} never reads the device clock"
+        if key != "clock":
+            assert re.search(r"\bATOMG?\.\S*CAS", sass), f"{key} has no compare-and-swap"
 
 
 def test_wave_atomics_are_relaxed_and_ordered_by_barriers(tmp_path):

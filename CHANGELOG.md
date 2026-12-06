@@ -17,10 +17,20 @@ change does not.
   SAT Competition formulas, CUDA and OpenCL), and up to 17 times on the issue's formula
   ([docs/findings/PROBE_QUEUE_FINDINGS.md](docs/findings/PROBE_QUEUE_FINDINGS.md) §13). One
   launch on a formula with deep sets can now run for minutes.
-- A call with a `seconds` budget, and every call on a GPU whose kernel watchdog kills long
-  launches (CUDA's report, NVIDIA's OpenCL extension; any other OpenCL GPU counts as one),
-  keeps the 50 ms rule. So mining at its default budget is unchanged until a stop inside the
-  kernel lands. `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports; any other value
+- A queued launch stops itself at its deadline where the device has a clock: every CUDA device;
+  on OpenCL, NVIDIA's driver and CPU devices with `cl_khr_kernel_clock` (issue 94). So a call
+  with a `seconds` budget, mining at its default budget among them, and every call on a GPU
+  whose kernel watchdog kills long launches (CUDA's report, NVIDIA's OpenCL extension) take full
+  launches too. A budget ends a call within a set of
+  its deadline, with the sets that finished; on a watchdog GPU a launch runs for a slice
+  (0.25 s) and the next resumes it. Same results. A call whose launches cannot stop (another
+  vendor's OpenCL GPU, which also counts as having a watchdog, or `GPAP_QUEUE_CLOCK=0`) keeps
+  the 50 ms rule. On an A100, sweeps under a 1 s budget ran 1.05 (CUDA) and 1.07 (OpenCL) times
+  as fast (geometric means over 21 formulas), up to 2.2 and 2.6 times on formulas with deep
+  sets; the shortest calls on the fastest formulas lose up to 6%
+  ([docs/findings/PROBE_QUEUE_FINDINGS.md](docs/findings/PROBE_QUEUE_FINDINGS.md) §14). `GPAP_QUEUE_WATCHDOG=0|1` overrides
+  what the device reports, `GPAP_QUEUE_CLOCK=0|1` whether it has a clock (0 also compiles the
+  OpenCL kernels without one), and `GPAP_QUEUE_SLICE` sets the slice; a malformed value
   refuses the call.
 - On OpenCL the packed words and the trail are held in as many buffers of whole rows as the
   device's one-buffer limit requires, up to 16, so memory, not that limit, sets the batch on big

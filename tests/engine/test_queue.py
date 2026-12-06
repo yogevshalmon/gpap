@@ -24,23 +24,87 @@ pytestmark = pytest.mark.engine
 
 @pytest.fixture(autouse=True)
 def _no_watchdog(monkeypatch):
-    """A device whose long kernels a watchdog kills (a display GPU, WSL) sizes queued launches
+    """A device whose long kernels a watchdog kills (a display GPU, WSL) splits queued launches
     by the clock, so the launches these tests count would depend on the machine: every test
-    runs as on a device without one unless it sets $GPAP_QUEUE_WATCHDOG itself."""
+    runs as on a device without one unless it sets $GPAP_QUEUE_WATCHDOG itself, and with the
+    stop and its slice as the library sets them unless it sets $GPAP_QUEUE_CLOCK or
+    $GPAP_QUEUE_SLICE."""
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
+    monkeypatch.delenv("GPAP_QUEUE_CLOCK", raising=False)
+    monkeypatch.delenv("GPAP_QUEUE_SLICE", raising=False)
 
 
 @pytest.fixture(params=["0", "1"], ids=["full", "clock"])
 def either_rule(request, monkeypatch):
-    """Both block rules for a test of answers: full launches ("0"), and the clock's rule ("1",
-    as on a watchdog device or under a budget), which pages a call across several launches, so
+    """Both block rules of launches that cannot stop themselves ($GPAP_QUEUE_CLOCK=0), for a test
+    of answers: full launches ("0"), and the clock's rule ("1", as on a watchdog device, or
+    under a budget, without a device clock), which pages a call across several launches, so
     every launch after the first, its offsets and its order are checked too."""
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", request.param)
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
+    return request.param
+
+
+@pytest.fixture(params=["full", "clock", "slice0"])
+def any_rule(request, monkeypatch):
+    """Every way a call's launches run, for a test of answers: the two of `either_rule`, and
+    launches that stop themselves after one set each and are resumed ("slice0": a watchdog's
+    slice of 0 is a deadline already past at every launch), so every resumed launch's first
+    set, its counter readback and its readbacks are checked too."""
+    if request.param == "full":
+        monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
+    elif request.param == "clock":
+        monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "1")
+        monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
+    else:
+        _stopping(monkeypatch, watchdog="1", slice_s="0")
+        _clock_or_skip(monkeypatch)
     return request.param
 
 
 #: Entails -1 (assuming 1 forces 2 and -2), so a width-1 sweep finds a unit to fold in.
 UNIT_CLAUSES = [[-1, 2], [-1, -2], [3, 4, 5], [-3, 6], [-6, -4, 7], [2, 5, 8], [-8, -5, 3]]
+#: Five sets for four pinned rows: one more than a launch of one set a row.
+FIVE = np.array([[1], [2], [3], [-4], [5]], dtype=np.int32)
+
+
+def _stopping(monkeypatch, watchdog="0", slice_s=None):
+    """Launches that must stop themselves ($GPAP_QUEUE_CLOCK=1: a device without a clock refuses
+    the call), under a watchdog or not, with a watchdog's slice of `slice_s` seconds."""
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1")
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", watchdog)
+    if slice_s is not None:
+        monkeypatch.setenv("GPAP_QUEUE_SLICE", slice_s)
+
+
+def _must_stop(eng) -> bool:
+    """Whether this device has a clock its queued launches stop at: every CUDA device, NVIDIA's
+    own OpenCL driver (its devices' version strings say CUDA) and PoCL's CPU device. Any other
+    OpenCL device may have none: another vendor's GPU, PoCL's CUDA driver, Oclgrind."""
+    name = eng.device_name
+    return (eng.backend == "cuda" or (name.startswith("cpu") and "PoCL" in name)
+            or ("CUDA" in name and "PoCL" not in name))
+
+
+def _or_skip_without_a_clock(eng, fn):
+    """fn(), or a skip where the device has no clock a queued launch can stop at, which only a
+    device that need not have one (_must_stop) may: elsewhere the refusal fails the test."""
+    try:
+        return fn()
+    except _core.GpapError as err:
+        if "GPAP_QUEUE_CLOCK" not in str(err) or _must_stop(eng):
+            raise
+        pytest.skip(f"{eng.device_name} has no clock a queued launch can stop at")
+
+
+def _clock_or_skip(monkeypatch):
+    """Skip, as _or_skip_without_a_clock does, unless this device's launches can stop."""
+    eng = _engine(monkeypatch, _core.Formula.from_clauses(8, UNIT_CLAUSES), True)
+
+    def run():
+        with eng.probe_tuples(FIVE, batch=4):
+            pass
+    _or_skip_without_a_clock(eng, run)
 
 
 def _engine(monkeypatch, f, queue, **kw):
@@ -87,7 +151,7 @@ def _assert_rows_at_baseline(eng, f, what, **kw):
                                     np.argwhere(post != assign)[:5].tolist())
 
 
-@pytest.mark.usefixtures("either_rule")
+@pytest.mark.usefixtures("any_rule")
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("shift", [16, 8])
 def test_queued_sweep_reports_the_reference_and_restores_every_row(monkeypatch, mode, shift):
@@ -194,7 +258,7 @@ def test_a_tuple_budget_inside_a_host_slice_stops_on_its_count(monkeypatch, k):
     assert eng.queue_stats() == (1, budget), "one full launch, cut at the budget"
 
 
-@pytest.mark.usefixtures("either_rule")
+@pytest.mark.usefixtures("any_rule")
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("shift", [16, 8])
 def test_flag_checks_on_the_queue_give_the_chunked_answers(monkeypatch, mode, shift):
@@ -551,11 +615,13 @@ def test_without_a_budget_or_a_watchdog_a_call_launches_its_sets_at_once(monkeyp
 
 
 def test_on_a_watchdog_gpu_a_pinned_first_launch_takes_one_set_per_row(monkeypatch):
-    """On a device whose long kernels a watchdog kills, a queued call's first launch takes the
-    sets a chunk would, so it is never longer than the chunk it replaces (a later one grows only
+    """On a device whose long kernels a watchdog kills, a queued call whose launches cannot stop
+    themselves (no device clock, or $GPAP_QUEUE_CLOCK=0) takes in its first launch the sets a
+    chunk would, so it is never longer than the chunk it replaces (a later one grows only
     while launches stay short). With the rows pinned a chunk is one set per row: five sets on
     four rows are two launches, four sets and then one, for a sweep and a check alike."""
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "1")
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
     f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
     eng = _engine(monkeypatch, f, True)
     t = np.array([[1], [2], [3], [-4], [5]], dtype=np.int32)
@@ -607,8 +673,10 @@ def test_a_malformed_watchdog_override_is_refused(monkeypatch, value):
 
 
 def test_with_a_budget_a_pinned_first_launch_takes_one_set_per_row(monkeypatch):
-    """A sweep with a time budget sizes its launches as on a watchdog device: the first takes a
-    chunk's sets, one a pinned row, so five sets on four rows are four and then one."""
+    """A sweep with a time budget whose launches cannot stop themselves ($GPAP_QUEUE_CLOCK=0)
+    sizes them as on a watchdog device: the first takes a chunk's sets, one a pinned row, so five
+    sets on four rows are four and then one."""
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
     f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
     eng = _engine(monkeypatch, f, True)
     t = np.array([[1], [2], [3], [-4], [5]], dtype=np.int32)
@@ -632,11 +700,12 @@ def test_the_launch_buffers_leave_a_tiny_formula_its_rows(monkeypatch):
 
 
 def test_an_unpinned_first_launch_takes_a_whole_chunk(monkeypatch):
-    """Where time matters (a watchdog here), the first launch takes a chunk's sets. Unpinned, a
-    chunk is the memory batch, far more sets than the queue has rows on a small formula: a
-    whole width-2 sweep is one launch, not one set per row and then more launches, each with
-    its fixed cost."""
+    """Where time matters (a watchdog here) and launches cannot stop themselves, the first
+    launch takes a chunk's sets. Unpinned, a chunk is the memory batch, far more sets than the
+    queue has rows on a small formula: a whole width-2 sweep is one launch, not one set per row
+    and then more launches, each with its fixed cost."""
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "1")
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
     rng = random.Random(11)
     nv = 90
     f = _core.Formula.from_clauses(nv, random_cnf(rng, nv, 120, kmin=3, kmax=3))
@@ -655,6 +724,7 @@ def test_an_unpinned_first_launch_takes_a_whole_chunk(monkeypatch):
 _HELD_SRC = r"""
 #include "gpap_internal.hpp"
 #include <cstdio>
+#include <limits>
 static void report(const char *what, gpap_status st) {
     std::printf("%s|%d|%s\n", what, (int)st, st == GPAP_OK ? "" : gpap_last_error());
 }
@@ -681,7 +751,9 @@ int main(int, char **argv) {
         const int32_t jobs[2] = {0, 2};
         int8_t conflict[2];
         int32_t implied[2];
-        report("launch", q.launch(jobs, 2, 1, conflict, implied));
+        int64_t done = 0;
+        report("launch", q.launch(jobs, 2, 1, conflict, implied,
+                                  std::numeric_limits<double>::infinity(), &done));
     }
     report("reset_after", gpap_engine_reset(e, 4));
     gpap_engine_free(e);
@@ -763,7 +835,8 @@ int main(int, char **argv) {
         const int32_t jobs[2] = {0, 2};
         int8_t conflict[2];
         int32_t implied[2];
-        std::printf("launch|%d|\n", (int)q.launch(jobs, 2, 1, conflict, implied));
+        int64_t done = 0;
+        std::printf("launch|%d|\n", (int)q.launch(jobs, 2, 1, conflict, implied, far, &done));
         std::printf("ran|%lld|\n", (long long)q.work().last);
         std::printf("timed|%d|\n", q.work().last_s > 0.0 ? 1 : 0);
         std::printf("second|%lld|\n", (long long)q.next_block(far));
@@ -775,14 +848,17 @@ int main(int, char **argv) {
 """
 
 
-def test_a_block_grows_from_the_launch_that_ran(tmp_path):
-    """Under a deadline, however far, the growth rule judges the launch that ran: when a caller
+def test_a_block_grows_from_the_launch_that_ran(tmp_path, monkeypatch):
+    """Under a deadline, however far, a call whose launches cannot stop themselves
+    ($GPAP_QUEUE_CLOCK=0, or a device without a clock) grows its blocks by the clock's rule,
+    which judges the launch that ran: when a caller
     launches fewer sets than the block (cut where its matrix would pass kQueueMaxLits), the next
     block is eight times what ran, not eight times a block that never ran, so a check whose cut
     blocks reach narrow sets does not jump to a launch many times longer than any it timed. The
     rule is handed the launch's sets and its seconds: an untimed launch would let blocks grow
     however long launches took. With no deadline (infinity, the only value that means none)
     every block is the cap, before and after a launch."""
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
     got = _run_internal_program(tmp_path, "growth", _GROWTH_SRC)
     assert got["engaged"][0] == 1, ("precondition: the call engaged", got)
     assert got["first"][0] == 4 and got["launch"][0] == 0, got
@@ -855,3 +931,221 @@ def test_the_python_checker_leaves_the_queue_rows_to_the_core(monkeypatch):
     assert core.K == (_core.resident_warps() or 4096)
     ck.check_assumptions(sets[:10], assignments=True)
     assert core.K == 2      # chunks of 4, 4 and 2: the face's chunk size
+
+
+# ---------------------------------------------------------------- launches that stop themselves
+
+def test_a_slice_of_zero_runs_one_set_a_launch(monkeypatch):
+    """Under a watchdog a launch that can stop runs for a slice, and the next one resumes it. A
+    slice of 0 is a deadline already past at every launch, so each launch finishes exactly one
+    set, the first, which one row alone may take, and the call resumes until every set ran:
+    five sets on four rows are five launches, for a sweep and a check alike, with the answers
+    of one launch."""
+    _stopping(monkeypatch, watchdog="1", slice_s="0")
+    f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
+    eng = _engine(monkeypatch, f, True)
+
+    def sweep():
+        with eng.probe_tuples(FIVE, batch=4) as s:
+            return s.conflicts().tolist(), int(s.stats.probed)
+    assert _or_skip_without_a_clock(eng, sweep) == ([[1]], 5)
+    assert eng.queue_stats() == (5, 5), "a sweep: one set a launch"
+    lits, offsets = _flat(FIVE.tolist())
+    conflict, implied, _, _ = eng.check_sets(lits, offsets, chunk=4)
+    assert eng.queue_stats() == (10, 10), "a check: one set a launch"
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")                 # the same check in one launch
+    want_c, want_i, _, _ = eng.check_sets(lits, offsets, chunk=4)
+    assert conflict.tolist() == want_c.tolist() == [1, 0, 0, 0, 0]
+    assert implied[1:].tolist() == want_i[1:].tolist()
+
+
+def test_a_call_that_can_stop_takes_the_whole_block(monkeypatch):
+    """Where launches stop themselves, neither a watchdog nor a budget sizes a launch: five sets
+    on four pinned rows are one launch under a watchdog, whose slice is far longer than the
+    call (set long, so a cold kernel cache's first compile cannot end it), and one under a
+    budget the call never nears."""
+    _stopping(monkeypatch, watchdog="1", slice_s="1000")
+    f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
+    eng = _engine(monkeypatch, f, True)
+
+    def sweep(**kw):
+        with eng.probe_tuples(FIVE, batch=4, **kw) as s:
+            return s.conflicts().tolist()
+    assert _or_skip_without_a_clock(eng, sweep) == [[1]]
+    assert eng.queue_stats() == (1, 5), "under a watchdog: one launch"
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
+    assert sweep(seconds=1000.0) == [[1]]
+    assert eng.queue_stats() == (2, 10), "under a budget: one launch"
+
+
+def test_a_slice_resumes_and_a_far_budget_waits(monkeypatch):
+    """Under a watchdog and a budget, a launch stops at the earlier of the two deadlines, and the
+    one it wrote decides what follows: a slice's stop is resumed, a budget's ends the call. With
+    a slice of 0 and a budget far off, every set runs, one a launch, and the sweep is
+    complete."""
+    _stopping(monkeypatch, watchdog="1", slice_s="0")
+    f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
+    eng = _engine(monkeypatch, f, True)
+
+    def sweep():
+        with eng.probe_tuples(FIVE, batch=4, seconds=1000.0) as s:
+            return (s.conflicts().tolist(), int(s.stats.probed),
+                    _core.PROBE_STOP[int(s.stats.stop)], bool(s.stats.exhausted))
+    assert _or_skip_without_a_clock(eng, sweep) == ([[1]], 5, "", True)
+    assert eng.queue_stats() == (5, 5)
+
+
+def test_a_budget_too_large_for_the_clock_is_no_deadline(monkeypatch):
+    """A budget whose deadline in device ticks would pass 64 bits maps to one the clock never
+    reaches: every set runs, in one launch, with the answers."""
+    _stopping(monkeypatch)
+    f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
+    eng = _engine(monkeypatch, f, True)
+
+    def sweep():
+        with eng.probe_tuples(FIVE, batch=4, seconds=1e300) as s:
+            return s.conflicts().tolist(), int(s.stats.probed)
+    assert _or_skip_without_a_clock(eng, sweep) == ([[1]], 5)
+    assert eng.queue_stats() == (1, 5)
+
+
+def _chain(n):
+    """x1 -> x2 -> ... -> xn: a set with x_i propagates the rest of the chain, a link at a time,
+    so a set takes long however wide the device."""
+    return [[-i, i + 1] for i in range(1, n)]
+
+
+@pytest.mark.parametrize("watchdog", ["0", "1"])
+def test_a_budget_stops_the_launch_it_falls_in(monkeypatch, watchdog):
+    """A budget that runs out inside a launch stops it there: no row takes a set past the
+    deadline, the launch returns the sets it finished, a prefix, and the sweep ends on its
+    deadline, with that prefix's conflicts exactly, in one launch, within a few sets' time of
+    its budget, where the whole sweep would take ten budgets. Under a watchdog whose slice is
+    longer than the budget, the budget's deadline is the one the launch stops at, and it ends
+    the call. The budget and the sweep are sized from a sweep timed on this device, so the test
+    holds on a fast GPU and on a CPU alike."""
+    import time
+    _stopping(monkeypatch, watchdog=watchdog, slice_s="1000")
+    n_vars, rows = 20000, 16
+    eng = _engine(monkeypatch, _core.Formula.from_clauses(n_vars, _chain(n_vars)), True)
+
+    def tuples(n):
+        """x_a with x_n (no conflict) or with -x_n (a conflict), alternately."""
+        j = np.arange(n)
+        return np.stack([1 + j % 7, np.where(j % 2 == 1, n_vars, -n_vars)], axis=1).astype(
+            np.int32)
+
+    def sweep(t, **kw):
+        with eng.probe_tuples(t, batch=rows, **kw) as s:
+            return (s.conflicts().tolist(), int(s.stats.probed),
+                    _core.PROBE_STOP[int(s.stats.stop)])
+    _or_skip_without_a_clock(eng, lambda: sweep(tuples(4 * rows)))   # warm the kernels
+    t0 = time.perf_counter()
+    sweep(tuples(4 * rows))
+    per_set = (time.perf_counter() - t0) / 4         # one set a row, every row at once
+    budget = max(0.2, 20 * per_set)
+    n = min((1 << 20) - 1, int(10 * rows * budget / per_set))
+    t = tuples(n)
+    launches = eng.queue_stats()[0]
+    t0 = time.perf_counter()
+    got, probed, stop = sweep(t, seconds=budget)
+    wall = time.perf_counter() - t0
+    assert stop == "deadline" and 1 <= probed < n, (stop, probed, n)
+    assert eng.queue_stats()[0] == launches + 1, "the deadline stopped the call's one launch"
+    head = t[:probed]
+    assert got == head[head[:, 1] == -n_vars].tolist()
+    assert wall < budget + 4 * per_set + 0.25, (wall, budget, per_set)
+
+
+@pytest.mark.parametrize("name, value",
+                         [("GPAP_QUEUE_CLOCK", v) for v in ("true", "2", "1x", " 1")]
+                         + [("GPAP_QUEUE_SLICE", v) for v in ("-1", "abc", "nan", "inf", "0.1s")])
+def test_a_malformed_clock_or_slice_is_refused(monkeypatch, name, value):
+    """$GPAP_QUEUE_CLOCK takes 0 or 1, and $GPAP_QUEUE_SLICE a finite number of seconds, at least
+    0: any other value refuses the call, naming the variable, before anything on the engine
+    changes, for a sweep on the queue and one that would run in chunks alike."""
+    f = _core.Formula.from_clauses(8, UNIT_CLAUSES)
+    eng = _engine(monkeypatch, f, True)
+    monkeypatch.setenv(name, value)
+    with pytest.raises(_core.GpapError, match=name):
+        eng.probe_tuples(FIVE, batch=4)
+    with pytest.raises(_core.GpapError, match=name):
+        eng.probe_tuples(FIVE[:3], batch=4)
+    assert eng.queue_stats() == (0, 0)
+
+
+# A device whose clock is the host's steady clock in nanoseconds, and whose N-th launch stalls
+# before it reads it, as a busy host stalls a launch; or a clock that counts at the wrong rate.
+_CLOCK_CHECK_SRC = r"""
+#include "gpap_internal.hpp"
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+using namespace gpap;
+static int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+class FakeGpu final : public Gpu {
+  public:
+    int stall_at = -1, stall_ms = 0, launches = 0;
+    double rate = 1.0;                        /* device ticks a host nanosecond */
+    int64_t read = 0;
+    const char *backend() const override { return "fake"; }
+    const char *device_name() const override { return "fake"; }
+    gpap_status make_current() override { return GPAP_OK; }
+    gpap_status memory(GpuMemory *out) override { *out = GpuMemory{}; return GPAP_OK; }
+    gpap_status alloc(size_t, GpuMem *out) override { *out = 1; return GPAP_OK; }
+    void free(GpuMem) override {}
+    gpap_status zero(GpuMem, size_t) override { return GPAP_OK; }
+    gpap_status upload(GpuMem, const void *, size_t) override { return GPAP_OK; }
+    gpap_status download(void *dst, GpuMem, size_t, size_t bytes) override {
+        std::memcpy(dst, &read, bytes);
+        return GPAP_OK;
+    }
+    gpap_status copy(GpuMem, GpuMem, size_t) override { return GPAP_OK; }
+    gpap_status adopt(uintptr_t, GpuMem *) override { return GPAP_ERR_ARG; }
+    bool has_kernel(const char *key) const override { return std::strcmp(key, "clock") == 0; }
+    gpap_status run(const char *, int64_t, int64_t, std::initializer_list<GpuArg>) override {
+        if (launches++ == stall_at) std::this_thread::sleep_for(std::chrono::milliseconds(stall_ms));
+        read = (int64_t)(rate * (double)now_ns());
+        return GPAP_OK;
+    }
+};
+int main(int, char **) {
+    for (int stall_at = -1; stall_at <= 6; ++stall_at) {
+        FakeGpu g;
+        g.stall_at = stall_at;
+        g.stall_ms = 15;
+        std::printf("stall_%d|%d|\n", stall_at, (int)measure_clock_hz(&g, 1e9));
+    }
+    FakeGpu slow;
+    slow.rate = 0.8;
+    std::printf("slow|%d|\n", (int)measure_clock_hz(&slow, 1e9));
+    FakeGpu stopped;
+    stopped.rate = 0.0;
+    std::printf("stopped|%d|\n", (int)measure_clock_hz(&stopped, 1e9));
+    FakeGpu khr;
+    khr.rate = 2.9;
+    khr.stall_at = 2;
+    khr.stall_ms = 30;
+    const double hz = measure_clock_hz(&khr, 0.0);
+    std::printf("khr|%d|\n", (int)(hz / 1e6));         /* MHz */
+}
+"""
+
+
+def test_the_clock_check_survives_one_stalled_stamp(tmp_path):
+    """A plug checks its clock once per process from stamps the host times (measure_clock_hz),
+    and a clock it rejects stops no launch for the rest of the process. A busy host can stall
+    one launch before the device reads its clock, which skews that stamp's time by half the
+    stall: one stalled stamp, wherever it falls, must not cost the process its clock. A clock
+    that counts at the wrong rate, or not at all, is still rejected, and a measured rate (a
+    KHR clock) is the device's within a few percent despite one stalled stamp."""
+    got = _run_internal_program(tmp_path, "clock_check", _CLOCK_CHECK_SRC)
+    stalled = {k: v[0] for k, v in got.items() if k.startswith("stall_")}
+    assert stalled and all(v == 10 ** 9 for v in stalled.values()), stalled
+    assert got["slow"][0] == 0 and got["stopped"][0] == 0, got
+    assert abs(got["khr"][0] - 2900) <= 0.03 * 2900, got["khr"]
+

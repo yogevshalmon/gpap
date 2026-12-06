@@ -48,14 +48,21 @@ again before relying on it, or before calling the direction closed.
   (`kQueueMaxJobs`) and the clock decides nothing: 1.06–1.41× main on an A100 by group, up to
   17× on `spg_200_316`. Sizing launches from counted work (ticks) to meet a time budget was
   measured and lost: a launch's length does not follow from the work it holds. Budgeted calls
-  keep the 50 ms rule until a stop inside the kernel.
+  keep the 50 ms rule until a stop inside the kernel (2026-12-06: below).
   [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §13
+- **A queued launch stops itself at its deadline (2026-12-06).** Rows read the device clock
+  before each set and take none past the launch's deadline, so budgeted calls and watchdog GPUs
+  take full launches too: budgeted sweeps 1.05× main on CUDA and 1.07× on OpenCL (A100),
+  up to 2.2× and 2.6× on deep formulas; a watchdog's 0.25 s slices 1.05×; identical answers.
+  A budget timed from each row's start fails (rows start in waves). The fastest formulas' short
+  calls lose up to 6%. [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §14
 - **OpenCL holds the row state in pieces (2026-11-26, again on the full-block queue
   2026-12-02).** A device caps one buffer (NVIDIA: a quarter of the card), which set OpenCL's
   batch on big formulas; the packed words and the trail now span up to 16 buffers of whole
   rows, so memory sets it. Probing on the queue runs 1.52× main on 16 SAT Competition formulas
   past the limit without a time budget (0.99–2.22) and 1.53× under one, where spg_200_316 stays
-  at 0.54–0.63 until a budgeted launch can stop inside the kernel (issue 94); chunked sweeps
+  at 0.54–0.63 until a budgeted launch can stop inside the kernel (issue 94, since 2026-12-06:
+  PROBE_QUEUE_FINDINGS.md §14; spg_200_316 itself not re-measured); chunked sweeps
   1.10×; probes and checks of 5 to 50 literals 1.37×; identical answers. A queued call copies
   the bitmap into every row it has, so more rows make a call of a few milliseconds slower (down
   to 0.74× on large bitmaps). The one-piece kernels, which run wherever nothing is split,

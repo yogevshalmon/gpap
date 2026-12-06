@@ -1,11 +1,15 @@
 /* Error strings, the backend choice, device buffers, version and build id. */
 #include "gpap_internal.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 #if defined(__linux__) || defined(__APPLE__)
 #include <dlfcn.h>                 /* dladdr, for gpap_build_id */
@@ -34,6 +38,59 @@ const GpuDriver *gpu_driver() {
     if (std::strcmp(b, "opencl") == 0) return &kOpenClDriver;
     set_error("GPAP_BACKEND='%s' is not a backend: use cuda (the default) or opencl", b);
     return nullptr;
+}
+
+double measure_clock_hz(Gpu *g, double nominal_hz) {
+    const std::string before = get_error();
+    GpuMem stamp_buf = 0;
+    if (!g->has_kernel("clock") || g->alloc(16, &stamp_buf) != GPAP_OK) {
+        set_error("%s", before.c_str());
+        return 0.0;
+    }
+    auto host_seconds = [] {
+        return std::chrono::duration<double>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
+    auto stamp = [&](int64_t *ticks, double *at) {
+        const double sent = host_seconds();
+        if (g->run("clock", 1, 1, {buf(stamp_buf)}) != GPAP_OK ||
+            g->download(ticks, stamp_buf, 8, sizeof(*ticks)) != GPAP_OK)
+            return false;
+        *at = 0.5 * (sent + host_seconds());
+        return true;
+    };
+    /* The first stamp warms the kernel (its first launch may load or compile it). Then up to
+     * three windows of two stamps: a busy host can stall a launch before the device reads its
+     * clock, which moves that stamp's time by half the stall, so one window can be wrong. A
+     * clock whose rate is only checked passes with the first window that agrees with it; a
+     * measured rate is the median of three. Every process that opens the device pays the gap
+     * once, so a clock whose rate is only checked takes a short one: a stamp's latency varies
+     * by microseconds on a quiet host, far under a tenth of it. A measured rate takes a longer
+     * one, since its error carries into every deadline. */
+    const auto gap = std::chrono::milliseconds(nominal_hz > 0.0 ? 5 : 50);
+    int64_t c0 = 0, c1 = 0;
+    double t0 = 0.0, t1 = 0.0;
+    double rates[3];
+    int n = 0;
+    double agreed = 0.0;
+    bool ok = stamp(&c0, &t0);
+    while (ok && n < 3 && agreed == 0.0) {
+        ok = stamp(&c0, &t0);
+        if (!ok) break;
+        std::this_thread::sleep_for(gap);
+        ok = stamp(&c1, &t1) && t1 > t0;
+        if (!ok) break;
+        const double hz = (double)(c1 - c0) / (t1 - t0);
+        if (nominal_hz > 0.0 && std::fabs(hz / nominal_hz - 1.0) <= 0.1) agreed = nominal_hz;
+        rates[n++] = hz;
+    }
+    g->free(stamp_buf);
+    set_error("%s", before.c_str());
+    if (nominal_hz > 0.0) return agreed;
+    if (!ok || n < 3) return 0.0;
+    std::sort(rates, rates + 3);
+    return rates[1] > 1e6 && rates[1] < 1e11 ? rates[1] : 0.0;
 }
 
 /* The one allocation path of reserve and reserve_rows. Counted before the plug is asked, so a

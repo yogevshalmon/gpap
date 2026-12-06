@@ -8,14 +8,17 @@
 > (§3 to §6); 2026-11-20 on a laptop's RTX 4080 (12 GB), a sample of the SAT Competition 2024
 > main track and the application gates (§10, §11); 2026-11-24 on the same laptop, the shipped
 > host side against the first one (§12); 2026-11-30 to 2026-12-02 on Athena A100s (40 GB) and a
-> Colab T4, the block rule of issue 89 (§13). §4 to §11 ran the first host side, which §12 shows
+> Colab T4, the block rule of issue 89 (§13); 2026-12-04 to 2026-12-06 on Athena and Colab
+> A100s (40 GB) and the laptop's RTX 4080, the stop inside the kernel of issue 94 (§14). §4 to §11 ran the first host side, which §12 shows
 > the shipped one matches in every result and outruns. The OpenCL prototype of 2026-11-14 is in
 > [OPENCL_FINDINGS.md](OPENCL_FINDINGS.md) §10.
 > **Rule lives in:** `cpp/kernels/bcp.py` (`_bcp_queue_kernel`), `cpp/kernels/bcp.cl`,
 > `cpp/src/gpap_internal.hpp` and `cpp/src/engine.cpp` (`QueuedCall`), `cpp/src/queue_blocks.cpp`
 > (the block rule), `cpp/src/probe.cpp` (`sweep_on_queue`), `cpp/src/check.cpp`
 > (`check_on_queue`), and each plug's `kernel_timeout` (`cpp/src/gpu_cuda.cpp`,
-> `cpp/src/gpu_opencl.cpp`), the watchdog the rule reads.
+> `cpp/src/gpu_opencl.cpp`), the watchdog the rule reads; the stop: `_claim` in `bcp.py`,
+> `gpap_claim` in `bcp.cl`, `QueuedCall::run_jobs`, and the clock check
+> (`measure_clock_hz`, `cpp/src/runtime.cpp`).
 > **Gated by:** `tests/engine/test_queue.py`, `tests/engine/test_queue_blocks.py`.
 > **Record only:** §8, what was looked at and left; §13's first part, the ticks.
 
@@ -120,7 +123,8 @@ samples.
   of §3 (§12). The first host side sized each launch from the last one's rate instead; §12 is why
   that went.
   Since 2026-12-01 this holds only for a call with a time budget or on a device with a kernel
-  watchdog; any other call gives every launch the cap (§13).
+  watchdog; any other call gives every launch the cap (§13). Since 2026-12-06 it holds only
+  where launches cannot stop themselves: on a device with a clock they take the cap too (§14).
 
 ## 6. The kernel on the queue (2026-11-20)
 
@@ -308,7 +312,7 @@ main, but one call 14.7 s on an 8 s budget. Without it the budgeted cells fell t
 each launch waits once for its slowest set, so every launch takes the cap, 2^20 sets, the first
 included, and a call's launches follow from its sets alone. With a budget, or on a device whose
 long kernels a watchdog kills, §5's rule stays, until a stop inside the kernel lets those
-launches be full too. The device is asked once, when the engine opens it: the attribute is a
+launches be full too (2026-12-06: it does, where the device has a clock, §14). The device is asked once, when the engine opens it: the attribute is a
 driver call that is not cached, about 7 µs on CUDA and 13 µs on NVIDIA's OpenCL (A100), which,
 asked on every queued call, cost the circuits' short calls 1% on CUDA and up to 10% on OpenCL
 (`comb_c432`, 16,384 checks of 5 literals: 725 µs against 658 µs). An OpenCL GPU that cannot be
@@ -339,7 +343,7 @@ b60717c; "main with the 1 s stop" is main with §5's stop raised to 1 s, the bar
 - A budget is checked between launches, so a call a few milliseconds faster can start one more
   launch before the deadline and overrun it. On CUDA, `hw_6s215rb0_c10` at width 3 on an 8 s
   budget ran 39 launches instead of 38 and ended 0.75 s late: more tuples, at 0.94 of main's
-  rate. The stop inside the kernel removes this.
+  rate. The stop inside the kernel removes this (§14).
 - The longest single launch took 45 s: 262,144 sets at width 3 on
   `hwmcc17miters-xits-iso-6s281b35` (OpenCL). A full launch of such sets, four times as many,
   would run for minutes.
@@ -369,3 +373,90 @@ cost; `scripts/tmodel.py` the launch-time models; `scripts/ticks_final.patch` th
 the reviewed code's suites and the slower cells run again (`scripts/athena_qt13.sh`), and
 `colab_t4/t8` the T4's, evaluated by `scripts/eval_qt8.sh`, `eval_qt10.py` to `eval_qt12.py`;
 `scripts/diag_patch_qt9.py` and `diag_patch_qt12.py` the experiments' switches).
+
+## 14. A launch that stops itself (issue 94; 2026-12-04 to 2026-12-06, A100s and an RTX 4080)
+
+**The problem.** Since §13 only a call with no deadline takes full launches. A call with a
+`seconds` budget, and every call on a watchdog GPU, keeps §5's rule, so a launch's length is
+again a guess, and on formulas with deep sets every short launch waits for its slowest set.
+
+**The spike (2026-12-04, throwaway, `$GPAP_RESULTS/stop94_20261204`).** A queue-shaped kernel
+whose rows check a stop before every claim, on an Athena A100 (CUDA and NVIDIA's OpenCL) and
+PoCL's CPU driver (a laptop):
+- An absolute deadline on the device clock stops a launch within one set, and the sets it
+  finished are a prefix of the block: `%globaltimer` through inline PTX (Triton, and NVIDIA's
+  OpenCL C) and `cl_khr_kernel_clock` (PoCL). The clock reads 40 s ahead of the host's, so the
+  host maps its deadline from a stamp of the device clock; PoCL's counts about 2.92 ticks a
+  nanosecond, so a KHR clock needs its rate too, measured on a warm kernel.
+- A budget timed from each row's own start fails: rows start in waves (4,096 one-warp programs
+  past the A100's 3,456 resident blocks; 40 rows on 20 CPU threads), and each wave restarts it.
+- Flags the host writes while the kernel runs work only on some implementations.
+
+**The cost of the check (2026-12-05, Athena A100, campaign stop94c).** The clock read and
+compare before every claim, in the real queue kernels on main 5888426, over 21 formulas and five
+workloads: quiet-cell geometric means 1.0015 (CUDA) and 1.0003 (NVIDIA OpenCL), identical answers
+and ops; two more registers, no spills.
+
+**The rule (2026-12-06).** The counter buffer is the launch's header: the next set, the launch's
+first set and a deadline in device ticks. Before each set a row reads the clock, reduced over
+the warp's lanes in Triton so the whole warp takes one branch; past the deadline it may take
+only the launch's first set, by a compare-and-swap one row alone can win, so a launch finishes
+at least one set. The host maps the deadline from one stamp per call, reads the counter back as
+the finished prefix, ends the call at the caller's deadline and resumes a watchdog's slice
+(0.25 s). Every launch of a call that can stop takes the cap. Each plug checks its clock once
+per device and process, and a clock that does not count at its rate counts as none; on OpenCL
+only NVIDIA's driver (PTX) and devices that are not GPUs (KHR) get one, so another vendor's GPU
+keeps §5's rule.
+
+**Measured (2026-12-05 to 06, a Colab A100-SXM4-40GB, driver 580.82.07, Triton 3.8).** Main
+21d7aa0 against the branch, over the cost campaign's 21 formulas (13 SAT Competition 2024 picks,
+8 circuits), each call in a process of its own:
+- Probe sweeps under a 1 s budget (2^23 tuples, widths 1 to 3; CUDA two runs in mirrored order,
+  OpenCL one): geometric means 1.049 (CUDA, 0.954 to 2.22) and 1.066 (OpenCL, 0.923 to 2.65)
+  times main's rate. The budget binds on the deep formulas, and there the launches fall from
+  31 to 9 (`1-ZC-1024-K-117`: 2.22, 1.80, 1.58 times main at widths 1 to 3 on CUDA, 2.65, 1.98,
+  1.73 on OpenCL), `hwmcc17miters-xits-iso-oski15a08b00s` 1.19 to 1.43 (OpenCL 1.29 to 1.80),
+  `rook-42-0-1` 1.11 to 1.22.
+- The same answers: equal conflict digests in every cell, and each of the 165 budgeted sweeps
+  that stopped short found exactly the conflicts an unbudgeted sweep of its prefix finds.
+- A watchdog emulated (`GPAP_QUEUE_WATCHDOG=1`, no budget, 2^20 tuples, widths 1 and 2, the 12
+  smallest formulas): slices of 0.05, 0.25 and 1 s ran 1.010, 1.048 and 1.033 times main's
+  clock rule (`rook-42-0-1` 1.36 at 0.25 s). The slice stays 0.25 s.
+- Calls with no deadline launch as on main (the same launches, ops and answers in every cell):
+  0.991 times main over 105 cells, 0.996 over the 56 calls of 0.1 s or more (0.970 at worst).
+  Run again with both orders on the four fastest formulas (four rounds), the probes cost 2% on
+  average and 6% at worst (`epfl_voter` at width 3, 28 ms calls); budgeted OpenCL sweeps there
+  ran 0.978 (0.952 to 1.028). The claim's new code costs on the shortest calls of the fastest
+  formulas, though it reads no clock without a deadline.
+- `gpap mine` at its defaults (10 s, 200k tuples a width, widths 1 and 2; two seeds, CUDA):
+  the same clauses on all 42 runs, since the tuple budget binds first. The clock check at
+  device open cost a median 24 ms a run, with a 20 ms gap between its stamps then; the gap is
+  now 5 ms. The two formulas near the 10 s budget took 1 to 4% longer.
+- Registers: the queue kernels 45 to 49 (WAVE) and 47 to 49 (scalar), the probe kernels 60 to
+  48 and 56 to 63, no spills: occupancy is set by the 32 one-warp blocks an SM holds.
+
+**A real watchdog (2026-12-06, a laptop's RTX 4080 under WSL, driver 596.58, which reports
+one).** Main 21d7aa0 against the branch, with no switch set:
+- No budget, the 12 smallest formulas (2^20 tuples, widths 1 and 2, one run): 1.033 times
+  main's rate (0.88 to 2.09) on a third to a half of main's launches (`rook-42-0-1` at width 2:
+  45 to 15), the same answers. The branch on the clock's rule (`GPAP_QUEUE_CLOCK=0`) ran 0.990
+  (0.74 to 1.79): calls of 10 to 70 ms spread that much on this laptop. On the calls of 0.2 s
+  or more the clock ran 0.95 to 1.01 times main.
+- A 1 s budget, the same formulas (2^23 tuples, two runs in mirrored order): 1.001 (0.87 to
+  1.09), the same digests, and the ten sweeps that stopped at the deadline found the conflicts
+  of their prefix.
+- No budget on two deep formulas (2^20 tuples, one run each, the clock against
+  `GPAP_QUEUE_CLOCK=0`): launches averaged 0.25 to 0.31 s, the slice and a set, and none was
+  killed. `1-ZC-1024-K-117` took 1.23 against 1.29 s (5 launches against 10) at width 1 and
+  2.49 against 3.29 s (9 against 46) at width 2; `hwmcc17miters-xits-iso-oski15a08b00s` 7.55
+  against 7.68 s (26 launches each) and 15.7 against 17.6 s (51 against 177). The same answers.
+
+**Seen on the way.** On the Colab VM, `test_a_deadline_that_does_not_cut_the_call_moves_no_fold`
+fails after `test_queue.py` in one process, on main as on the branch: calls on its
+300,000-variable formula slow from about 23 ms to 220 ms after a few engine cycles, and its
+deadlines of 25 ms then pass before the first block. Alone, or after its own file, it passes;
+on the laptop's 4080 it passes after `test_queue.py` too.
+
+(`$GPAP_RESULTS/stop94_20261204`: `README.md` the spike, `cost/` the check's cost, `ab/` this
+A/B: `analyze.py`, `out/` with the JSON lines, the suites' logs and the mining runs.)
+

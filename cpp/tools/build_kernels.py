@@ -137,6 +137,10 @@ def kernel_specs():
             out.append((f"probe.s{shift}.w{wave}", "bcp", "_bcp_probe_kernel",
                         [_PTR_I32] * 10 + [_PTR_I8, _PTR_I64, _PTR_I32] + ["i32"] * 6
                         + [shift, wave, WAVE_W], 1))
+    # _bcp_clock_kernel(next, W) — a stamp of the device clock in a queued call's counter
+    # buffer, which the call maps its deadlines from (QueuedCall). Appended last, for the same
+    # reason.
+    out.append(("clock", "bcp", "_bcp_clock_kernel", [_PTR_I64, WAVE_W], 1))
     return out
 
 

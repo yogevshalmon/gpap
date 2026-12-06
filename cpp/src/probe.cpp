@@ -208,6 +208,9 @@ gpap_status sweep_in_chunks(gpap_engine *e, int32_t k, int64_t limit, int32_t ba
  * next tuple as it finishes one, so no row waits for the block's deepest probe and nothing is
  * reset between tuples (QueuedCall::launch). The tuples go out in enumeration order and their
  * flags come back in it, so the conflicts are appended exactly as the chunk loop appends them.
+ * Where the call's launches stop themselves, the deadline stops the block's launch inside, and
+ * the tuples it finished, a prefix, are the sweep's last; elsewhere it is checked between
+ * launches, which the block rule keeps short.
  * The block's 32-bit matrix is filled a slice of literals at a time (kQueueHostSliceLits;
  * queue_blocks.hpp says why). Each slice is narrowed by index into the sized matrix, a loop the
  * compiler vectorises; a push_back per literal is not one, and on fast formulas the host's share
@@ -221,14 +224,14 @@ gpap_status sweep_on_queue(gpap::QueuedCall &q, int32_t k, int64_t limit,
     std::vector<int64_t> piece;
     std::vector<int32_t> jobs;
     std::vector<int8_t> flags;
+    const double inf = std::numeric_limits<double>::infinity();
     while (out->stats.probed < limit) {
-        /* Checked BETWEEN launches, as between chunks (next_block bounds a launch). */
+        /* Checked before every launch, as between chunks. */
         if (o.seconds > 0.0 && clock.seconds() > o.seconds) {
             out->stats.stop = GPAP_PROBE_DEADLINE;
             break;
         }
-        const double left = o.seconds > 0.0 ? o.seconds - clock.seconds()
-                                            : std::numeric_limits<double>::infinity();
+        const double left = o.seconds > 0.0 ? o.seconds - clock.seconds() : inf;
         const int64_t want = std::min({q.next_block(left), max_block, limit - out->stats.probed});
         jobs.resize(static_cast<size_t>(want) * static_cast<size_t>(k));
         int64_t got = 0;
@@ -242,9 +245,15 @@ gpap_status sweep_on_queue(gpap::QueuedCall &q, int32_t k, int64_t limit,
         if (got == 0) break;
         jobs.resize(static_cast<size_t>(got) * static_cast<size_t>(k));
         flags.resize(static_cast<size_t>(got));
-        GPAP_TRY(q.launch(jobs.data(), got, k, flags.data(), nullptr));
-        append_conflicts(jobs, flags, got, k, out);
-        out->stats.probed += got;
+        int64_t done = 0;              /* the deadline is the sweep's, from now: not the fill's */
+        GPAP_TRY(q.launch(jobs.data(), got, k, flags.data(), nullptr,
+                          o.seconds > 0.0 ? o.seconds - clock.seconds() : inf, &done));
+        append_conflicts(jobs, flags, done, k, out);
+        out->stats.probed += done;
+        if (done < got) {              /* the deadline stopped the launch inside */
+            out->stats.stop = GPAP_PROBE_DEADLINE;
+            break;
+        }
     }
     return GPAP_OK;
 }

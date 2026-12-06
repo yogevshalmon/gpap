@@ -20,8 +20,9 @@
  * Two ways to run a block's launches and the folds, each its own class behind one driver: on
  * the queue, folding in place (QueuedCall::fold), and in chunks, folding with
  * gpap_assume_units. A block runs in as many launches as the executor gives it (on the queue,
- * whole blocks unless a watchdog bounds the call or a deadline is near), none of them folding,
- * so the launches never change what fails.
+ * whole blocks, which stop themselves at a deadline where the device has a clock, and
+ * otherwise whole blocks unless a watchdog bounds the call or a deadline is near), none of
+ * them folding, so the launches never change what fails.
  *
  * On the queue a probe costs less than a queued job where the plug has the probe kernel
  * (bcp.py, _bcp_probe_kernel): a literal that was true in a state which did not conflict is
@@ -335,7 +336,8 @@ class Schedule {
 class QueueRows {
   public:
     QueueRows(gpap::QueuedCall &q, int64_t rows) : q_(q), rows_(rows) {}
-    /* The sets of a block's next launch, `left` of it still to run. A watchdog splits a
+    /* The sets of a block's next launch, `left` of it still to run. Where the call's launches
+     * stop themselves, the whole block (the block rule's cap). Otherwise a watchdog splits a
      * block by the clock's rule of queue_blocks.hpp with no budget: a deadline sizes no launch
      * here (only a near one does, in drive). A split launch takes at least the chunk, which
      * that rule's first launch takes too, so a small chase block before it does not restart
@@ -345,19 +347,23 @@ class QueueRows {
         return std::min(left, std::max(rule, q_.work().first));
     }
     int64_t rows() const { return rows_; }
+    /* Whether a launch stops itself at the deadline it is given (QueuedCall::can_stop). */
+    bool stops() const { return q_.can_stop(); }
+    /* `n` probes, `seconds_left` of the call's deadline: `*done` of them finished, a prefix,
+     * all `n` unless the deadline stopped the launch; flags past them are not written. */
     gpap_status launch(const int32_t *jobs, int64_t n, bool keep_states, int8_t *flags,
-                       int64_t *marked) {
-        if (!q_.can_mark()) return q_.launch(jobs, n, 1, flags, nullptr);
+                       int64_t *marked, double seconds_left, int64_t *done) {
+        if (!q_.can_mark()) return q_.launch(jobs, n, 1, flags, nullptr, seconds_left, done);
         const int32_t rows = static_cast<int32_t>(rows_);
         const bool test = keep_states && eligible_++ % kKeepTestEvery == 0;
         const int32_t keep_from = !keep_states ? rows : test ? rows / 4 : keep_wins_ ? 0 : rows;
         gpap::QueuedCall::ProbeWork w;
-        GPAP_TRY(q_.launch_probes(jobs, n, keep_from, flags, &w));
+        GPAP_TRY(q_.launch_probes(jobs, n, keep_from, flags, seconds_left, done, &w));
         if (test)                                  /* ops a probe: kept under 0.9 of plain */
             keep_wins_ = w.run[0] == 0 || w.run[1] == 0 ||
                          10.0 * static_cast<double>(w.ops[1]) * static_cast<double>(w.run[0]) <
                          9.0 * static_cast<double>(w.ops[0]) * static_cast<double>(w.run[1]);
-        for (int64_t i = 0; i < n; ++i) {          /* a mark's verdict is "does not fail" */
+        for (int64_t i = 0; i < *done; ++i) {      /* a mark's verdict is "does not fail" */
             if (flags[i] != 2) continue;
             flags[i] = 0;
             *marked += 1;
@@ -384,10 +390,14 @@ class ChunkRows {
     /* A chunk per launch. */
     int64_t launch_size(int64_t left) const { return std::min<int64_t>(left, batch_); }
     int64_t rows() const { return batch_; }
-    gpap_status launch(const int32_t *jobs, int64_t n, bool, int8_t *flags, int64_t *) {
+    /* A chunk runs to its end: the deadline is checked between chunks. */
+    bool stops() const { return false; }
+    gpap_status launch(const int32_t *jobs, int64_t n, bool, int8_t *flags, int64_t *, double,
+                       int64_t *done) {
         dec_.assign(jobs, jobs + n);
         GPAP_TRY(gpap::engine_reset_keeping(e_, static_cast<int32_t>(n), batch_));
         GPAP_TRY(gpap_engine_apply_clean(e_, dec_.data(), 1));
+        *done = n;
         return gpap_flags(e_, nullptr, flags, static_cast<int32_t>(n));
     }
     gpap_status fold(const std::vector<int64_t> &units, std::vector<int32_t> &fixed,
@@ -422,10 +432,12 @@ class ChunkRows {
  * budget cuts the call.
  *
  * The budget cuts a block, never reshapes one: `max_tuples` ends a block at the probe it
- * allows, and under a deadline a block whose time at the last block's pace would not fit
- * before it runs in launches no larger than the last one (nor smaller than a first pass block),
- * the deadline checked between them. The part of a cut block that ran is recorded and folded
- * like a whole block, so the baseline holds every literal reported failed, and the call stops.
+ * allows, and a deadline stops the block's launch where it falls, where launches stop
+ * themselves (Rows::stops); elsewhere a block whose time at the last block's pace would not fit
+ * before the deadline runs in launches no larger than the last one (nor smaller than a first
+ * pass block), the deadline checked between them. The part of a cut block that ran, a prefix,
+ * is recorded and folded like a whole block, so the baseline holds every literal reported
+ * failed, and the call stops.
  * The schedule is asked before the budget, so a call whose last block ran in full is
  * complete, whatever its budget. */
 template <typename Rows>
@@ -453,7 +465,7 @@ gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Cl
         const int64_t n = static_cast<int64_t>(jobs.size());
         const int64_t end = std::min(n, left);         /* the probes the budget allows */
         const double left_s = o.seconds - now;
-        const bool tight = o.seconds > 0.0 && ran > 0 && step > 0 &&
+        const bool tight = !rows.stops() && o.seconds > 0.0 && ran > 0 && step > 0 &&
                            took * static_cast<double>(end) >= left_s * static_cast<double>(ran);
         const double t0 = clock.seconds();
         flags.resize(jobs.size());
@@ -463,10 +475,16 @@ gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Cl
             const int64_t m = std::min(rows.launch_size(end - a),
                                        tight ? std::max(step, kPassFirst) : end - a);
             const bool keep = !s.chased_last() && m >= kKeepJobsPerRow * rows.rows();
-            GPAP_TRY(rows.launch(jobs.data() + a, m, keep, flags.data() + a, &out->fixpoint.marked));
+            const double seconds_left = o.seconds > 0.0
+                                            ? o.seconds - clock.seconds()
+                                            : std::numeric_limits<double>::infinity();
+            int64_t done = 0;
+            GPAP_TRY(rows.launch(jobs.data() + a, m, keep, flags.data() + a,
+                                 &out->fixpoint.marked, seconds_left, &done));
             out->fixpoint.launches += 1;
             step = m;
-            a += m;
+            a += done;
+            if (done < m) break;                       /* the deadline stopped the launch */
         }
         const bool cut = a < n;
         jobs.resize(static_cast<size_t>(a));

@@ -525,7 +525,9 @@ waited for the block (`test_a_budget_splits_no_block`). Data: `rebase_a100/`, `r
   kept states 0.82, 109.0 s to 128.5 s in all: `Nb44T6` 0.28, `bvsub` 0.72, `T105` 0.72,
   `ak128` 0.76. A launch keeps states only where a row takes 32 of its probes (§7,
   "Eligibility"), and the clock's launches rarely hold that many. Open: a stop inside the kernel
-  (issue 94) would let such a device take long launches again.
+  (issue 94) would let such a device take long launches again (2026-12-06: it does where the
+  device has a clock, a block a launch in slices of 0.25 s; not re-measured on a watchdog GPU,
+  [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §14).
 
 ## 9. On OpenCL: the fold on the queue (2026-12-04)
 

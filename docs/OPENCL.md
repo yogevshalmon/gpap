@@ -54,9 +54,20 @@ CUDA. For the same reason the queue cannot ask how many rows the device runs at 
 a fixed number (`kQueueRowsUnknown` in `cpp/src/gpap_internal.hpp`), or the memory batch when
 that is smaller.
 Whether a watchdog kills the device's long kernels, only NVIDIA's extension
-(`cl_nv_device_attribute_query`) can say. Any other GPU counts as having one, so its queued
-launches stay short, as do a budgeted call's ([ENGINE.md](ENGINE.md) §6b); a device that is not
-a GPU has none. `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports or the plug assumes.
+(`cl_nv_device_attribute_query`) can say. Any other GPU counts as having one; a device that is
+not a GPU has none. `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports or the plug
+assumes.
+
+A queued launch stops itself at its deadline on the device's clock ([ENGINE.md](ENGINE.md)
+§6b). The plug compiles `bcp.cl` with the clock the device has: NVIDIA's `%globaltimer`, through
+inline PTX, on NVIDIA's driver; `cl_khr_kernel_clock` at device scope on a device that is not a
+GPU (PoCL's CPU driver), whose rate the plug measures when it first opens the device. Another
+vendor's GPU gets no clock until one is measured there: it may have a watchdog, and a launch
+that trusts a wrong clock runs into it. Its queued launches, like those of a device whose
+compiler refuses its clock, keep the clock's rule: short where time matters. The plug checks
+every clock once per device and process and drops one that does not count where it should.
+`GPAP_QUEUE_CLOCK=0` compiles `bcp.cl` without a clock on every device: the plug reads it once,
+when it first lists its devices, for tests and as an escape hatch.
 
 ## Getting an OpenCL runtime
 
@@ -157,7 +168,8 @@ measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §
   the split ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §18). A device whose
   pieces program does not compile takes one piece, bounded as before, and a batch refused for
   that says why. CUDA sets no such limit, and the Triton kernels index one buffer.
-- **The kernels.** `cpp/kernels/bcp.cl` is plain OpenCL C 1.2. CMake embeds it in the library,
+- **The kernels.** `cpp/kernels/bcp.cl` is plain OpenCL C 1.2, but for the device's clock,
+  which a host macro compiles in where the device has one. CMake embeds it in the library,
   so the source a library compiles is always the one it was built with. It ships as source
   because an OpenCL binary belongs to one device and one driver: the plug has the driver compile
   it when it first opens the device, once per process (twice where it takes pieces), and every
@@ -210,7 +222,9 @@ scripts/setup_opencl.sh oclgrind pytest tests/engine tests/mining -m "(engine or
 
 `GPAP_OPENCL_MAX_BUFFER=<bytes>` lowers the plug's one-buffer limit, for tests only: it is read
 once, when the plug first lists its devices, and `tests/engine/test_opencl_pieces.py` uses it to
-run small formulas with their row state in many pieces on any device.
+run small formulas with their row state in many pieces on any device. `GPAP_QUEUE_CLOCK=0`
+compiles the kernels without a clock, read the same way; the test that a device without one
+keeps the clock's rule uses it.
 
 The last line runs every engine and mining test that needs no CUDA on the Oclgrind simulator
 (the mode sets `GPAP_BACKEND=opencl`), which reports out-of-bounds accesses and data races; the

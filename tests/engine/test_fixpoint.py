@@ -32,6 +32,13 @@ def _no_limit(monkeypatch):
         _core.set_mem_reserve(None, 0)
 
 
+@pytest.fixture(autouse=True)
+def _queue_switches_unset(monkeypatch):
+    """The queue's stop and its slice as the library sets them, unless a test sets them."""
+    monkeypatch.delenv("GPAP_QUEUE_CLOCK", raising=False)
+    monkeypatch.delenv("GPAP_QUEUE_SLICE", raising=False)
+
+
 def _engine(nv, clauses, **kw):
     return _core.Engine(_core.Formula.from_clauses(nv, clauses), **kw)
 
@@ -223,8 +230,8 @@ def test_a_work_budget_stops_it_with_sound_units():
 
 
 def test_a_deadline_stops_it_between_blocks():
-    """The deadline is checked between launches, never inside one: a deadline already past
-    stops the call before its first block, and it claims no fixpoint."""
+    """A deadline already past stops the call before its first block, and it claims no
+    fixpoint."""
     rng = random.Random(6)
     nv, clauses, _ = failed_chain(rng, links=30, noise=200)
     _, rec = _fixpoint(nv, clauses, batch=8, seconds=1e-9)
@@ -345,10 +352,11 @@ def test_the_failed_list_is_the_same_on_any_rows(monkeypatch, seed):
     """The schedule's blocks are fixed counts, never the rows, the batch or a time, and folds
     happen only between blocks: the failed literals and their order are the same on the queue
     with 4 rows or 64, on the queue sized by memory, with a block a launch or the clock's
-    launches (a watchdog's rule, which splits a block across launches), and in chunks of 8 or
-    of what fits."""
+    launches (a watchdog's rule for launches that cannot stop, which splits a block across
+    launches), and in chunks of 8 or of what fits."""
     rng = random.Random(12 + seed)
     nv, clauses, _ = failed_chain(rng, links=30, noise=400)
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
     runs = []
     for watchdog in ("0", "1"):
         monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", watchdog)
@@ -629,3 +637,89 @@ def test_the_python_face_folds_the_units_into_the_probe():
     assert all(-v in probe.assigned_literals() for v in p)
     cut = LiteralProbe(nv, clauses).fixpoint(budget=ProbeBudget(max_tuples=5))
     assert not cut.exhausted and cut.stopped == "max_tuples"
+
+
+# ---------------------------------------------------------------- launches that stop themselves
+
+def _failing_chain(n):
+    """x1 -> x2 -> ... -> xn, and xn implies both a and -a (a = n + 1): every x_i fails, each
+    after it propagates the rest of the chain, so its probe takes long however wide the device.
+    2n + 2 literals, under a pass's first block (kPassFirst = 32768) for n up to 16382, so the
+    whole first pass is one block, and on the queue one launch."""
+    a = n + 1
+    return a, [[-i, i + 1] for i in range(1, n)] + [[-n, a], [-n, -a]]
+
+
+def test_a_deadline_inside_a_launch_folds_a_sound_prefix(monkeypatch):
+    """Where launches stop themselves, a deadline that falls inside a block stops its launch
+    there: the call reports the failed literals of the probes that finished, a prefix of the
+    block, which is a prefix of what the call without a deadline reports, and folds them, so
+    the root holds the negation of every literal it reports, and the call ends within a probe
+    or two of its deadline instead of at the block's end. Deadlines at 0.4 and 0.6 of the
+    call's own time on 64 pinned rows, where the one block is most of that time: at least one
+    of them falls inside it."""
+    import time
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1")
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
+    n = 12000
+    _, clauses = _failing_chain(n)
+    nv = n + 1
+
+    def timed(**kw):
+        e = _engine(nv, clauses)
+        t0 = time.perf_counter()
+        with e.probe_fixpoint(batch=64, **kw) as s:
+            failed = s.conflicts().reshape(-1).tolist()
+            got = (failed, int(s.stats.probed), _core.PROBE_STOP[int(s.stats.stop)])
+        return got, time.perf_counter() - t0, e
+
+    try:
+        timed()                                        # warm the kernels
+    except _core.GpapError as err:
+        if "GPAP_QUEUE_CLOCK" in str(err) and not _stops_by_name(_engine(nv, clauses)):
+            pytest.skip("this device has no clock a queued launch can stop at")
+        raise
+    (ref, ref_probed, ref_stop), wall, _ = timed()
+    assert ref_stop == "" and sorted(ref) == list(range(1, n + 1)), (ref_stop, len(ref))
+    inside = 0
+    for f in (0.4, 0.6):
+        (failed, probed, stop), took, e = timed(seconds=f * wall)
+        if stop != "deadline":
+            continue
+        assert failed == ref[:len(failed)], f
+        root = e.flushed_assignment()
+        assert all(root[2 * (lit - 1) + 1] for lit in failed), f   # ~x_i at the root
+        assert took < f * wall + 0.25 * wall + 0.05, (f, took, wall)
+        inside += probed < 2 * nv                      # stopped inside the first block
+    assert inside > 0, "no deadline stopped a launch inside the block"
+
+
+def _stops_by_name(e) -> bool:
+    """Whether this device must have a clock its launches stop at (test_queue._must_stop)."""
+    name = e.device_name
+    return (e.backend == "cuda" or (name.startswith("cpu") and "PoCL" in name)
+            or ("CUDA" in name and "PoCL" not in name))
+
+
+def test_a_slice_of_zero_moves_no_fold(monkeypatch):
+    """A watchdog's slice stops a block's launch and the next launch resumes it, inside the
+    block, so no fold moves: with a slice of 0, one probe a launch, the failed literals in order,
+    the folds and the passes are those of the call that runs a block a launch."""
+    rng = random.Random(14)
+    nv, clauses, _ = failed_chain(rng, links=30, noise=400)
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
+    e0, a = _fixpoint(nv, clauses, batch=4)
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1")
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "1")
+    monkeypatch.setenv("GPAP_QUEUE_SLICE", "0")
+    try:
+        e1, b = _fixpoint(nv, clauses, batch=4)
+    except _core.GpapError as err:
+        if "GPAP_QUEUE_CLOCK" in str(err) and not _stops_by_name(e0):
+            pytest.skip("this device has no clock a queued launch can stop at")
+        raise
+    assert np.array_equal(a["failed"], b["failed"])
+    assert (a["probed"], a["folds"], a["passes"]) == (b["probed"], b["folds"], b["passes"])
+    assert e1.queue_stats()[:2] == (b["probed"], b["probed"]), "one probe a launch"
+    assert e0.queue_stats()[0] < e1.queue_stats()[0]
+
