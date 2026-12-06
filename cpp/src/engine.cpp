@@ -983,7 +983,6 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     stop_ = clock_switch != 0 && hz > 0.0;
     hz_ = hz;
     slice_s_ = slice;
-    stamped_ = false;
     /* The job matrix (4 bytes a literal) is one buffer: on a device that limits one, a block
      * holds no more sets of `width` than fit, and the flags and counts it returns are smaller. */
     max_jobs_ = std::min<int64_t>(
@@ -1095,7 +1094,6 @@ gpap_status QueuedCall::stamp() {
     GPAP_TRY(e->gpu->run("clock", 1, 1, {buf(e->queue_next)}));
     GPAP_TRY(e->gpu->download(&c0_, e->queue_next.ptr, 8, sizeof(c0_)));
     t0_ = host_seconds();
-    stamped_ = true;
     return GPAP_OK;
 }
 
@@ -1111,8 +1109,11 @@ gpap_status QueuedCall::run_jobs(int64_t n, double call_at,
     for (;;) {
         /* This launch's deadline: the caller's, or a watchdog's slice where that comes first.
          * Whichever was written decides what a stop means, never a reading of the clock
-         * afterwards: a slice's stop is resumed, the caller's ends the call. */
+         * afterwards: a slice's stop is resumed, the caller's ends the call. A slice's stop is
+         * resumed only while the caller's deadline is ahead: past it, a launch would have to
+         * finish one more job (_claim), so the call ends with the jobs that finished. */
         const double now = host_seconds();
+        if (done > 0 && now >= call_at) break;
         double at = stop_ ? call_at : inf;
         bool callers = true;
         if (stop_ && watchdog_ && now + slice_s_ < at) {
@@ -1121,10 +1122,10 @@ gpap_status QueuedCall::run_jobs(int64_t n, double call_at,
         }
         if (at < inf) {
             /* The header (bcp.py, _claim): the counter and the first job at `done`, and the
-             * deadline in device ticks. One already past is 1, the past on any clock, so the
-             * launch runs exactly one job; one past 64 bits is the most, which no clock
-             * reaches. */
-            if (!stamped_) GPAP_TRY(stamp());
+             * deadline in device ticks, from a stamp taken for this launch. One already past
+             * is 1, the past on any clock, so the launch runs exactly one job; one past 64
+             * bits is the most, which no clock reaches. */
+            GPAP_TRY(stamp());
             const double ticks = at <= now ? 1.0 : (double)c0_ + (at - t0_) * hz_;
             const int64_t deadline =
                 ticks >= 9.2e18 ? INT64_MAX : std::max<int64_t>(1, (int64_t)ticks);

@@ -294,10 +294,12 @@ class QueuedCall {
      * call. Each launch's row sums are added into `sums` (three per row). */
     gpap_status run_jobs(int64_t n, double call_at, const std::function<gpap_status()> &run,
                          std::vector<int64_t> *sums, int64_t *done_out);
-    /* The call's stamp of the device clock (the "clock" kernel), taken at its first launch with a
+    /* A stamp of the device clock (the "clock" kernel), taken before every launch with a
      * deadline: c0_ ticks at t0_, the host's seconds once it holds them. A deadline maps to
-     * c0_ + (deadline - t0_) * hz_, which lands early by at most the stamp's latency. One stamp
-     * per call, so the clocks never drift apart over more than a call. */
+     * c0_ + (deadline - t0_) * hz_, which lands early by at most the stamp's latency. A stamp a
+     * launch, not one a call: the device's clock may follow the wall clock, which can be
+     * stepped, and a rate a little off adds up, so the two clocks are tied over one launch, a
+     * slice at most on a watchdog device, never over a call of many. */
     gpap_status stamp();
 
     gpap_engine *e_;
@@ -313,8 +315,7 @@ class QueuedCall {
     bool stop_ = false;              /* the call's launches stop themselves (begin, can_stop) */
     double slice_s_ = kQueueWatchdogSliceS;   /* a watchdog's launch length ($GPAP_QUEUE_SLICE) */
     double hz_ = 0.0;                /* the device clock's ticks a second */
-    bool stamped_ = false;           /* the call's stamp (stamp): c0_ ticks at host second t0_ */
-    int64_t c0_ = 0;
+    int64_t c0_ = 0;                 /* the last stamp (stamp): c0_ ticks at host second t0_ */
     double t0_ = 0.0;
 };
 

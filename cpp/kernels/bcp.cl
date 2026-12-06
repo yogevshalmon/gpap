@@ -641,9 +641,9 @@ long gpap_now(void)
 
 /* bcp.py::_claim: a queued row's next job, or INT_MAX when the row stops. `next` is the
  * launch's header: int [0] the next job, [1] `start`, the launch's first job, and at bytes 8..15
- * a long deadline on the device clock, 0 = none, which every row reads once. Past the deadline
- * a row may take only the launch's first job, by a compare-and-swap that one row alone can
- * win, so a launch finishes at least one job, and the jobs it finished are
+ * a long deadline on the device clock, none at 0 or below, which every row reads once. Past
+ * the deadline a row may take only the launch's first job, by a compare-and-swap that one row
+ * alone can win, so a launch finishes at least one job, and the jobs it finished are
  * [start, min(counter, n_jobs)). */
 int gpap_claim(volatile __global int *next, const int start, const long deadline)
 {

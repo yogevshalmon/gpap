@@ -589,11 +589,11 @@ def _claim(next_ptr, start, deadline, lanes, N_JOBS):
     """A queued row's next job, or N_JOBS when the row stops (QueuedCall::launch, issue 94).
 
     The counter buffer is the launch's header: int32 [0] the next job, [1] `start`, the
-    launch's first job, and at bytes 8..15 an int64 `deadline` on the device clock, 0 for none.
-    Without a deadline a row claims as it always did, and reads no clock. With one, it reads
-    the clock before each claim; past the deadline it may take only the launch's first job, by
-    a compare-and-swap of the counter from `start` that one row alone can win, and every other
-    claim ends the row. So a launch finishes at least one job (exactly one when the deadline had
+    launch's first job, and at bytes 8..15 an int64 `deadline` on the device clock, none at 0
+    or below. Without a deadline a row claims as it always did, and reads no clock. With one,
+    it reads the clock before each claim; past the deadline it may take only the launch's first
+    job, by a compare-and-swap of the counter from `start` that one row alone can win, and
+    every other claim ends the row. So a launch finishes at least one job (exactly one when the deadline had
     passed before it began), and the jobs it finished are [start, min(counter, N_JOBS)): rows
     check only between jobs, and every job a row took it finishes. The host reads the counter
     back for that prefix.
@@ -602,7 +602,7 @@ def _claim(next_ptr, start, deadline, lanes, N_JOBS):
     claim is a scalar atomic, which one thread runs and a barrier broadcasts, and a per-thread
     read of a clock can split the warp around that barrier. Reduce it some other way, or read
     it once into a branch, and a row's threads can disagree on whether they stopped."""
-    late = deadline < 0
+    late = deadline != deadline                  # False, as a value both branches can set
     if deadline > 0:
         late = tl.max(_clock(lanes), axis=0) >= deadline
     if late:
