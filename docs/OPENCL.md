@@ -66,8 +66,8 @@ the device, so it would have to be measured, and the measurement's error would c
 every deadline; another vendor's GPU may also have a watchdog, and a launch that trusts a wrong
 clock runs into it. Their queued launches, like those of a device whose compiler refuses its
 clock, keep the clock's rule: short where time matters (on a CPU device, which has no watchdog,
-only under a budget). The core checks the clock once per device and process and drops one that
-does not count where it should; `gpap_engine_clock_hz` (Python: `Engine.clock_hz`) and
+only under a budget). The core checks the clock once per backend, device and process and drops
+one that does not count where it should; `gpap_engine_clock_hz` (Python: `Engine.clock_hz`) and
 `gpap info` say whether an engine's queued launches can stop. `GPAP_QUEUE_CLOCK=0` compiles `bcp.cl` without a clock on every device: the plug reads it once,
 when it first lists its devices, for tests and as an escape hatch. As in Triton, each queued
 kernel comes in two builds: the plain one, for a launch with no deadline, on every device, and

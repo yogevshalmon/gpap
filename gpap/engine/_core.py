@@ -702,7 +702,8 @@ class Engine:
     @property
     def clock_hz(self) -> float:
         """Ticks a second of the device clock this engine's queued launches stop at; 0 where
-        they cannot stop at a deadline (gpap_engine_clock_hz)."""
+        the device has none (gpap_engine_clock_hz). GPAP_QUEUE_CLOCK=0 also makes every call
+        ignore a clock it reports."""
         return load().gpap_engine_clock_hz(self._h)
 
     @classmethod

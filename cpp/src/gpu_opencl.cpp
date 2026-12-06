@@ -370,11 +370,13 @@ std::string device_string(cl_device_id id, cl_uint what) {
 }
 
 /* The clock a device's queued launches can read: NVIDIA's `%globaltimer`, which counts
- * nanoseconds, where its OpenCL is NVIDIA's (the extension only NVIDIA ships; inline PTX
- * compiles there), else none. A clock counts only where its rate is stated (issue 100): OpenCL
- * leaves cl_khr_kernel_clock's rate to the device, so a device with only that one (PoCL's CPU
- * driver) has none, and a launch never trusts a rate gpap would have had to measure. A device
- * without a clock keeps the clock's rule, short launches where time matters. */
+ * nanoseconds, where the device lists NVIDIA's extension, else none. Inline PTX compiles on
+ * NVIDIA's own driver; PoCL's CUDA driver lists the extension too but refuses the PTX, and
+ * ensure_program then builds without a clock. A clock counts only where its rate is stated
+ * (issue 100): OpenCL leaves cl_khr_kernel_clock's rate to the device, so a device with only
+ * that one (PoCL's CPU driver) has none, and a launch never trusts a rate gpap would have had
+ * to measure. A device without a clock keeps the clock's rule, short launches where time
+ * matters. */
 ClClock pick_clock(cl_device_id id) {
     const std::string ext = device_string(id, CL_DEVICE_EXTENSIONS);
     return ext.find("cl_nv_device_attribute_query") != std::string::npos ? ClClock::PTX
