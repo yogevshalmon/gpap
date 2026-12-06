@@ -17,8 +17,9 @@ change does not.
   SAT Competition formulas, CUDA and OpenCL), and up to 17 times on the issue's formula
   ([docs/findings/PROBE_QUEUE_FINDINGS.md](docs/findings/PROBE_QUEUE_FINDINGS.md) §13). One
   launch on a formula with deep sets can now run for minutes.
-- A queued launch stops itself at its deadline where the device has a clock: every CUDA device;
-  on OpenCL, NVIDIA's driver and CPU devices with `cl_khr_kernel_clock` (issue 94). So a call
+- A queued launch stops itself at its deadline where the device has a clock that passes a check
+  when the device is first opened: every CUDA device; on OpenCL, NVIDIA's driver and CPU
+  devices with `cl_khr_kernel_clock` (issue 94). So a call
   with a `seconds` budget, mining at its default budget among them, and every call on a GPU
   whose kernel watchdog kills long launches (CUDA's report, NVIDIA's OpenCL extension) take full
   launches too. A budget ends a call within a set of
@@ -30,8 +31,8 @@ change does not.
   sets; the shortest calls on the fastest formulas lose up to 6%
   ([docs/findings/PROBE_QUEUE_FINDINGS.md](docs/findings/PROBE_QUEUE_FINDINGS.md) §14). `GPAP_QUEUE_WATCHDOG=0|1` overrides
   what the device reports, `GPAP_QUEUE_CLOCK=0|1` whether it has a clock (0 also compiles the
-  OpenCL kernels without one), and `GPAP_QUEUE_SLICE` sets the slice; a malformed value
-  refuses the call.
+  OpenCL kernels without one, for the whole process), and `GPAP_QUEUE_SLICE` sets the slice; a
+  malformed value refuses the call, or on OpenCL a malformed `GPAP_QUEUE_CLOCK` the engine.
 - On OpenCL the packed words and the trail are held in as many buffers of whole rows as the
   device's one-buffer limit requires, up to 16, so memory, not that limit, sets the batch on big
   formulas (issue 68); the bitmap, always narrower, stays one buffer. Probe sweeps on 16 SAT

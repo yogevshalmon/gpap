@@ -1015,22 +1015,16 @@ def _chain(n):
     return [[-i, i + 1] for i in range(1, n)]
 
 
-@pytest.mark.parametrize("watchdog", ["0", "1"])
-def test_a_budget_stops_the_launch_it_falls_in(monkeypatch, watchdog):
-    """A budget that runs out inside a launch stops it there: no row takes a set past the
-    deadline, the launch returns the sets it finished, a prefix, and the sweep ends on its
-    deadline, with that prefix's conflicts exactly, in one launch, within a few sets' time of
-    its budget, where the whole sweep would take ten budgets. Under a watchdog whose slice is
-    longer than the budget, the budget's deadline is the one the launch stops at, and it ends
-    the call. The budget and the sweep are sized from a sweep timed on this device, so the test
-    holds on a fast GPU and on a CPU alike."""
+def _timed_chain(monkeypatch, n_vars, rows):
+    """An engine on _chain(n_vars), its kernels warm, with `tuples(n)`, x_a with x_n (no
+    conflict) or with -x_n (a conflict) alternately, `sweep(t, **kw)`, the conflicts, the sets
+    probed and the stop of a sweep on `rows` pinned rows, and `per_set`, the time of one set a
+    row, every row at once, timed here, so a test sized from it holds on a fast GPU and on a CPU
+    alike. Skips where launches cannot stop; time it with a slice longer than the sweep."""
     import time
-    _stopping(monkeypatch, watchdog=watchdog, slice_s="1000")
-    n_vars, rows = 20000, 16
     eng = _engine(monkeypatch, _core.Formula.from_clauses(n_vars, _chain(n_vars)), True)
 
     def tuples(n):
-        """x_a with x_n (no conflict) or with -x_n (a conflict), alternately."""
         j = np.arange(n)
         return np.stack([1 + j % 7, np.where(j % 2 == 1, n_vars, -n_vars)], axis=1).astype(
             np.int32)
@@ -1042,7 +1036,21 @@ def test_a_budget_stops_the_launch_it_falls_in(monkeypatch, watchdog):
     _or_skip_without_a_clock(eng, lambda: sweep(tuples(4 * rows)))   # warm the kernels
     t0 = time.perf_counter()
     sweep(tuples(4 * rows))
-    per_set = (time.perf_counter() - t0) / 4         # one set a row, every row at once
+    return eng, tuples, sweep, (time.perf_counter() - t0) / 4
+
+
+@pytest.mark.parametrize("watchdog", ["0", "1"])
+def test_a_budget_stops_the_launch_it_falls_in(monkeypatch, watchdog):
+    """A budget that runs out inside a launch stops it there: no row takes a set past the
+    deadline, the launch returns the sets it finished, a prefix, and the sweep ends on its
+    deadline, with that prefix's conflicts exactly, in one launch, within a few sets' time of
+    its budget, where the whole sweep would take ten budgets. Under a watchdog whose slice is
+    longer than the budget, the budget's deadline is the one the launch stops at, and it ends
+    the call."""
+    import time
+    _stopping(monkeypatch, watchdog=watchdog, slice_s="1000")
+    n_vars, rows = 20000, 16
+    eng, tuples, sweep, per_set = _timed_chain(monkeypatch, n_vars, rows)
     budget = max(0.2, 20 * per_set)
     n = min((1 << 20) - 1, int(10 * rows * budget / per_set))
     t = tuples(n)
@@ -1057,12 +1065,57 @@ def test_a_budget_stops_the_launch_it_falls_in(monkeypatch, watchdog):
     assert wall < budget + 4 * per_set + 0.25, (wall, budget, per_set)
 
 
+def test_a_watchdogs_slice_bounds_each_launch_and_the_next_resumes_it(monkeypatch):
+    """On a watchdog device a launch stops at its slice, and the next resumes it from the sets
+    that finished, so no launch runs much past its slice however long the call: a sweep of
+    eight sets a row, with no budget and a slice of two sets' time, runs in several launches,
+    each within its slice and a set, to the end, with the answers of one launch."""
+    import time
+    _stopping(monkeypatch, watchdog="1", slice_s="1000")
+    n_vars, rows = 20000, 16
+    eng, tuples, sweep, per_set = _timed_chain(monkeypatch, n_vars, rows)
+    t = tuples(8 * rows)
+    want = sweep(t)
+    slice_s = 2 * per_set
+    monkeypatch.setenv("GPAP_QUEUE_SLICE", repr(slice_s))
+    launches = eng.queue_stats()[0]
+    t0 = time.perf_counter()
+    got = sweep(t)
+    wall = time.perf_counter() - t0
+    ran = eng.queue_stats()[0] - launches
+    assert got == want and want[1:] == (len(t), ""), (got[1:], want[1:])
+    assert 2 <= ran < len(t), ran
+    assert wall < ran * (slice_s + per_set) + 0.25, (wall, ran, slice_s, per_set)
+
+
+def test_a_slice_that_ends_past_the_budget_ends_the_call(monkeypatch):
+    """Under a watchdog a launch that stopped at its slice is resumed, unless the caller's
+    budget ran out meanwhile: the call then ends with the sets that finished, with no launch
+    after it, which would have to run one set past the budget. Here a set takes longer than the
+    budget and the slice ends inside the first one, so the one launch ends past the budget: the
+    sweep stops on its deadline after it, with at most one set a row, a prefix, and its
+    conflicts."""
+    _stopping(monkeypatch, watchdog="1", slice_s="1000")
+    n_vars, rows = 100000, 16
+    eng, tuples, sweep, per_set = _timed_chain(monkeypatch, n_vars, rows)
+    monkeypatch.setenv("GPAP_QUEUE_SLICE", repr(0.25 * per_set))
+    t = tuples(4 * rows)
+    launches = eng.queue_stats()[0]
+    got, probed, stop = sweep(t, seconds=0.5 * per_set)
+    assert stop == "deadline" and 1 <= probed <= rows, (stop, probed, rows)
+    assert eng.queue_stats()[0] == launches + 1, "no launch after the budget ran out"
+    head = t[:probed]
+    assert got == head[head[:, 1] == -n_vars].tolist()
+
+
 def test_a_budget_shorter_than_a_blocks_fill_leaves_its_launch_time(monkeypatch):
     """A call whose launches stop takes whole blocks, up to 2^24 literals, and the host fills a
     block's sets before it launches them, which takes tens of milliseconds for sets 16 wide. So
     the fill stops once half the time left has passed, and the launch runs in the other half:
     under a budget of 10 ms the sweep probes many sets, a prefix with its conflicts, where a
-    fill to the end of the block would pass the deadline and leave its launch one set."""
+    fill to the end of the block would pass the deadline and leave its launch one set. A stall
+    of a few milliseconds between the fill and the launch (a busy host) can still leave one
+    sweep a single set, so the sweep has three tries; a fill to the end leaves every try one."""
     import time
     _stopping(monkeypatch)
     n_vars, k = 64, 16
@@ -1076,12 +1129,18 @@ def test_a_budget_shorter_than_a_blocks_fill_leaves_its_launch_time(monkeypatch)
             return (s.conflicts().tolist(), int(s.stats.probed),
                     _core.PROBE_STOP[int(s.stats.stop)])
     _or_skip_without_a_clock(eng, lambda: sweep(t[:4096], seconds=1.0))   # warm the kernels
-    t0 = time.perf_counter()
-    got, probed, stop = sweep(t, seconds=0.01)
-    wall = time.perf_counter() - t0
-    assert stop == "deadline" and 1 < probed < len(t), (stop, probed)
+    tries = []
+    for _ in range(3):
+        t0 = time.perf_counter()
+        got, probed, stop = sweep(t, seconds=0.01)
+        wall = time.perf_counter() - t0
+        assert stop == "deadline" and 1 <= probed < len(t), (stop, probed)
+        assert wall < 0.01 + 0.25, wall
+        tries.append(probed)
+        if probed > 1:
+            break
+    assert probed > 1, f"every try left its launch one set: {tries}"
     assert got == sweep(t[:probed])[0], "the sets it probed are a prefix, with its conflicts"
-    assert wall < 0.01 + 0.25, wall
 
 
 @pytest.mark.parametrize("name, value",

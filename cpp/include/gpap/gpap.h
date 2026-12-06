@@ -295,10 +295,11 @@ typedef enum {
 /** How to sweep, and when to stop. Every field is optional and 0 is its default, so `{0}` and a
  *  NULL options pointer are the same sweep. */
 typedef struct {
-    double  seconds;       /* wall-clock budget. Where the device has a clock, a queued launch
+    double  seconds;       /* wall-clock budget. A queued launch on a device with a clock
                             * stops itself at it, and the sweep ends with the sets that
-                            * finished; elsewhere it is checked BETWEEN launches, a soft bound
-                            * a sweep passes by up to about one launch, which it keeps short.
+                            * finished; otherwise (sets in chunks, or no clock) it is checked
+                            * BETWEEN launches, a soft bound a sweep passes by up to about one
+                            * launch, which it keeps short.
                             * Where a sweep stops depends on the device's speed
                             * (docs/ENGINE.md §6b) */
     int64_t max_tuples;    /* probe at most this many candidates (EXACT count, before generation):
