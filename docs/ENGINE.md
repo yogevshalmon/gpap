@@ -307,9 +307,9 @@ The sizes:
   counted work did not hold against a budget
   ([PROBE_QUEUE_FINDINGS.md](findings/PROBE_QUEUE_FINDINGS.md) §13). No answer depends on the
   sizes.
-- **Stops.** Where the device has a clock (every CUDA device; on OpenCL, NVIDIA's driver and a
-  CPU device with `cl_khr_kernel_clock`, [OPENCL.md](OPENCL.md)), a launch stops itself at its
-  deadline. The counter the rows take sets from is the launch's header: the next set, the
+- **Stops.** Where the device has a clock (every CUDA device and, on OpenCL, NVIDIA's driver:
+  only a clock whose rate is stated counts, [OPENCL.md](OPENCL.md)), a launch stops itself at
+  its deadline; `gpap_engine_clock_hz` says whether an engine's can. The counter the rows take sets from is the launch's header: the next set, the
   launch's first set, and a deadline on the device's clock, which the host maps from its own
   through a stamp of the device's clock taken before the launch. Before each set a row reads the clock; past
   the deadline it may take only the launch's first set, which one row alone can win, so a
@@ -322,8 +322,9 @@ The sizes:
   resumed, never folded part-way, unless the budget cut it. A sweep fills a block's sets on the
   host before its launch, which for a whole block can take longer than a near deadline leaves:
   under a budget the fill stops once half the time left has passed, so the launch has the
-  rest. Each plug checks its clock once per device and process, and a clock that does not
-  count where it should counts as none. Each queued kernel is built twice: a launch with a
+  rest. The core checks a device's clock once per backend, device and process, when the first
+  engine opens the device, and a clock that does not count at its stated rate counts as none.
+  Each queued kernel is built twice: a launch with a
   deadline runs the build that reads the clock, and one without runs the plain build, whose
   claim loop is the one it had before the stop, so a call with no deadline pays nothing for it.
   `GPAP_QUEUE_CLOCK=0` runs a call as on a device without a clock, on the clock's rule, for

@@ -59,14 +59,16 @@ not a GPU has none. `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports 
 assumes.
 
 A queued launch stops itself at its deadline on the device's clock ([ENGINE.md](ENGINE.md)
-§6b). The plug compiles `bcp.cl` with the clock the device has: NVIDIA's `%globaltimer`, through
-inline PTX, on NVIDIA's driver; `cl_khr_kernel_clock` at device scope on a device that is not a
-GPU (PoCL's CPU driver), whose rate the plug measures when it first opens the device. Another
-vendor's GPU gets no clock until one is measured there: it may have a watchdog, and a launch
-that trusts a wrong clock runs into it. Its queued launches, like those of a device whose
-compiler refuses its clock, keep the clock's rule: short where time matters. The plug checks
-every clock once per device and process and drops one that does not count where it should.
-`GPAP_QUEUE_CLOCK=0` compiles `bcp.cl` without a clock on every device: the plug reads it once,
+§6b). Only a clock whose rate is stated counts, so only NVIDIA's driver has one: the plug
+compiles `bcp.cl` there with `%globaltimer`, which counts nanoseconds, through inline PTX.
+Every other device has none. `cl_khr_kernel_clock` (PoCL's CPU driver has it) leaves its rate to
+the device, so it would have to be measured, and the measurement's error would carry into
+every deadline; another vendor's GPU may also have a watchdog, and a launch that trusts a wrong
+clock runs into it. Their queued launches, like those of a device whose compiler refuses its
+clock, keep the clock's rule: short where time matters (on a CPU device, which has no watchdog,
+only under a budget). The core checks the clock once per device and process and drops one that
+does not count where it should; `gpap_engine_clock_hz` (Python: `Engine.clock_hz`) and
+`gpap info` say whether an engine's queued launches can stop. `GPAP_QUEUE_CLOCK=0` compiles `bcp.cl` without a clock on every device: the plug reads it once,
 when it first lists its devices, for tests and as an escape hatch. As in Triton, each queued
 kernel comes in two builds: the plain one, for a launch with no deadline, on every device, and
 the one that stops (`queue_stop`, `probe_stop`), only where the device has a clock.

@@ -697,8 +697,7 @@ def test_a_deadline_inside_a_launch_folds_a_sound_prefix(monkeypatch):
 def _stops_by_name(e) -> bool:
     """Whether this device must have a clock its launches stop at (test_queue._must_stop)."""
     name = e.device_name
-    return (e.backend == "cuda" or (name.startswith("cpu") and "PoCL" in name)
-            or ("CUDA" in name and "PoCL" not in name))
+    return e.backend == "cuda" or ("CUDA" in name and "PoCL" not in name)
 
 
 def test_a_slice_of_zero_moves_no_fold(monkeypatch):

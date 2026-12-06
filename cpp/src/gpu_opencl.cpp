@@ -21,10 +21,11 @@
  *     Where the second fails to compile, the device takes one piece, its batch is bounded by
  *     one buffer as before, and a row buffer refused for that says why (pieces_error);
  *   * THE DEVICE CLOCK a queued launch stops at (bcp.cl, "the device clock"): bcp.cl is compiled
- *     with the one clock the device has, NVIDIA's (inline PTX) or cl_khr_kernel_clock's at
- *     device scope, or none, and a device whose compiler refuses its clock runs without one.
- *     The stamp kernel "clock", and the queued kernels built to stop (queue_stop, probe_stop),
- *     exist only where a clock does, and clock_hz() says its rate. */
+ *     with NVIDIA's `%globaltimer` (inline PTX) on NVIDIA's driver and with no clock elsewhere,
+ *     since gpap uses a clock only where its rate is stated (issue 100), and a device whose
+ *     compiler refuses the clock runs without one. The stamp kernel "clock", and the queued
+ *     kernels built to stop (queue_stop, probe_stop), exist only where a clock does, and
+ *     stated_clock_hz() says its rate. */
 #include "gpap_internal.hpp"
 
 #include <algorithm>
@@ -80,8 +81,6 @@ constexpr cl_uint CL_DEVICE_NAME = 0x102B;
 constexpr cl_uint CL_DEVICE_VERSION = 0x102F;
 constexpr cl_uint CL_DEVICE_EXTENSIONS = 0x1030;
 constexpr cl_uint CL_DEVICE_KERNEL_EXEC_TIMEOUT_NV = 0x4005;   /* cl_nv_device_attribute_query */
-constexpr cl_uint CL_DEVICE_KERNEL_CLOCK_CAPABILITIES_KHR = 0x1076;   /* cl_khr_kernel_clock */
-constexpr cl_bitfield CL_DEVICE_KERNEL_CLOCK_SCOPE_DEVICE_KHR = 1;
 constexpr cl_bitfield CL_MEM_READ_WRITE = 1u << 0;
 constexpr cl_bitfield CL_MEM_READ_ONLY = 1u << 2;
 constexpr cl_bitfield CL_MEM_COPY_HOST_PTR = 1u << 5;
@@ -288,7 +287,7 @@ const ClSpec *find_spec(const char *key) {
 /* ------------------------------------------------------------------ devices and programs */
 
 /* The clock a queued launch reads (bcp.cl, "the device clock"). */
-enum class ClClock { NONE, PTX, KHR };
+enum class ClClock { NONE, PTX };
 
 struct ClDevice {
     cl_device_id id = nullptr;
@@ -299,11 +298,8 @@ struct ClDevice {
     size_t max_group = 1;
     bool gpu = false;                    /* CL_DEVICE_TYPE_GPU: it may drive a display */
     std::string pieces_error;            /* why its pieces program did not compile, if not */
-    /* The clock bcp.cl is compiled with (pick_clock; NONE after a refused build), and its ticks
-     * a second, known once the device is first opened (opencl_open): 0 = none. */
+    /* The clock bcp.cl is compiled with (pick_clock; NONE after a refused build). */
     ClClock clock = ClClock::NONE;
-    double clock_hz = 0.0;
-    bool clock_known = false;
     /* built on first use, then shared by every engine on this device: the program for row
      * buffers in one piece, and the one for `pieces` (when that is more than one) */
     cl_context ctx = nullptr;
@@ -373,21 +369,16 @@ std::string device_string(cl_device_id id, cl_uint what) {
     return s;
 }
 
-/* The clock a device's queued launches can read: NVIDIA's `%globaltimer` where its OpenCL is
- * NVIDIA's (the extension only NVIDIA ships; inline PTX compiles there), else, on a device
- * that is not a GPU, cl_khr_kernel_clock where it reads one clock across the device, else
- * none. A clock read at work-group or sub-group scope may differ between rows, and a deadline
- * is one value for all of them. Another vendor's GPU gets none until its clock is measured:
- * it may have a watchdog, and a launch that trusts a wrong clock there runs into it. */
-ClClock pick_clock(cl_device_id id, bool gpu) {
+/* The clock a device's queued launches can read: NVIDIA's `%globaltimer`, which counts
+ * nanoseconds, where its OpenCL is NVIDIA's (the extension only NVIDIA ships; inline PTX
+ * compiles there), else none. A clock counts only where its rate is stated (issue 100): OpenCL
+ * leaves cl_khr_kernel_clock's rate to the device, so a device with only that one (PoCL's CPU
+ * driver) has none, and a launch never trusts a rate gpap would have had to measure. A device
+ * without a clock keeps the clock's rule, short launches where time matters. */
+ClClock pick_clock(cl_device_id id) {
     const std::string ext = device_string(id, CL_DEVICE_EXTENSIONS);
-    if (ext.find("cl_nv_device_attribute_query") != std::string::npos) return ClClock::PTX;
-    if (gpu || ext.find("cl_khr_kernel_clock") == std::string::npos) return ClClock::NONE;
-    cl_bitfield caps = 0;
-    if (g_cl.clGetDeviceInfo(id, CL_DEVICE_KERNEL_CLOCK_CAPABILITIES_KHR, sizeof(caps), &caps,
-                             nullptr) != CL_SUCCESS)
-        return ClClock::NONE;
-    return (caps & CL_DEVICE_KERNEL_CLOCK_SCOPE_DEVICE_KHR) ? ClClock::KHR : ClClock::NONE;
+    return ext.find("cl_nv_device_attribute_query") != std::string::npos ? ClClock::PTX
+                                                                          : ClClock::NONE;
 }
 
 /* Open the OpenCL library and list its devices, once. Call with g_mu held. */
@@ -477,7 +468,7 @@ gpap_status load_devices() {
             d.pieces = device_pieces(d.total_mem, d.max_alloc, max_param);
             d.max_group = std::max<size_t>(group, 1);
             d.gpu = (type & CL_DEVICE_TYPE_GPU) != 0;
-            d.clock = no_clock ? ClClock::NONE : pick_clock(id, d.gpu);
+            d.clock = no_clock ? ClClock::NONE : pick_clock(id);
             (d.gpu ? gpus : others).push_back(d);
         }
     }
@@ -513,9 +504,7 @@ gpap_status build_program(ClDevice *d, int pieces, cl_program *out) {
     cl_program prog = g_cl.clCreateProgramWithSource(d->ctx, 1, &src, &len, &rc);
     if (rc != CL_SUCCESS || !prog) return cl_fail("clCreateProgramWithSource", rc);
     const std::string options = "-D GPAP_PIECES=" + std::to_string(pieces) +
-                                (d->clock == ClClock::PTX   ? " -D GPAP_CLOCK_PTX"
-                                 : d->clock == ClClock::KHR ? " -D GPAP_CLOCK_KHR"
-                                                            : "");
+                                (d->clock == ClClock::PTX ? " -D GPAP_CLOCK_PTX" : "");
     rc = g_cl.clBuildProgram(prog, 1, &d->id, options.c_str(), nullptr, nullptr);
     if (rc != CL_SUCCESS) {
         size_t n = 0;
@@ -734,7 +723,9 @@ class OpenClGpu final : public Gpu {
         return !(s->shape == LANES && (size_t)s->chunk > d_->max_group);
     }
 
-    double clock_hz() const override { return d_->clock_hz; }
+    /* `%globaltimer` counts nanoseconds by PTX's specification; the core checks that it does
+     * on this device (device_clock_hz). */
+    double stated_clock_hz() const override { return d_->clock == ClClock::PTX ? 1e9 : 0.0; }
 
     gpap_status run(const char *key, int64_t n0, int64_t n1,
                     std::initializer_list<GpuArg> args) override {
@@ -1017,14 +1008,7 @@ gpap_status opencl_open(int device, Gpu **out) {
         g_cl.clReleaseCommandQueue(queue);
         return cl_fail("clCreateBuffer", rc);
     }
-    OpenClGpu *gpu = new OpenClGpu(d, queue, null_buf);
-    if (!d->clock_known) {                   /* once per device and process */
-        d->clock_hz = d->clock == ClClock::NONE ? 0.0
-                      /* %globaltimer counts nanoseconds; a KHR clock at a rate of its own */
-                      : measure_clock_hz(gpu, d->clock == ClClock::PTX ? 1e9 : 0.0);
-        d->clock_known = true;
-    }
-    *out = gpu;
+    *out = new OpenClGpu(d, queue, null_buf);
     return GPAP_OK;
 }
 

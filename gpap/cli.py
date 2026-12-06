@@ -697,6 +697,26 @@ def _print_backend_status():
         print(f"GPU backend: {os.environ['GPAP_BACKEND']} — unavailable ({e})")
 
 
+def _print_queue_clock():
+    """Whether the engine's queued launches stop themselves at their deadline, which only a
+    device with a clock gpap reads allows (issue 100), asked of an engine as above. Without one,
+    a call with a time budget, or on a GPU whose watchdog kills long kernels, runs short
+    launches instead (docs/ENGINE.md §6b)."""
+    try:
+        from gpap.engine import _core
+        eng = _core.Engine(_core.Formula.from_clauses(2, [[1, 2]]))
+        if eng.clock_hz > 0:
+            line = "stop at their deadline on the device clock"
+        else:
+            line = ("cannot stop at a deadline (no device clock gpap reads): a call with a time "
+                    "budget, or under a kernel watchdog, runs short launches")
+        if os.environ.get("GPAP_QUEUE_CLOCK") == "0":
+            line += "; GPAP_QUEUE_CLOCK=0 makes every call run as without a clock"
+        print(f"queued launches: {line}")
+    except Exception as e:  # noqa: BLE001 — a status line, never fatal
+        print(f"queued launches: unavailable ({e})")
+
+
 def _print_memory_limit(device: int) -> None:
     """The memory limit in force and what a new engine's rows would be sized against: the
     numbers that decide K on a memory-bound formula (docs/ENGINE.md §7)."""
@@ -734,6 +754,7 @@ def _cmd_info(args):
                   "GPAP_BACKEND=opencl runs mining and checking on an OpenCL device")
         _print_backend_status()
         if os.environ.get("GPAP_BACKEND") == "opencl":
+            _print_queue_clock()
             _print_memory_limit(0)
         _print_abc_status()
         return
@@ -775,6 +796,7 @@ def _cmd_info(args):
     except Exception as e:  # noqa: BLE001
         print(f"engine core: unavailable ({e})")
     _print_backend_status()
+    _print_queue_clock()
     try:
         from gpap.engine._triton import kernel_available
         ok = kernel_available()

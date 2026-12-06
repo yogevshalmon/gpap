@@ -54,9 +54,9 @@
  *     race, which the Oclgrind check reports (docs/OPENCL.md), so here every access is one.
  *
  *   * THE QUEUE STOPS AT A DEADLINE ON THE DEVICE'S CLOCK, which OpenCL C 1.2 cannot read: the
- *     plug compiles this file with the one clock the device has (GPAP_CLOCK_PTX or
- *     GPAP_CLOCK_KHR, "the device clock" below), and without either a queued launch never
- *     stops early and the plug lists no clock.
+ *     plug compiles this file with NVIDIA's clock where the device has it (GPAP_CLOCK_PTX, "the
+ *     device clock" below), and without it a queued launch never stops early and the plug
+ *     lists no clock.
  *
  * Plain OpenCL C 1.2 with no vendor extension unless a clock macro asks for one, and host macros
  * that all default to that (GPAP_PIECES to one piece, no clock), so the same file runs under
@@ -617,12 +617,11 @@ GPAP_WAVE_CLEAN_KERNEL(gpap_fixpoint_clean_s8_w1, 8)
 
 /* bcp.py::_clock and _claim (issue 94). The plug picks the clock when it compiles this file:
  *   GPAP_CLOCK_PTX  NVIDIA's `%globaltimer` (nanoseconds), through inline PTX;
- *   GPAP_CLOCK_KHR  clock_read_device() of cl_khr_kernel_clock, at device scope, so rows on
- *                   different compute units read one clock;
- *   neither         no clock: a claim is a bare atomic_inc and the "clock" kernel is not
+ *   otherwise       no clock: a claim is a bare atomic_inc and the "clock" kernel is not
  *                   compiled, so the plug lists no clock and the host never writes a deadline.
- * A scalar row is one work item and a WAVE row's claim is lane 0's, so a row decides on one
- * reading with no reduction (Triton reduces it over a warp's lanes). */
+ * Only a clock whose rate is stated (issue 100): cl_khr_kernel_clock leaves its rate to the
+ * device, so it is not one. A scalar row is one work item and a WAVE row's claim is lane 0's,
+ * so a row decides on one reading with no reduction (Triton reduces it over a warp's lanes). */
 #if defined(GPAP_CLOCK_PTX)
 #define GPAP_HAS_CLOCK 1
 long gpap_now(void)
@@ -630,12 +629,6 @@ long gpap_now(void)
     ulong t;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
     return (long)t;
-}
-#elif defined(GPAP_CLOCK_KHR)
-#define GPAP_HAS_CLOCK 1
-long gpap_now(void)
-{
-    return (long)clock_read_device();
 }
 #endif
 

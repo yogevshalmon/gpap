@@ -180,6 +180,14 @@ const char *gpap_backend(void);    /* what a new engine would get; NULL (and an 
                                     * $GPAP_BACKEND names no backend */
 const char *gpap_engine_backend(const gpap_engine *e);
 const char *gpap_engine_device_name(const gpap_engine *e);
+/* Ticks a second of the device clock this engine's queued launches read to stop at a deadline
+ * (docs/ENGINE.md §6b): 1e9 where the device has one, every CUDA device and NVIDIA's OpenCL
+ * driver, whose `%globaltimer` counts nanoseconds; 0 where it has none, any other OpenCL device
+ * (gpap uses a clock only where its rate is stated) or bcp.cl built without one under
+ * $GPAP_QUEUE_CLOCK=0. With 0, a call with a time budget, or on a device whose watchdog kills
+ * long kernels, keeps its launches short instead. Checked once per device and process, when the
+ * first engine opens it. $GPAP_QUEUE_CLOCK=0 also makes every call ignore a clock it reports. */
+double gpap_engine_clock_hz(const gpap_engine *e);
 
 /* Restore K rows to the cached post-units-flush state (allocations reused when K matches), and
  * resolve GPAP_MODE_AUTO for this K — every entry point resets, so every entry point dispatches. */

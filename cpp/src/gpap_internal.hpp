@@ -232,7 +232,7 @@ class QueuedCall {
      * sets one launch may take, whether a watchdog bounds it and whether its launches stop. */
     QueueWork work() const;
     /* Whether the call's launches stop themselves at a deadline (issue 94): the device has a
-     * clock (Gpu::clock_hz) and $GPAP_QUEUE_CLOCK is not 0. Then a launch takes no job once the
+     * clock (Device::clock_hz) and $GPAP_QUEUE_CLOCK is not 0. Then a launch takes no job once the
      * device's clock passes its deadline, the caller's or a watchdog's slice; otherwise a
      * deadline is checked by the caller between launches, which the block rule keeps short. */
     bool can_stop() const { return rows_ > 0 && stop_; }
@@ -405,6 +405,10 @@ struct Device {
      * the engine opens the device: the driver does not cache it, and a queued call is short.
      * Until asked, the safe answer: a device never asked keeps short launches. */
     bool kernel_watchdog = true;
+    /* Ticks a second of the clock the device's queued launches stop at, as device_clock_hz
+     * found it when the engine opened the device (gpap_engine_clock_hz); 0 = none, and then no
+     * queued launch stops early. */
+    double clock_hz = 0.0;
     int64_t max_buffer = 0;            /* the plug's one-buffer limit (GpuMemory); 0: none */
     /* Rows of `row_bytes` one buffer holds under that limit (INT64_MAX where there is none): the
      * bound on every buffer kept whole that a call cuts to fit (readout slices, the queue's job

@@ -198,6 +198,7 @@ def _declare(lib: ctypes.CDLL) -> None:
         ("gpap_backend", [], c_char_p),
         ("gpap_engine_backend", [c_void_p], c_char_p),
         ("gpap_engine_device_name", [c_void_p], c_char_p),
+        ("gpap_engine_clock_hz", [c_void_p], ctypes.c_double),
         ("gpap_engine_reset", [c_void_p, c_int32], c_int),
         ("gpap_engine_apply", [c_void_p, _I64P, c_int32], c_int),
         ("gpap_engine_apply_dev", [c_void_p, c_size_t, c_int32], c_int),
@@ -697,6 +698,12 @@ class Engine:
     @property
     def device_name(self) -> str:
         return load().gpap_engine_device_name(self._h).decode(errors="replace")
+
+    @property
+    def clock_hz(self) -> float:
+        """Ticks a second of the device clock this engine's queued launches stop at; 0 where
+        they cannot stop at a deadline (gpap_engine_clock_hz)."""
+        return load().gpap_engine_clock_hz(self._h)
 
     @classmethod
     def _mode_code(cls, mode: str) -> int:

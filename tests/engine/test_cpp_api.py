@@ -342,6 +342,12 @@ int main(int, char **argv) {
 
 def _build_flat_program(tmp_path):
     """Compile `_FLAT_SRC` against cpp/include and the built libgpap, or skip."""
+    sets = ", ".join("{" + ", ".join(map(str, s)) + "}" for s in _FLAT_SETS)
+    return _build_program(tmp_path, "flat", _FLAT_SRC.replace("SETS", sets))
+
+
+def _build_program(tmp_path, name, source):
+    """Compile `source` against cpp/include and the built libgpap, or skip."""
     import os
     import shutil
 
@@ -354,10 +360,9 @@ def _build_flat_program(tmp_path):
     lib = next((c for c in _core._candidates() if c.exists()), None)   # the one Python loads
     if lib is None:
         pytest.skip("libgpap not built (scripts/build_core.sh)")
-    sets = ", ".join("{" + ", ".join(map(str, s)) + "}" for s in _FLAT_SETS)
-    src = tmp_path / "flat.cpp"
-    src.write_text(_FLAT_SRC.replace("SETS", sets))
-    exe = tmp_path / "flat"
+    src = tmp_path / f"{name}.cpp"
+    src.write_text(source)
+    exe = tmp_path / name
     r = subprocess.run([*cxx, "-std=c++17", "-O1", f"-I{Path(__file__).parents[2] / 'cpp/include'}",
                         str(src), "-o", str(exe), str(lib), f"-Wl,-rpath,{lib.parent}"],
                        capture_output=True, text=True, timeout=300)
@@ -411,3 +416,32 @@ def test_the_flat_check_on_the_cpp_engine_matches_the_python_face(tmp_path):
     null = next(ln for ln in lines if ln.startswith("null lits: "))
     assert "lits is NULL" in null and "literal 0" not in null, null
     assert "value refused" in lines and "sat refused" in lines
+
+
+_CLOCK_SRC = r"""
+#include <gpap/gpap.hpp>
+#include <cstdio>
+int main(int, char **argv) {
+    gpap::AssumptionChecker checker(argv[1]);
+    std::printf("clock %.0f\n", checker.engine().clock_hz());
+    std::printf("build %s\n", gpap::build_id().c_str());
+}
+"""
+
+
+def test_the_cpp_engine_reports_the_clock_python_reports(tmp_path):
+    """`Engine::clock_hz` is the C++ face of gpap_engine_clock_hz: on the same device it gives
+    what Python's `Engine.clock_hz` gives, the rate of the clock the engine's queued launches
+    stop at, or 0 where they cannot stop (issue 100)."""
+    from gpap.engine import _core
+
+    exe = _build_program(tmp_path, "clock", _CLOCK_SRC)
+    cnf = tmp_path / "f.cnf"
+    cnf.write_text(_FLAT_CNF)
+    out = subprocess.run([str(exe), str(cnf)], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    nv, clauses, _ = parse_dimacs(cnf)
+    eng = _core.Engine(_core.Formula.from_clauses(nv, clauses))
+    lines = out.stdout.splitlines()
+    assert f"build {_core.build_id()}" in lines, "the program ran another libgpap than Python"
+    assert f"clock {eng.clock_hz:.0f}" in lines, (lines, eng.clock_hz)

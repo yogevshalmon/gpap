@@ -78,12 +78,13 @@ def _stopping(monkeypatch, watchdog="0", slice_s=None):
 
 
 def _must_stop(eng) -> bool:
-    """Whether this device has a clock its queued launches stop at: every CUDA device, NVIDIA's
-    own OpenCL driver (its devices' version strings say CUDA) and PoCL's CPU device. Any other
-    OpenCL device may have none: another vendor's GPU, PoCL's CUDA driver, Oclgrind."""
+    """Whether this device has a clock its queued launches stop at: every CUDA device and
+    NVIDIA's own OpenCL driver (its devices' version strings say CUDA), whose `%globaltimer`
+    counts nanoseconds. No other device has one, since gpap uses a clock only where its rate is
+    stated (issue 100): not PoCL's CPU device, another vendor's GPU, PoCL's CUDA driver or
+    Oclgrind."""
     name = eng.device_name
-    return (eng.backend == "cuda" or (name.startswith("cpu") and "PoCL" in name)
-            or ("CUDA" in name and "PoCL" not in name))
+    return eng.backend == "cuda" or ("CUDA" in name and "PoCL" not in name)
 
 
 def _or_skip_without_a_clock(eng, fn):
@@ -1168,6 +1169,24 @@ def test_a_malformed_clock_or_slice_is_refused(monkeypatch, name, value):
     assert eng.queue_stats() == (0, 0)
 
 
+def test_an_engine_says_whether_its_launches_can_stop(monkeypatch):
+    """`Engine.clock_hz` (gpap_engine_clock_hz) is the rate of the clock the engine's queued
+    launches stop at: 1e9, the nanoseconds of `%globaltimer`, on every CUDA device and on
+    NVIDIA's OpenCL driver, and 0 on any other device, PoCL's CPU device included, which gpap
+    gives no clock (issue 100). A call that requires a clock agrees: refused exactly where the
+    engine reports 0. Fails if a device listed in _must_stop loses its clock, or another device
+    gains one."""
+    eng = _engine(monkeypatch, _core.Formula.from_clauses(8, UNIT_CLAUSES), True)
+    assert eng.clock_hz == (1e9 if _must_stop(eng) else 0.0), (eng.device_name, eng.clock_hz)
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1")
+    if eng.clock_hz > 0:
+        with eng.probe_tuples(FIVE, batch=4) as sweep:
+            assert sweep.conflicts().tolist() == [[1]]
+    else:
+        with pytest.raises(_core.GpapError, match="GPAP_QUEUE_CLOCK=1"):
+            eng.probe_tuples(FIVE, batch=4)
+
+
 # A device whose clock is the host's steady clock in nanoseconds, and whose N-th launch stalls
 # before it reads it, as a busy host stalls a launch; or a clock that counts at the wrong rate.
 _CLOCK_CHECK_SRC = r"""
@@ -1186,7 +1205,9 @@ class FakeGpu final : public Gpu {
     int stall_at = -1, stall_ms = 0, launches = 0;
     bool stall_odd = false;                   /* stall every other launch: a busy GPU */
     double rate = 1.0;                        /* device ticks a host nanosecond */
+    double stated = 1e9;                      /* the rate the plug states: nanoseconds */
     int64_t read = 0;
+    double stated_clock_hz() const override { return stated; }
     const char *backend() const override { return "fake"; }
     const char *device_name() const override { return "fake"; }
     gpap_status make_current() override { return GPAP_OK; }
@@ -1215,45 +1236,63 @@ int main(int, char **) {
         FakeGpu g;
         g.stall_at = stall_at;
         g.stall_ms = 15;
-        std::printf("stall_%d|%d|\n", stall_at, (int)measure_clock_hz(&g, 1e9));
+        std::printf("stall_%d|%d|\n", stall_at, (int)check_clock_hz(&g));
     }
     FakeGpu slow;
     slow.rate = 0.8;
-    std::printf("slow|%d|\n", (int)measure_clock_hz(&slow, 1e9));
+    std::printf("slow|%d|\n", (int)check_clock_hz(&slow));
     FakeGpu stopped;
     stopped.rate = 0.0;
-    std::printf("stopped|%d|\n", (int)measure_clock_hz(&stopped, 1e9));
+    std::printf("stopped|%d|\n", (int)check_clock_hz(&stopped));
     FakeGpu busy;
     busy.stall_odd = true;
     busy.stall_ms = 3;
-    std::printf("busy|%d|\n", (int)measure_clock_hz(&busy, 1e9));
+    std::printf("busy|%d|\n", (int)check_clock_hz(&busy));
     FakeGpu busy_slow;
     busy_slow.stall_odd = true;
     busy_slow.stall_ms = 3;
     busy_slow.rate = 0.8;
-    std::printf("busy_slow|%d|\n", (int)measure_clock_hz(&busy_slow, 1e9));
-    FakeGpu khr;
-    khr.rate = 2.9;
-    khr.stall_at = 2;
-    khr.stall_ms = 30;
-    const double hz = measure_clock_hz(&khr, 0.0);
-    std::printf("khr|%d|\n", (int)(hz / 1e6));         /* MHz */
+    std::printf("busy_slow|%d|\n", (int)check_clock_hz(&busy_slow));
+    FakeGpu unstated;                         /* a clock whose rate the plug does not state */
+    unstated.stated = 0.0;
+    const int hz_unstated = (int)check_clock_hz(&unstated);
+    std::printf("unstated|%d|%d\n", hz_unstated, unstated.launches);
+    /* One check per backend, device and process: a second engine on device 0 asks nothing of
+     * its plug, whatever its clock does now; device 1, and device 0 of another backend, are
+     * checked on their own. */
+    static const GpuDriver a{"a", nullptr, nullptr, nullptr, nullptr};
+    static const GpuDriver b{"b", nullptr, nullptr, nullptr, nullptr};
+    FakeGpu first, again, dev1, other;
+    again.rate = dev1.rate = other.rate = 0.0;
+    const int hz_first = (int)device_clock_hz(&a, 0, &first);
+    const int hz_again = (int)device_clock_hz(&a, 0, &again);
+    const int hz_dev1 = (int)device_clock_hz(&a, 1, &dev1);
+    const int hz_other = (int)device_clock_hz(&b, 0, &other);
+    std::printf("first|%d|\n", hz_first);
+    std::printf("again|%d|%d\n", hz_again, again.launches);
+    std::printf("dev1|%d|%d\n", hz_dev1, dev1.launches > 0);
+    std::printf("other|%d|%d\n", hz_other, other.launches > 0);
 }
 """
 
 
 def test_the_clock_check_survives_stalled_stamps(tmp_path):
-    """A plug checks its clock once per process from stamps the host times (measure_clock_hz),
-    and a clock it rejects stops no launch for the rest of the process. A busy host or GPU can
-    stall a launch before the device reads its clock: one stalled stamp, wherever it falls, and
-    a stall on every other stamp (another process holding the GPU) must not cost the process a
-    correct clock. A clock that counts at the wrong rate, or not at all, is still rejected,
-    stalls or not, and a measured rate (a KHR clock) is the device's within a few percent
-    despite one stalled stamp."""
+    """The core checks a device's clock once per backend, device and process from stamps the
+    host times (check_clock_hz, device_clock_hz), and a clock it rejects stops no launch for the
+    rest of the process. A busy host or GPU can stall a launch before the device reads its
+    clock: one stalled stamp, wherever it falls, and a stall on every other stamp (another
+    process holding the GPU) must not cost the process a correct clock. A clock that counts at
+    the wrong rate, or not at all, is still rejected, stalls or not, and one whose rate the plug
+    does not state is none, unlaunched (issue 100). A second engine on a checked device reuses
+    the answer; another device, or another backend's device of the same ordinal, is checked
+    on its own."""
     got = _run_internal_program(tmp_path, "clock_check", _CLOCK_CHECK_SRC)
     stalled = {k: v[0] for k, v in got.items() if k.startswith("stall_")}
     assert stalled and all(v == 10 ** 9 for v in stalled.values()), stalled
     assert got["busy"][0] == 10 ** 9, got
     assert got["slow"][0] == 0 and got["stopped"][0] == 0 and got["busy_slow"][0] == 0, got
-    assert abs(got["khr"][0] - 2900) <= 0.03 * 2900, got["khr"]
+    assert got["unstated"] == (0, "0"), got["unstated"]
+    assert got["first"][0] == 10 ** 9, got["first"]
+    assert got["again"] == (10 ** 9, "0"), "a checked device is not checked again"
+    assert got["dev1"] == (0, "1") and got["other"] == (0, "1"), (got["dev1"], got["other"])
 
