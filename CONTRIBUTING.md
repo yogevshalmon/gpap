@@ -145,9 +145,12 @@ The engine:
   its start and trusts one claim, `packed_clean_rows`, for the packed words, so every engine path
   that dirties a row drops it; never add a second claim ([ENGINE.md](docs/ENGINE.md) §6b,
   `tests/engine/test_queue.py`).
-- A queued call with no time budget, on a device that reports no kernel watchdog, launches full
-  blocks, so its launches follow from its sets alone and repeat. Only a budget or a watchdog
-  brings the clock back, through the rule in `cpp/src/queue_blocks.hpp`
+- A queued call launches full blocks wherever no deadline bounds a launch or its launches stop
+  themselves at one (a device clock, `QueuedCall::run_jobs`); with no deadline its launches
+  follow from its sets alone and repeat. A stopped launch finished the prefix its counter shows:
+  read flags only there, resume a watchdog slice's stop from it, and never fold inside a block.
+  Only a call that cannot stop (no device clock, or `GPAP_QUEUE_CLOCK=0`) under a budget or a
+  watchdog brings back the clock's rule in `cpp/src/queue_blocks.hpp`
   (`tests/engine/test_queue_blocks.py`, `tests/engine/test_queue.py`).
 - `max_tuples` is a work budget. A per-width budget must give width 1 an explicit `0`, or the
   fallback silently caps the backbone (`pipeline.STAGE1_MAX_TUPLES`).

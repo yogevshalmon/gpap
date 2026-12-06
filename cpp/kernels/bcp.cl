@@ -53,9 +53,15 @@
  *     stores; in OpenCL C two work items that touch one word without an atomic are a data
  *     race, which the Oclgrind check reports (docs/OPENCL.md), so here every access is one.
  *
- * Plain OpenCL C 1.2 with no vendor extension, and one host macro, GPAP_PIECES, which defaults
- * to one piece, so the same file runs under libgpap's OpenCL plug, under another host's loader
- * and on a CPU implementation. Not ported: the trajectory (sampling) kernel. */
+ *   * THE QUEUE STOPS AT A DEADLINE ON THE DEVICE'S CLOCK, which OpenCL C 1.2 cannot read: the
+ *     plug compiles this file with the one clock the device has (GPAP_CLOCK_PTX or
+ *     GPAP_CLOCK_KHR, "the device clock" below), and without either a queued launch never
+ *     stops early and the plug lists no clock.
+ *
+ * Plain OpenCL C 1.2 with no vendor extension unless a clock macro asks for one, and host macros
+ * that all default to that (GPAP_PIECES to one piece, no clock), so the same file runs under
+ * libgpap's OpenCL plug, under another host's loader and on a CPU implementation. Not ported:
+ * the trajectory (sampling) kernel. */
 
 #define GPAP_PRM_N0 0
 #define GPAP_PRM_N1 1
@@ -607,6 +613,57 @@ GPAP_WAVE_KERNEL(gpap_fixpoint_s8_w1, 8)
 GPAP_WAVE_CLEAN_KERNEL(gpap_fixpoint_clean_s16_w1, 16)
 GPAP_WAVE_CLEAN_KERNEL(gpap_fixpoint_clean_s8_w1, 8)
 
+/* ------------------------------------------------------------------ the device clock */
+
+/* bcp.py::_clock and _claim (issue 94). The plug picks the clock when it compiles this file:
+ *   GPAP_CLOCK_PTX  NVIDIA's `%globaltimer` (nanoseconds), through inline PTX;
+ *   GPAP_CLOCK_KHR  clock_read_device() of cl_khr_kernel_clock, at device scope, so rows on
+ *                   different compute units read one clock;
+ *   neither         no clock: a claim is a bare atomic_inc and the "clock" kernel is not
+ *                   compiled, so the plug lists no clock and the host never writes a deadline.
+ * A scalar row is one work item and a WAVE row's claim is lane 0's, so a row decides on one
+ * reading with no reduction (Triton reduces it over a warp's lanes). */
+#if defined(GPAP_CLOCK_PTX)
+#define GPAP_HAS_CLOCK 1
+long gpap_now(void)
+{
+    ulong t;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    return (long)t;
+}
+#elif defined(GPAP_CLOCK_KHR)
+#define GPAP_HAS_CLOCK 1
+long gpap_now(void)
+{
+    return (long)clock_read_device();
+}
+#endif
+
+/* bcp.py::_claim: a queued row's next job, or INT_MAX when the row stops. `next` is the
+ * launch's header: int [0] the next job, [1] `start`, the launch's first job, and at bytes 8..15
+ * a long deadline on the device clock, 0 = none, which every row reads once. Past the deadline
+ * a row may take only the launch's first job, by a compare-and-swap that one row alone can
+ * win, so a launch finishes at least one job, and the jobs it finished are
+ * [start, min(counter, n_jobs)). */
+int gpap_claim(volatile __global int *next, const int start, const long deadline)
+{
+#ifdef GPAP_HAS_CLOCK
+    if (deadline > 0 && gpap_now() >= deadline)
+        return atomic_cmpxchg(next, start, start + 1) == start ? start : INT_MAX;
+#endif
+    return atomic_inc(next);
+}
+
+#ifdef GPAP_HAS_CLOCK
+/* bcp.py::_bcp_clock_kernel: a stamp of the device clock at long index 1 of a queued call's
+ * counter buffer, bytes 8..15, where the host reads it back. Extent: (1). */
+__kernel void gpap_clock(__global const long *prm, __global long *next)
+{
+    if ((long)get_global_id(0) >= prm[GPAP_PRM_N0]) return;
+    next[1] = gpap_now();
+}
+#endif
+
 /* ------------------------------------------------------------------ the queue */
 
 /* bcp.py::_seed_job: gpap_seed, from row `job` of the (N_JOBS, B) int32 job matrix. */
@@ -675,9 +732,10 @@ void gpap_wave_restore(__global uint *st_row, __global uint *ab_row, __global co
 }
 
 /* bcp.py::_bcp_queue_kernel, WAVE = 0: one work item per row. The row takes the next job from
- * the shared counter, seeds and propagates it, writes the job's flag and implied count,
- * restores the packed words and the bitmap words it touched, and takes another, until the
- * jobs run out. Every row is at the baseline before and after.
+ * the shared counter (gpap_claim), seeds and propagates it, writes the job's flag and implied
+ * count, restores the packed words and the bitmap words it touched, and takes another, until
+ * the jobs run out or the launch's deadline passes. Every row is at the baseline before and
+ * after.
  * Extent: (rows). Scalars: M, NW, B, TRAIL_CAP, N_JOBS. */
 void gpap_queue_scalar_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
                            __global const int *dec, __global const int *occ_off,
@@ -698,9 +756,12 @@ void gpap_queue_scalar_row(__global const long *prm, const gpap_rows *st, const 
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
+    const int start = next[1];
+    const long deadline = ((volatile __global long *)next)[1];
+
     long sum_ops = 0, sum_props = 0, sum_decs = 0;
     for (;;) {
-        const int job = atomic_inc(next);
+        const int job = gpap_claim(next, start, deadline);
         if (job >= n_jobs) break;
         gpap_trail t;
         gpap_seed_job(ab_row, trail_row, dec, (long)job, B, &t);
@@ -747,11 +808,14 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
+    const int start = next[1];
+    const long deadline = ((volatile __global long *)next)[1];
+
     long sum_ops = 0, sum_props = 0, sum_decs = 0;  /* lane 0's */
     int decided = 0;
     for (;;) {
         if (lane == 0) {
-            const int taken = atomic_inc(next);
+            const int taken = gpap_claim(next, start, deadline);
             if (taken < n_jobs) {
                 gpap_trail t;
                 gpap_seed_job(ab_row, trail_row, dec, (long)taken, B, &t);
@@ -906,8 +970,10 @@ void gpap_probe_scalar_row(__global const long *prm, const gpap_rows *st, const 
     gpap_trail t = {0, 0, 0, 0};                    /* the kept state: its trail and head */
     int taken = 0;                                  /* probes on it; 0 = at the baseline */
     gpap_budget b = {1, 0, 0};
+    const int start = next[1];
+    const long deadline = ((volatile __global long *)next)[1];
     for (;;) {
-        const int job = atomic_inc(next);
+        const int job = gpap_claim(next, start, deadline);
         if (job >= n_jobs) break;
         const int lit = lits[job];
         if (gpap_mark_is(marks, lit, VER)) {
@@ -1002,9 +1068,11 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
     long sum_ops = 0, sum_props = 0, sum_run = 0;  /* lane 0's */
     int head = 0, tail = 0, taken = 0;              /* the kept state, alike in every lane */
     gpap_budget b = {1, 0, 0};
+    const int start = next[1];
+    const long deadline = ((volatile __global long *)next)[1];
     for (;;) {
         if (lane == 0) {
-            const int job = atomic_inc(next);
+            const int job = gpap_claim(next, start, deadline);
             int flag = 0;
             if (job < n_jobs) {
                 const int lit = lits[job];

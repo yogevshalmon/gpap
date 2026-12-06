@@ -130,10 +130,12 @@ reached:
 - **Fixed counts.** Blocks are counts, never the rows, the batch or a time, and folds happen
   only between blocks, so the failed literals and their order are a function of the formula,
   unless a budget cuts the call. A block runs in one launch, or, on a device whose long kernels
-  a watchdog kills, in the clock's launches (§6b), none of them folding. A budget cuts a block,
-  never reshapes one: `max_tuples` ends it at the last probe it allows, and a deadline is
-  checked between launches; a block that would not fit before the deadline runs in launches no
-  larger than the last one. The part of a cut block that ran is folded, and the call stops.
+  a watchdog kills, in launches of a slice each, or in the clock's launches where launches
+  cannot stop (§6b), none of them folding. A budget cuts a block, never reshapes one:
+  `max_tuples` ends it at the last probe it allows, and a deadline stops the block's launch
+  where it falls; where launches cannot stop, it is checked between launches, and a block that
+  would not fit before the deadline runs in launches no larger than the last one. The part of a
+  cut block that ran, a prefix, is folded, and the call stops.
 - **Marks.** A literal that is true in a state which did not conflict cannot fail: propagation
   from it alone derives a subset of that state. A probe that ends without a conflict marks
   every literal on its trail, and a marked literal is answered without a propagation until the
@@ -288,22 +290,39 @@ The sizes:
   row is a warp with one working lane on CUDA, and one work item on OpenCL. §4's rule chooses for
   chunks. `gpap_engine_queue_stats` reports the kernel the queue ran.
 - **Blocks.** A launch pays for its slowest set once: rows that run out of sets wait for it.
-  So a call with no time budget, on a device whose long kernels no watchdog kills, gives every
-  launch all the sets one launch may take (`kQueueMaxJobs`), the first included. Its launches
-  then follow from its sets alone and repeat; on a formula with deep sets one launch can run
-  for minutes. A GPU that cannot say whether a watchdog kills its kernels is taken to have one,
-  since it may drive a display ([OPENCL.md](OPENCL.md)). A sweep with a `seconds` budget, and
-  any call on a watchdog device (a display GPU, WSL), keep the clock's rule instead. The first
-  launch takes the sets a chunk would, so it is never longer than the chunk it replaces; the
-  second takes eight times the sets the first ran, if eight times its time fits what is left of
-  the budget. Later blocks grow eightfold while launches take under 50 ms and eight times the
-  last launch fits what is left of the budget, which is checked between launches, so a sweep
-  ends within about one launch of it.
-  Growth starts from the sets a launch took, which a block cut to keep its job matrix in bounds
-  makes fewer. `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports. Sizing these launches
-  from counted work did not hold against a budget
+  So a call gives every launch all the sets one launch may take (`kQueueMaxJobs`), the first
+  included, wherever time does not bound a launch: with no time budget on a device whose long
+  kernels no watchdog kills, and wherever launches stop themselves (below). With no deadline
+  its launches follow from its sets alone and repeat; on a formula with deep sets one launch
+  can run for minutes. A call whose launches cannot stop, under a `seconds` budget or on a
+  watchdog device (a display GPU, WSL), keeps the clock's rule instead. The first launch takes
+  the sets a chunk would, so it is never longer than the chunk it replaces; the second takes
+  eight times the sets the first ran, if eight times its time fits what is left of the budget.
+  Later blocks grow eightfold while launches take under 50 ms and eight times the last launch
+  fits what is left of the budget, which is checked between launches, so a sweep ends within
+  about one launch of it. Growth starts from the sets a launch took, which a block cut to keep
+  its job matrix in bounds makes fewer. A GPU that cannot say whether a watchdog kills its
+  kernels is taken to have one, since it may drive a display ([OPENCL.md](OPENCL.md));
+  `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports. Sizing these launches from
+  counted work did not hold against a budget
   ([PROBE_QUEUE_FINDINGS.md](findings/PROBE_QUEUE_FINDINGS.md) §13). No answer depends on the
   sizes.
+- **Stops.** Where the device has a clock (every CUDA device; on OpenCL, NVIDIA's driver and a
+  CPU device with `cl_khr_kernel_clock`, [OPENCL.md](OPENCL.md)), a launch stops itself at its
+  deadline. The counter the rows take sets from is the launch's header: the next set, the
+  launch's first set, and a deadline on the device's clock, which the host maps from its own
+  through one stamp of the device's clock per call. Before each set a row reads the clock; past
+  the deadline it may take only the launch's first set, which one row alone can win, so a
+  launch finishes at least one set, and the sets it finished are a prefix, which the host reads
+  back from the counter. A row stops only between sets, so every row is at the baseline after
+  a stopped launch too. A launch's deadline is the caller's budget or, on a watchdog device, a
+  slice (`kQueueWatchdogSliceS`; `GPAP_QUEUE_SLICE=<seconds>` overrides it, 0 for one set a
+  launch), whichever comes first: the call resumes a slice's stop from the prefix, with the
+  same sets, and ends at the caller's with the sets that finished. So a fixpoint's block is
+  resumed, never folded part-way, unless the budget cut it. Each plug checks its clock once per
+  device and process, and a clock that does not count where it should counts as none.
+  `GPAP_QUEUE_CLOCK=0` runs a call as on a device without a clock, on the clock's rule, for
+  A/Bs; `GPAP_QUEUE_CLOCK=1` refuses a call on a device without one.
 
 `GPAP_QUEUE=0` runs every sweep in chunks, as before the queue, and `gpap_engine_queue_stats`
 says which path ran. So does `GPAP_CLEAN=0`: a queued row restores itself with CLEAN mode's
@@ -417,7 +436,9 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 | `GPAP_KERNEL=scalar\|wave` | force the propagate kernel | auto (§4) |
 | `GPAP_CLEAN=0` | disable CLEAN mode, the reset skip and the queue (exact legacy behaviour) | on |
 | `GPAP_QUEUE=0` | run probe sweeps and flags-only checks in chunks, one set per row per launch (§6b) | on |
-| `GPAP_QUEUE_WATCHDOG=0\|1` | size queued launches as on a device without (0) or with (1) a kernel watchdog: 1 keeps the clock's short launches, 0 lets a call with no budget take full ones (§6b). Read by every probe sweep and flags-only check, queued or not, and by a fixpoint wherever the plug has the `rebase` kernel; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
+| `GPAP_QUEUE_WATCHDOG=0\|1` | run queued launches as on a device without (0) or with (1) a kernel watchdog: 1 stops each launch after a slice, or keeps the clock's short launches where launches cannot stop; 0 lets a call with no budget take full ones (§6b). Read by every probe sweep and flags-only check, queued or not, and by a fixpoint wherever the plug has the `rebase` kernel; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
+| `GPAP_QUEUE_CLOCK=0\|1` | run queued launches as on a device without (0) or with (1) a clock a launch stops itself at (§6b): 0 keeps the clock's short launches, for A/Bs, and the OpenCL plug then compiles its kernels without a clock ([OPENCL.md](OPENCL.md)); 1 refuses a call on a device without one. Read where `GPAP_QUEUE_WATCHDOG` is; any other value refuses the call | what the device has |
+| `GPAP_QUEUE_SLICE=<seconds>` | how long a queued launch runs on a watchdog device before it stops and the next one resumes it (§6b); 0 runs one set a launch. A finite number, at least 0; anything else refuses the call | `kQueueWatchdogSliceS` (`cpp/src/queue_blocks.hpp`) |
 | `GPAP_MARKS=0` | run the fixpoint's probes as plain queued jobs: no marks, no kept states (§3). Same results | on |
 | `GPAP_PACK=0` | start every probe of the fixpoint from the baseline: marks, no kept states (§3). Same results | on |
 | `vscan = -1` in `gpap_engine_options` | disable the warp-wide decision scan | on in WAVE |

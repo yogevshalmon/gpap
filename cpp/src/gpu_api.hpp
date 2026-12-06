@@ -105,6 +105,10 @@ class Gpu {
      * zero, copy and run; a download returns once `dst` holds what they left. */
     virtual gpap_status run(const char *key, int64_t n0, int64_t n1,
                             std::initializer_list<GpuArg> args) = 0;
+    /* Ticks a second of the clock a queued launch reads before each claim and the "clock"
+     * kernel stamps (issue 94; QueuedCall maps its deadlines onto it); 0 = the device has none,
+     * and then no queued launch stops early. */
+    virtual double clock_hz() const { return 0.0; }
 };
 
 /* One GPU library: what can be asked of it without an engine. */
@@ -116,14 +120,27 @@ struct GpuDriver {
     /* Warps the device keeps resident (the WAVE dispatch's small-batch term); 0 = unknown. */
     int32_t (*resident_warps)(int device);
     /* Whether a watchdog kills the device's long kernels (a display GPU, WSL), so a queued call
-     * keeps its launches short (queue_blocks.hpp). A GPU the plug cannot ask counts as having
-     * one: the safe answer, since a launch its watchdog kills loses the device. */
+     * stops its launches after a slice, or keeps them short where they cannot stop
+     * (queue_blocks.hpp). A GPU the plug cannot ask counts as having one: the safe answer,
+     * since a launch its watchdog kills loses the device. */
     bool (*kernel_timeout)(int device);
 };
 
 /* The plug new engines get: $GPAP_BACKEND = cuda (the default) or opencl, read on every call
  * so one process can open engines on both. NULL, with the error set, for any other value. */
 const GpuDriver *gpu_driver();
+
+/* The ticks a second of `g`'s clock, from stamps of its "clock" kernel (runtime.cpp), which a
+ * plug takes once per device and process, when it first opens the device: never inside a
+ * call, where the time would count against the call's deadline. A stamp is timed at the
+ * midpoint of the host's time before the launch and after the download, between which the
+ * device read its clock, and a rate comes from two stamps: up to three windows of two, since a
+ * stalled launch skews one. With `nominal_hz` > 0 (a clock that counts at a known rate) the
+ * answer is that rate if a window's is within a tenth of it, else 0; with 0 it is the median
+ * of three windows' rates, if plausible, else 0. 0 means the device has no clock to stop a
+ * launch at, which is safe: a clock that does not count where it should would let a launch a
+ * watchdog kills run on. Leaves the last error as it found it. */
+double measure_clock_hz(Gpu *g, double nominal_hz);
 
 extern const GpuDriver kCudaDriver;      /* gpu_cuda.cpp */
 extern const GpuDriver kOpenClDriver;    /* gpu_opencl.cpp */

@@ -577,6 +577,43 @@ def _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, 
 
 
 @triton.jit
+def _clock(x):
+    """The device clock, `%globaltimer` (nanoseconds), read on every lane of `x`. Not pure: two
+    reads are two reads."""
+    return tl.inline_asm_elementwise("mov.u64 $0, %globaltimer;", "=l,r", [x], dtype=tl.int64,
+                                     is_pure=False, pack=1)
+
+
+@triton.jit
+def _claim(next_ptr, start, deadline, lanes, N_JOBS):
+    """A queued row's next job, or N_JOBS when the row stops (QueuedCall::launch, issue 94).
+
+    The counter buffer is the launch's header: int32 [0] the next job, [1] `start`, the
+    launch's first job, and at bytes 8..15 an int64 `deadline` on the device clock, 0 for none.
+    Without a deadline a row claims as it always did, and reads no clock. With one, it reads
+    the clock before each claim; past the deadline it may take only the launch's first job, by
+    a compare-and-swap of the counter from `start` that one row alone can win, and every other
+    claim ends the row. So a launch finishes at least one job (exactly one when the deadline had
+    passed before it began), and the jobs it finished are [start, min(counter, N_JOBS)): rows
+    check only between jobs, and every job a row took it finishes. The host reads the counter
+    back for that prefix.
+
+    The clock is read on every lane and reduced, so the whole warp branches on one value: the
+    claim is a scalar atomic, which one thread runs and a barrier broadcasts, and a per-thread
+    read of a clock can split the warp around that barrier. Reduce it some other way, or read
+    it once into a branch, and a row's threads can disagree on whether they stopped."""
+    late = deadline < 0
+    if deadline > 0:
+        late = tl.max(_clock(lanes), axis=0) >= deadline
+    if late:
+        old = tl.atomic_cas(next_ptr, start, start + 1)
+        job = tl.where(old == start, start, N_JOBS)
+    else:
+        job = tl.atomic_add(next_ptr, 1)
+    return job.to(tl.int64)
+
+
+@triton.jit
 def _bcp_queue_kernel(
     st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
     ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
@@ -585,7 +622,8 @@ def _bcp_queue_kernel(
     init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the baseline the
     ab_init_ptr,   #   two restores read
     trail_ptr,     # (R, TRAIL_CAP) int32 workspace
-    next_ptr,      # (1,) int32 the next job to take; zero at launch
+    next_ptr,      # (4,) int32 the launch's header (_claim): the next job, the first job, and
+                   #   at bytes 8..15 the int64 deadline on the device clock (0 = none)
     conf_ptr,      # (N_JOBS,) int8 out: the job conflicted
     impl_ptr,      # (N_JOBS,) int32 out: literals BCP implied beyond the job's own
     rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, decisions
@@ -602,18 +640,22 @@ def _bcp_queue_kernel(
 
     Contract: conf[job] is exact, and impl[job] is the exact fixpoint's on a job that did not
     conflict (unspecified on one that did), whichever row ran it: a job starts from the
-    baseline and BCP is confluent. Every row is at the baseline when the launch ends. R may
-    exceed what the device runs at once; the rows that start late find no job and write zero
-    sums. The barrier after the restores orders their vector stores before the next job's
-    loads of the same words."""
+    baseline and BCP is confluent. Both are written for the jobs the launch finished, the prefix
+    [start, min(counter, N_JOBS)) where a deadline stopped it (_claim), and only for those. Every
+    row is at the baseline when the launch ends. R may exceed what the device runs at once; the
+    rows that start late find no job and write zero sums. The barrier after the restores orders
+    their vector stores before the next job's loads of the same words."""
     k = tl.program_id(0).to(tl.int64)
     st_row = st_ptr + k * M
     ab_row = ab_ptr + k * NW
     trail_row = trail_ptr + k * TRAIL_CAP
+    lanes = tl.arange(0, W)
+    start = tl.load(next_ptr + 1)
+    deadline = tl.load((next_ptr + 2).to(tl.pointer_type(tl.int64)))
     sum_ops = k * 0
     sum_props = k * 0
     sum_decs = k * 0
-    job = tl.atomic_add(next_ptr, 1).to(tl.int64)
+    job = _claim(next_ptr, start, deadline, lanes, N_JOBS)
     while job < N_JOBS:
         tail, conflict = _seed_job(ab_row, trail_row, dec_ptr, job, B)
         ndecs = tail
@@ -629,7 +671,7 @@ def _bcp_queue_kernel(
         sum_decs += ndecs
         _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, occ_mid_ptr,
                      occ_cls_ptr, tail, M, NW, W)
-        job = tl.atomic_add(next_ptr, 1).to(tl.int64)
+        job = _claim(next_ptr, start, deadline, lanes, N_JOBS)
     tl.store(rowsum_ptr + k * 3, sum_ops)
     tl.store(rowsum_ptr + k * 3 + 1, sum_props)
     tl.store(rowsum_ptr + k * 3 + 2, sum_decs)
@@ -644,7 +686,7 @@ def _bcp_probe_kernel(
     init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the baseline the
     ab_init_ptr,   #   two restores read
     trail_ptr,     # (R, TRAIL_CAP) int32 workspace
-    next_ptr,      # (1,) int32 the next job to take; zero at launch
+    next_ptr,      # (4,) int32 the launch's header, as the queue kernel's (_claim)
     verdict_ptr,   # (N_JOBS,) int8 out: 1 = the literal fails from the baseline; 0 = it does not,
                    #   shown by a propagation; 2 = it does not, shown by a mark
     rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, probes run.
@@ -688,7 +730,9 @@ def _bcp_probe_kernel(
     one state for the launch. Both kinds of row take jobs from the one queue, so a launch with
     some of each measures them on the same literals (the row sums say what each walked).
 
-    Every row is at the baseline when the launch ends. The row's kept state is its trail: the
+    Every row is at the baseline when the launch ends, a launch a deadline stopped included
+    (_claim: a row stops only between jobs, and restores its last state on the way out), and
+    verdicts are written for the jobs it finished alone. The row's kept state is its trail: the
     bound on one job's trail (gpap_trail_cap) holds for it, since both are one consistent
     assignment and the wave that conflicts.
 
@@ -713,7 +757,9 @@ def _bcp_probe_kernel(
     budget = M * 0 + 1                # probes a state may take
     penalty = M * 0                   # clean states to wait for after a conflict, and those left
     wait = M * 0
-    job = tl.atomic_add(next_ptr, 1).to(tl.int64)
+    start = tl.load(next_ptr + 1)
+    deadline = tl.load((next_ptr + 2).to(tl.pointer_type(tl.int64)))
+    job = _claim(next_ptr, start, deadline, lanes, N_JOBS)
     while job < N_JOBS:
         lit = tl.load(lit_ptr + job)
         tl.store(scratch, tl.load(mark_ptr + lit).to(tl.int64))
@@ -787,7 +833,7 @@ def _bcp_probe_kernel(
                     t += W
                 taken += 1
             tl.store(verdict_ptr + job, fails.to(tl.int8))
-        job = tl.atomic_add(next_ptr, 1).to(tl.int64)
+        job = _claim(next_ptr, start, deadline, lanes, N_JOBS)
     if tail > 0:                      # the last state: every row leaves at the baseline
         sum_props += tail
         _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, occ_mid_ptr,
@@ -824,3 +870,11 @@ def _bcp_rebase_kernel(
     _clean_packed(st_ptr + k * M, init_ptr, trail_ptr, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
                   tail, M, W)
     _clean_bitmap(ab_ptr + k * NW, ab_init_ptr, trail_ptr, tail, NW, W)
+
+
+@triton.jit
+def _bcp_clock_kernel(next_ptr, W: tl.constexpr):
+    """A stamp of the device clock (_clock) at int64 index 1 of a queued call's counter buffer,
+    bytes 8..15, where the call reads it back: the host maps its deadlines onto the clock from
+    it (QueuedCall). One program."""
+    tl.store(next_ptr + 1, tl.max(_clock(tl.arange(0, W)), axis=0))

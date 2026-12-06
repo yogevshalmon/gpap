@@ -11,11 +11,14 @@
 #include "gpap_internal.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -797,6 +800,13 @@ std::string probe_key(int32_t shift, int wave) {
     return "probe.s" + std::to_string(shift) + ".w" + std::to_string(wave);
 }
 
+/* The host's steady clock in seconds, as a double: a queued call's deadlines are kept and
+ * mapped in doubles, so an infinite or huge budget never overflows a time_point. */
+double host_seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
 }  // namespace
 
 namespace gpap {
@@ -810,10 +820,11 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         return GPAP_ERR_ARG;
     }
     GPAP_TRY(refuse_while_queued(e, "QueuedCall::begin"));   /* one call holds the rows */
-    /* On a device whose long kernels a watchdog kills, launches keep the clock's rule
-     * (queue_blocks.hpp). $GPAP_QUEUE_WATCHDOG=0|1 overrides what the device reported; any
-     * other value refuses the call, since one read as "off" by mistake gives a display GPU
-     * full launches. Read on every call; empty is unset. */
+    /* On a device whose long kernels a watchdog kills, a launch stops after a slice, or keeps
+     * the clock's rule where it cannot stop (queue_blocks.hpp). $GPAP_QUEUE_WATCHDOG=0|1
+     * overrides what the device reported; any other value refuses the call, since one read as
+     * "off" by mistake gives a display GPU full launches. Read on every call; empty is
+     * unset. */
     bool watchdog = e->dev->kernel_watchdog;
     if (const char *wd = std::getenv("GPAP_QUEUE_WATCHDOG"); wd && *wd) {
         if (std::strcmp(wd, "0") != 0 && std::strcmp(wd, "1") != 0) {
@@ -821,6 +832,39 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
             return GPAP_ERR_ARG;
         }
         watchdog = wd[0] == '1';
+    }
+    /* Where the device has a clock, a launch stops itself at its deadline (run_jobs).
+     * $GPAP_QUEUE_CLOCK=0 runs the call as on a device without one, on the clock's rule, for
+     * A/Bs; =1 requires one, so a device without a clock refuses the call rather than run it
+     * on that rule (a test that counts on the stop then fails where it cannot hold). The
+     * OpenCL plug also reads it, once, and with 0 compiles bcp.cl without a clock.
+     * $GPAP_QUEUE_SLICE is a watchdog's launch length in seconds, 0 for one job a launch. Any
+     * other value refuses the call: a slice read as zero by mistake would give every launch one
+     * job. Read on every call; empty is unset. */
+    int clock_switch = -1;
+    if (const char *ce = std::getenv("GPAP_QUEUE_CLOCK"); ce && *ce) {
+        if (std::strcmp(ce, "0") != 0 && std::strcmp(ce, "1") != 0) {
+            set_error("GPAP_QUEUE_CLOCK=%s: must be 0 or 1", ce);
+            return GPAP_ERR_ARG;
+        }
+        clock_switch = ce[0] - '0';
+    }
+    double slice = kQueueWatchdogSliceS;
+    if (const char *sl = std::getenv("GPAP_QUEUE_SLICE"); sl && *sl) {
+        char *end = nullptr;
+        errno = 0;
+        const double v = std::strtod(sl, &end);
+        if (errno || *end || !std::isfinite(v) || v < 0.0) {
+            set_error("GPAP_QUEUE_SLICE=%s: must be a finite number of seconds, at least 0", sl);
+            return GPAP_ERR_ARG;
+        }
+        slice = v;
+    }
+    const double hz = e->gpu->has_kernel("clock") ? e->gpu->clock_hz() : 0.0;
+    if (clock_switch == 1 && !(hz > 0.0)) {
+        set_error("GPAP_QUEUE_CLOCK=1: %s has no clock a queued launch can stop at",
+                  e->gpu->device_name());
+        return GPAP_ERR_KERNEL;
     }
     /* A launch's job matrix is one buffer (the cut below): a call whose widest set alone passes
      * the device's one-buffer limit could never launch that set, so it is refused before any
@@ -936,6 +980,10 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     e->mode = mode;               /* the queue's kernel, until the call ends */
     e->queued_call = 1;
     watchdog_ = watchdog;
+    stop_ = clock_switch != 0 && hz > 0.0;
+    hz_ = hz;
+    slice_s_ = slice;
+    stamped_ = false;
     /* The job matrix (4 bytes a literal) is one buffer: on a device that limits one, a block
      * holds no more sets of `width` than fit, and the flags and counts it returns are smaller. */
     max_jobs_ = std::min<int64_t>(
@@ -1034,6 +1082,7 @@ QueueWork QueuedCall::work() const {
     w.max_jobs = max_jobs_;
     w.last_s = took_;
     w.watchdog = watchdog_;
+    w.stop = stop_;
     return w;
 }
 
@@ -1041,16 +1090,89 @@ int64_t QueuedCall::next_block(double seconds_left) const {
     return queue_next_block(work(), seconds_left);
 }
 
-gpap_status QueuedCall::launch(const int32_t *jobs, int64_t n, int32_t L, int8_t *conflict_out,
-                               int32_t *implied_out) {
+gpap_status QueuedCall::stamp() {
     gpap_engine *e = e_;
-    if (rows_ <= 0 || !jobs || !conflict_out || n <= 0 || n > max_jobs_ || L <= 0 ||
+    GPAP_TRY(e->gpu->run("clock", 1, 1, {buf(e->queue_next)}));
+    GPAP_TRY(e->gpu->download(&c0_, e->queue_next.ptr, 8, sizeof(c0_)));
+    t0_ = host_seconds();
+    stamped_ = true;
+    return GPAP_OK;
+}
+
+gpap_status QueuedCall::run_jobs(int64_t n, double call_at,
+                                 const std::function<gpap_status()> &run,
+                                 std::vector<int64_t> *sums, int64_t *done_out) {
+    gpap_engine *e = e_;
+    gpap::Gpu *g = e->gpu;
+    const double inf = std::numeric_limits<double>::infinity();
+    std::vector<int64_t> part((size_t)e->K * 3);
+    sums->assign(part.size(), 0);
+    int64_t done = 0;
+    for (;;) {
+        /* This launch's deadline: the caller's, or a watchdog's slice where that comes first.
+         * Whichever was written decides what a stop means, never a reading of the clock
+         * afterwards: a slice's stop is resumed, the caller's ends the call. */
+        const double now = host_seconds();
+        double at = stop_ ? call_at : inf;
+        bool callers = true;
+        if (stop_ && watchdog_ && now + slice_s_ < at) {
+            at = now + slice_s_;
+            callers = false;
+        }
+        if (at < inf) {
+            /* The header (bcp.py, _claim): the counter and the first job at `done`, and the
+             * deadline in device ticks. One already past is 1, the past on any clock, so the
+             * launch runs exactly one job; one past 64 bits is the most, which no clock
+             * reaches. */
+            if (!stamped_) GPAP_TRY(stamp());
+            const double ticks = at <= now ? 1.0 : (double)c0_ + (at - t0_) * hz_;
+            const int64_t deadline =
+                ticks >= 9.2e18 ? INT64_MAX : std::max<int64_t>(1, (int64_t)ticks);
+            int32_t head[4] = {(int32_t)done, (int32_t)done, 0, 0};
+            std::memcpy(&head[2], &deadline, sizeof(deadline));
+            GPAP_TRY(g->upload(e->queue_next.ptr, head, sizeof(head)));
+        } else {
+            GPAP_TRY(e->queue_next.zero());        /* no deadline: every job, as always */
+        }
+        GPAP_TRY(run());
+        int64_t reached = n;
+        if (at < inf) {                            /* the prefix it finished (bcp.py, _claim) */
+            int32_t counter = 0;
+            GPAP_TRY(g->download(&counter, e->queue_next.ptr, 0, sizeof(counter)));
+            reached = std::min<int64_t>(counter, n);
+        }
+        /* A launch finishes at least one job, the first, which one row alone may take past the
+         * deadline: a launch that shows none never ran its claim, and resuming it would loop. */
+        if (reached <= done) {
+            set_error("a queued launch from job %lld of %lld finished none (its counter read "
+                      "%lld): the kernel did not take the header it was given",
+                      (long long)done, (long long)n, (long long)reached);
+            return GPAP_ERR_KERNEL;
+        }
+        e->launches++;
+        e->queue_launches++;
+        e->queue_jobs += reached - done;
+        GPAP_TRY(g->download(part.data(), e->queue_sums.ptr, 0, part.size() * sizeof(int64_t)));
+        for (size_t i = 0; i < part.size(); ++i) (*sums)[i] += part[i];
+        done = reached;
+        if (done >= n || callers) break;
+    }
+    *done_out = done;
+    return GPAP_OK;
+}
+
+gpap_status QueuedCall::launch(const int32_t *jobs, int64_t n, int32_t L, int8_t *conflict_out,
+                               int32_t *implied_out, double seconds_left, int64_t *done_out) {
+    gpap_engine *e = e_;
+    if (rows_ <= 0 || !jobs || !conflict_out || !done_out || n <= 0 || n > max_jobs_ || L <= 0 ||
         e->K <= 0) {
-        set_error("QueuedCall::launch: bad arguments (n=%lld of at most %lld, L=%d, rows=%d)",
-                  (long long)n, (long long)max_jobs_, L, rows_);
+        set_error("QueuedCall::launch: bad arguments (n=%lld of at most %lld, L=%d, rows=%d%s)",
+                  (long long)n, (long long)max_jobs_, L, rows_, done_out ? "" : ", no done_out");
         return GPAP_ERR_ARG;
     }
-    const auto t0 = std::chrono::steady_clock::now();
+    *done_out = 0;
+    const double t0 = host_seconds();
+    const double call_at = t0 + seconds_left;      /* +infinity stays infinity */
     GPAP_TRY(use_ctx(e));
     const int32_t rows = e->K;
     gpap::Gpu *g = e->gpu;
@@ -1059,31 +1181,33 @@ gpap_status QueuedCall::launch(const int32_t *jobs, int64_t n, int32_t L, int8_t
     GPAP_TRY(e->queue_impl.reserve(e->mem, (size_t)n * sizeof(int32_t)));
     GPAP_TRY(e->queue_sums.reserve(e->mem, (size_t)rows * kQueueRowBytes));
     GPAP_TRY(e->queue_next.reserve(e->mem, 16));
-    GPAP_TRY(e->queue_next.zero());
 
-    /* Dirty until the readbacks below show the launch ran to its end: a launch that died
+    /* Dirty until the readbacks below show the launches ran to their end: a launch that died
      * half-way leaves rows mid-job, so the next call must copy them, and until a reset a packed
-     * readout or recache_flush is refused rather than served from them (abits_diverged). */
+     * readout or recache_flush is refused rather than served from them (abits_diverged). A
+     * launch a deadline stopped did run to its end: its rows stop only between jobs. */
     const int32_t clean_prev = e->packed_clean_rows;
     e->packed_clean_rows = 0;
     e->abits_diverged = 1;
     const std::string key = queue_key(e->fs->shift, e->mode == GPAP_MODE_WAVE ? 1 : 0);
     const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
-    GPAP_TRY(g->run(key.c_str(), rows, 1,
-                    {buf(e->packed), buf(e->abits), buf(e->queue_dec), buf(e->fs->occ_off),
-                     buf(e->fs->occ_mid), buf(e->fs->occ_cls), buf(e->fs->packed_flushed),
-                     buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
-                     buf(e->queue_conf), buf(e->queue_impl), buf(e->queue_sums), i32(M),
-                     i32(NW), i32(L), i32(cap), i32((int32_t)n)}));
-    e->launches++;
-    e->queue_launches++;
-    e->queue_jobs += n;
+    std::vector<int64_t> sums;
+    int64_t done = 0;
+    GPAP_TRY(run_jobs(
+        n, call_at,
+        [&] {
+            return g->run(key.c_str(), rows, 1,
+                          {buf(e->packed), buf(e->abits), buf(e->queue_dec), buf(e->fs->occ_off),
+                           buf(e->fs->occ_mid), buf(e->fs->occ_cls), buf(e->fs->packed_flushed),
+                           buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
+                           buf(e->queue_conf), buf(e->queue_impl), buf(e->queue_sums), i32(M),
+                           i32(NW), i32(L), i32(cap), i32((int32_t)n)});
+        },
+        &sums, &done));
     e->queue_mode = e->mode;
-    GPAP_TRY(g->download(conflict_out, e->queue_conf.ptr, 0, (size_t)n));
+    GPAP_TRY(g->download(conflict_out, e->queue_conf.ptr, 0, (size_t)done));
     if (implied_out)
-        GPAP_TRY(g->download(implied_out, e->queue_impl.ptr, 0, (size_t)n * sizeof(int32_t)));
-    std::vector<int64_t> sums((size_t)rows * 3);
-    GPAP_TRY(g->download(sums.data(), e->queue_sums.ptr, 0, sums.size() * sizeof(int64_t)));
+        GPAP_TRY(g->download(implied_out, e->queue_impl.ptr, 0, (size_t)done * sizeof(int32_t)));
     for (int32_t r = 0; r < rows; ++r) {
         e->host_ops += sums[(size_t)r * 3];
         e->host_props += sums[(size_t)r * 3 + 1];
@@ -1091,21 +1215,26 @@ gpap_status QueuedCall::launch(const int32_t *jobs, int64_t n, int32_t L, int8_t
     }
     e->packed_clean_rows = clean_prev;
     e->abits_diverged = 0;
-    last_ = n;                    /* next_block grows from what ran, which a cut makes smaller */
-    took_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    last_ = done;                 /* next_block grows from what ran, which a cut makes smaller */
+    took_ = host_seconds() - t0;
+    *done_out = done;
     return GPAP_OK;
 }
 
 gpap_status QueuedCall::launch_probes(const int32_t *lits, int64_t n, int32_t keep_from,
-                                      int8_t *verdict_out, ProbeWork *work) {
+                                      int8_t *verdict_out, double seconds_left, int64_t *done_out,
+                                      ProbeWork *work) {
     gpap_engine *e = e_;
-    if (!can_mark() || !lits || !verdict_out || n <= 0 || n > max_jobs_ || e->K <= 0) {
+    if (!can_mark() || !lits || !verdict_out || !done_out || n <= 0 || n > max_jobs_ ||
+        e->K <= 0) {
         set_error("QueuedCall::launch_probes: bad arguments (n=%lld of at most %lld, rows=%d, "
-                  "marks %s)", (long long)n, (long long)max_jobs_, rows_,
-                  mark_ver_ > 0 ? "on" : "off");
+                  "marks %s%s)", (long long)n, (long long)max_jobs_, rows_,
+                  mark_ver_ > 0 ? "on" : "off", done_out ? "" : ", no done_out");
         return GPAP_ERR_ARG;
     }
-    const auto t0 = std::chrono::steady_clock::now();
+    *done_out = 0;
+    const double t0 = host_seconds();
+    const double call_at = t0 + seconds_left;
     GPAP_TRY(use_ctx(e));
     const int32_t rows = e->K;
     gpap::Gpu *g = e->gpu;
@@ -1116,27 +1245,29 @@ gpap_status QueuedCall::launch_probes(const int32_t *lits, int64_t n, int32_t ke
     GPAP_TRY(e->queue_conf.reserve(e->mem, (size_t)n));
     GPAP_TRY(e->queue_sums.reserve(e->mem, (size_t)rows * kQueueRowBytes));
     GPAP_TRY(e->queue_next.reserve(e->mem, 16));
-    GPAP_TRY(e->queue_next.zero());
 
-    /* Dirty until the readbacks show the launch ran to its end, as in launch. */
+    /* Dirty until the readbacks show the launches ran to their end, as in launch. */
     const int32_t clean_prev = e->packed_clean_rows;
     e->packed_clean_rows = 0;
     e->abits_diverged = 1;
     const std::string key = probe_key(e->fs->shift, e->mode == GPAP_MODE_WAVE ? 1 : 0);
     const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
-    GPAP_TRY(g->run(key.c_str(), rows, 1,
-                    {buf(e->packed), buf(e->abits), buf(e->queue_dec), buf(e->fs->occ_off),
-                     buf(e->fs->occ_mid), buf(e->fs->occ_cls), buf(e->fs->packed_flushed),
-                     buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
-                     buf(e->queue_conf), buf(e->queue_sums), buf(e->probe_marks), i32(M),
-                     i32(NW), i32(cap), i32((int32_t)n), i32(mark_ver_), i32(keep_from)}));
-    e->launches++;
-    e->queue_launches++;
-    e->queue_jobs += n;
+    std::vector<int64_t> sums;
+    int64_t done = 0;
+    GPAP_TRY(run_jobs(
+        n, call_at,
+        [&] {
+            return g->run(key.c_str(), rows, 1,
+                          {buf(e->packed), buf(e->abits), buf(e->queue_dec), buf(e->fs->occ_off),
+                           buf(e->fs->occ_mid), buf(e->fs->occ_cls), buf(e->fs->packed_flushed),
+                           buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
+                           buf(e->queue_conf), buf(e->queue_sums), buf(e->probe_marks), i32(M),
+                           i32(NW), i32(cap), i32((int32_t)n), i32(mark_ver_),
+                           i32(keep_from)});
+        },
+        &sums, &done));
     e->queue_mode = e->mode;
-    GPAP_TRY(g->download(verdict_out, e->queue_conf.ptr, 0, (size_t)n));
-    std::vector<int64_t> sums((size_t)rows * 3);
-    GPAP_TRY(g->download(sums.data(), e->queue_sums.ptr, 0, sums.size() * sizeof(int64_t)));
+    GPAP_TRY(g->download(verdict_out, e->queue_conf.ptr, 0, (size_t)done));
     ProbeWork w;
     for (int32_t r = 0; r < rows; ++r) {
         e->host_ops += sums[(size_t)r * 3];
@@ -1149,8 +1280,9 @@ gpap_status QueuedCall::launch_probes(const int32_t *lits, int64_t n, int32_t ke
     if (work) *work = w;
     e->packed_clean_rows = clean_prev;
     e->abits_diverged = 0;
-    last_ = n;
-    took_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    last_ = done;
+    took_ = host_seconds() - t0;
+    *done_out = done;
     return GPAP_OK;
 }
 

@@ -651,7 +651,8 @@ def test_the_plugs_row_marks_match_bcp_cls_row_parameters():
         # The plug fills prm[3 + j] for the j-th marked argument: the kernel must read its
         # rows per piece from that slot, and gather every row argument it declares.
         assert {n: slot_of.get(n) for n in names} == {n: j for j, n in enumerate(names)}, key
-    unmarked = {"fill_i8", "sum_i8_to", "sum_i32_acc"}     # flags and sums: no row state
+    unmarked = {"fill_i8", "sum_i8_to", "sum_i32_acc",     # flags and sums: no row state,
+                "clock"}                                   #   nor in a stamp of the clock
     for key, want in marks.items():
         assert bool(want) == (key not in unmarked), key
 
@@ -721,3 +722,78 @@ def test_the_plug_launches_the_group_sizes_bcp_cl_is_written_for():
              for k in re.findall(r'\{"([a-z0-9_.]+)",\s*LANES', table)}
     declared = {fn for fn, group in _declared_groups(src).items() if group}
     assert len(lanes) >= 8 and declared == lanes, (sorted(declared ^ lanes), sorted(lanes))
+
+
+# ---------------------------------------------------------------- the device clock
+
+_FIVE_SETS = r"""
+import json, os, sys
+import numpy as np
+from gpap.engine import _core
+out = {}
+try:
+    f = _core.Formula.from_clauses(8, [[-1, 2], [-1, -2], [3, 4, 5], [-3, 6], [-6, -4, 7],
+                                       [2, 5, 8], [-8, -5, 3]])
+    eng = _core.Engine(f)
+except _core.GpapError as err:
+    print(json.dumps({"engine": str(err)}))
+    sys.exit(0)
+t = np.array([[1], [2], [3], [-4], [5]], dtype=np.int32)
+with eng.probe_tuples(t, batch=4) as s:
+    out["conflicts"] = s.conflicts().tolist()
+out["stats"] = list(eng.queue_stats())
+os.environ["GPAP_QUEUE_CLOCK"] = "1"
+try:
+    eng.probe_tuples(t, batch=4)
+    out["required"] = ""
+except _core.GpapError as err:
+    out["required"] = str(err)
+print(json.dumps(out))
+"""
+
+
+def _five_sets(**env) -> dict:
+    """Five sets on four pinned rows under a watchdog, in a process of its own on the OpenCL
+    backend (the plug reads $GPAP_QUEUE_CLOCK once, when it lists its devices), and then the
+    same call with a clock required."""
+    import json
+    import subprocess
+    import sys
+    if os.environ.get("OCLGRIND_LOG"):
+        pytest.skip("a child process under Oclgrind would erase the parent's report")
+    base = dict(os.environ, GPAP_BACKEND="opencl", PYTHONPATH=str(REPO_ROOT),
+                GPAP_QUEUE_WATCHDOG="1", GPAP_QUEUE_SLICE="0")
+    for switch in ("GPAP_KERNEL", "GPAP_QUEUE", "GPAP_CLEAN", "GPAP_QUEUE_CLOCK"):
+        base.pop(switch, None)
+    p = subprocess.run([sys.executable, "-c", _FIVE_SETS], cwd=REPO_ROOT, env={**base, **env},
+                       capture_output=True, text=True, timeout=300)
+    assert p.returncode == 0, p.stderr[-2000:]
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+@opencl
+def test_a_device_built_without_a_clock_keeps_the_50_ms_rule():
+    """$GPAP_QUEUE_CLOCK=0 at the start compiles bcp.cl without a clock: the plug lists no
+    clock stamp, so no queued launch stops early, and a call under a watchdog keeps the clock's
+    rule (five sets on four rows: four, then one), however short a slice it is given; a call
+    that then requires a clock is refused, naming the switch, which only a device without one
+    does. Any other value of the switch refuses the device."""
+    got = _five_sets(GPAP_QUEUE_CLOCK="0")
+    assert got.get("conflicts") == [[1]] and got["stats"] == [2, 5], got
+    assert "GPAP_QUEUE_CLOCK=1" in got["required"], got
+    bad = _five_sets(GPAP_QUEUE_CLOCK="bogus")
+    assert "GPAP_QUEUE_CLOCK" in bad.get("engine", ""), bad
+
+
+@opencl
+def test_pocl_stops_on_its_kernel_clock():
+    """PoCL reads cl_khr_kernel_clock at device scope, so the plug compiles bcp.cl with it and
+    measures its rate: a slice of 0 under a watchdog runs one set a launch, five launches for
+    five sets, and a call that requires the stop runs. A rate the plug did not trust would leave
+    the device without a clock, and both would fail."""
+    probe = _five_sets()
+    if "PoCL" not in _engine("opencl", _core.Formula.from_clauses(2, [[1, 2]])).device_name:
+        pytest.skip("needs PoCL")
+    assert probe.get("conflicts") == [[1]] and probe["stats"] == [5, 5], probe
+    assert probe["required"] == "", probe
+

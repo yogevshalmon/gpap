@@ -1,9 +1,10 @@
 """The queue's block rule (`gpap::queue_next_block`, cpp/src/queue_blocks.cpp) through its test
-driver, with no device: how many sets the next queued launch takes (issue 89). A launch ends
-with its slowest set, so where time does not matter (no budget, no kernel watchdog) every launch
-takes the most sets one launch may, and the clock decides nothing. Where it matters the rule is
-the one before issue 89: the caller's chunk, then eightfold growth from what ran while launches
-stay under 50 ms and fit the deadline.
+driver, with no device: how many sets the next queued launch takes (issues 89 and 94). A launch
+ends with its slowest set, so where time does not matter (no budget, no kernel watchdog) every
+launch takes the most sets one launch may, and the clock decides nothing. A call whose launches
+stop themselves at their deadline (issue 94) takes them too, under a budget or a watchdog.
+Where time matters and a launch cannot stop, the rule is the one before issue 89: the caller's
+chunk, then eightfold growth from what ran while launches stay under 50 ms and fit the deadline.
 
 `_rule` is the rule as cpp/src/queue_blocks.hpp and docs/ENGINE.md §6b state it, and the tests
 compare the driver with it. The driver is built beside the examples (scripts/build_core.sh).
@@ -20,19 +21,25 @@ pytestmark = pytest.mark.core
 DRIVER = example_binary("gpap_test_queue_blocks")
 INF = float("inf")
 CAP = 1 << 20
-FIELDS = ("first", "last", "max_jobs", "last_s", "seconds_left", "watchdog")
+FIELDS = ("first", "last", "max_jobs", "last_s", "seconds_left", "watchdog", "stop")
 
 
-def _short_launch_s() -> float:
+def _constants() -> tuple:
+    """The driver's constants: the short launch's seconds, the host slice's literals and a
+    watchdog's slice in seconds."""
     need_binary(DRIVER)
     out = subprocess.run([str(DRIVER), "--constants"], capture_output=True, text=True,
                          timeout=60, check=True).stdout.split()
-    return float(out[0])
+    return float(out[0]), int(out[1]), float(out[2])
+
+
+def _short_launch_s() -> float:
+    return _constants()[0]
 
 
 def _work(**kw) -> dict:
     w = {"first": 512, "last": 0, "max_jobs": CAP, "last_s": 0.0, "seconds_left": INF,
-         "watchdog": 0}
+         "watchdog": 0, "stop": 0}
     w.update(kw)
     return w
 
@@ -55,7 +62,7 @@ def _blocks(*works) -> list:
 def _rule(w: dict, short_s: float) -> int:
     """The rule as queue_blocks.hpp states it."""
     cap = max(w["max_jobs"], 1)
-    if not w["watchdog"] and w["seconds_left"] == INF:
+    if w["stop"] or (not w["watchdog"] and w["seconds_left"] == INF):
         return cap
     if w["last"] <= 0:
         return min(max(w["first"], 1), cap)
@@ -85,9 +92,26 @@ def test_without_a_budget_or_a_watchdog_the_clock_decides_nothing():
     assert set(_blocks(*works)) == {CAP}
 
 
+@pytest.mark.parametrize("budget, watchdog", [(10.0, 0), (INF, 1), (10.0, 1), (-1.0, 1)])
+def test_a_call_that_can_stop_takes_the_cap_whatever_its_deadline(budget, watchdog):
+    """A launch that stops itself at its deadline needs no short launches (issue 94): under a
+    budget, a watchdog or both, a deadline already past included, every launch takes the most
+    sets one launch may, whatever the launches before it took."""
+    works = [_work(stop=1, seconds_left=budget, watchdog=watchdog, **h) for h in
+             ({}, {"last": 4096, "last_s": 30.0}, {"last": 3, "first": 4, "last_s": 1e-6})]
+    assert _blocks(*works) == [CAP, CAP, CAP]
+
+
+def test_a_watchdogs_slice_stays_well_under_the_shortest_common_watchdog():
+    """Where launches stop themselves, a watchdog's launch runs for a slice and the next one
+    resumes it. The slice stays well under the shortest common watchdog, Windows' 2 s TDR."""
+    assert 0 < _constants()[2] <= 0.5
+
+
 @pytest.mark.parametrize("budget, watchdog", [(10.0, 0), (INF, 1), (10.0, 1)])
 def test_where_time_matters_the_rule_is_the_one_before_issue_89(budget, watchdog):
-    """With a budget, or on a device with a kernel watchdog, the rule is the one before issue 89
+    """With a budget, or on a device with a kernel watchdog, a call whose launches cannot stop
+    themselves (no device clock, or GPAP_QUEUE_CLOCK=0) keeps the rule before issue 89
     (PROBE_QUEUE_FINDINGS.md §5, §12): the caller's chunk first; then eight times what ran, the
     second block whatever the first took; the last size again once a launch past the first chunk
     took 50 ms, or when eight times the last launch reaches the seconds left; never past the
@@ -127,7 +151,8 @@ def test_degenerate_inputs_stay_in_range():
 
 
 def test_random_calls_follow_the_design():
-    """Random works, with and without a budget or a watchdog, against the design's rule."""
+    """Random works, with and without a budget, a watchdog or a stop, against the design's
+    rule."""
     s = _short_launch_s()
     rng = random.Random(7)
     works = []
@@ -137,5 +162,5 @@ def test_random_calls_follow_the_design():
                            max_jobs=rng.choice([CAP, rng.randint(1, CAP)]),
                            last_s=rng.choice([0.0, s / 2, s, rng.uniform(0, 2)]),
                            seconds_left=rng.choice([INF, rng.uniform(-1, 20)]),
-                           watchdog=rng.randint(0, 1)))
+                           watchdog=rng.randint(0, 1), stop=rng.randint(0, 1)))
     assert _blocks(*works) == [_rule(w, s) for w in works]

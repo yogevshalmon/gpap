@@ -66,7 +66,8 @@ gpap_status validate_sets(gpap_engine *e, const int32_t *lits, const int64_t *of
  * takes its next set as it finishes one and puts back the words it touched
  * (QueuedCall::launch). That restore is why this path cannot serve assign_out or sat_out,
  * which read a row after its set. A block is padded to its own longest set and cut where its
- * matrix would pass kQueueMaxLits. No deadline: a check runs every set. */
+ * matrix would pass kQueueMaxLits. No deadline: a check runs every set, and where a watchdog
+ * stops its launches, each block's are resumed until every set ran. */
 gpap_status check_on_queue(gpap_engine *e, gpap::QueuedCall &q, const int32_t *lits,
                            const int64_t *offsets, int64_t n, int8_t *conflict_out,
                            int32_t *propagated_out) {
@@ -86,8 +87,14 @@ gpap_status check_on_queue(gpap_engine *e, gpap::QueuedCall &q, const int32_t *l
                 jobs[static_cast<size_t>(i - a) * static_cast<size_t>(L) +
                      static_cast<size_t>(j - offsets[i])] =
                     static_cast<int32_t>(lit_index_from_dimacs(lits[j], e->fs->num_vars));
+        int64_t done = 0;    /* no deadline: a watchdog's slices are resumed inside launch */
         GPAP_TRY(q.launch(jobs.data(), b - a, static_cast<int32_t>(L), conflict_out + a,
-                          propagated_out + a));
+                          propagated_out + a, std::numeric_limits<double>::infinity(), &done));
+        if (done != b - a) {
+            set_error("gpap_check_sets: a queued block of %lld sets returned %lld without a "
+                      "deadline", static_cast<long long>(b - a), static_cast<long long>(done));
+            return GPAP_ERR_KERNEL;
+        }
         a = b;
     }
     return GPAP_OK;

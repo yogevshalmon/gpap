@@ -288,18 +288,19 @@ typedef struct gpap_probe gpap_probe;
 typedef enum {
     GPAP_PROBE_COMPLETE = 0,  /* the whole enumeration was probed */
     GPAP_PROBE_CEILING  = 1,  /* candidates exceeded max_tuples */
-    GPAP_PROBE_DEADLINE = 2,  /* the wall-clock budget expired between launches */
+    GPAP_PROBE_DEADLINE = 2,  /* the wall-clock budget expired, inside a launch or between two */
     GPAP_PROBE_UNSAT    = 3   /* the formula's own units already conflict; nothing to probe */
 } gpap_probe_stop;
 
 /** How to sweep, and when to stop. Every field is optional and 0 is its default, so `{0}` and a
  *  NULL options pointer are the same sweep. */
 typedef struct {
-    double  seconds;       /* wall-clock budget, checked BETWEEN launches (a launch is atomic): a
-                            * soft bound, which a sweep passes by up to about one launch, and
-                            * where it stops depends on the device's speed. A finite budget keeps
-                            * queued launches short; without one they are full on a device whose
-                            * long kernels no watchdog kills (docs/ENGINE.md §6b) */
+    double  seconds;       /* wall-clock budget. Where the device has a clock, a queued launch
+                            * stops itself at it, and the sweep ends with the sets that
+                            * finished; elsewhere it is checked BETWEEN launches, a soft bound
+                            * a sweep passes by up to about one launch, which it keeps short.
+                            * Where a sweep stops depends on the device's speed
+                            * (docs/ENGINE.md §6b) */
     int64_t max_tuples;    /* probe at most this many candidates (EXACT count, before generation):
                             * the budget that stops a sweep at the same tuple on every device */
     int32_t batch;         /* rows of engine state a launch uses (a chunked launch probes one
@@ -371,7 +372,9 @@ typedef struct {
                         * one found nothing */
     int64_t folds;     /* times failed literals were folded into the baseline */
     int64_t chased;    /* probes of a fold's neighbourhood, included in `probed` */
-    int64_t launches;  /* launches of probes (a fold's own two launches are not counted) */
+    int64_t launches;  /* launches of probes, one a block or a part of one (a fold's own two
+                        * launches are not counted, nor a watchdog's slices inside one:
+                        * gpap_engine_queue_stats counts those) */
     int64_t marked;    /* probes answered without a propagation, included in `probed`: the
                         * literal was true in a state that did not conflict at this root. Rows
                         * race for the marks, so it varies from run to run, as `launches` does

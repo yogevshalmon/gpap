@@ -34,8 +34,8 @@ class ProbeBudget:
     PROBE, not the enumeration. `max_tuples` is therefore a WORK BUDGET — the sweep probes that
     many and reports `exhausted = False`; every conflict found is still a genuine entailed clause,
     so a truncated sweep is SOUND, just not a proof of absence. `seconds` and a shared `deadline`
-    are the wall-clock backstops: either keeps queued launches short, and with neither they are
-    full on a device whose long kernels no watchdog kills (docs/ENGINE.md §6b).
+    are the wall-clock backstops: a queued launch stops itself at them where the device has a
+    clock, and elsewhere either keeps queued launches short (docs/ENGINE.md §6b).
     `refuse_over_max` demands an exhaustive answer instead."""
 
     seconds: float | None = None

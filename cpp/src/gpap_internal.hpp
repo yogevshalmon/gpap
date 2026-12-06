@@ -4,6 +4,7 @@
 #define GPAP_INTERNAL_HPP
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -224,19 +225,28 @@ class QueuedCall {
     bool engaged() const { return rows_ > 0; }
     /* Sets the next launch takes, with `seconds_left` of the call's deadline (infinity without
      * one): the block rule of queue_blocks.hpp, given `first_block`, the sets and seconds of
-     * the last launch, and the watchdog. The deadline is checked between launches, so a sweep
-     * ends within about one launch of it. Results never depend on the sizes. */
+     * the last launch, the watchdog, and whether the call's launches stop themselves, which
+     * then take the whole block. Results never depend on the sizes. */
     int64_t next_block(double seconds_left) const;
     /* What next_block gives the block rule: the call's first block, its last launch, the most
-     * sets one launch may take, and whether a watchdog bounds it. */
+     * sets one launch may take, whether a watchdog bounds it and whether its launches stop. */
     QueueWork work() const;
-    /* One launch on the call's rows, timed for next_block: `n` jobs (<= max_jobs_) of up
-     * to `L` literal INDICES each, row-major int32 with -1 padding; a caller keeps n * L within
-     * kQueueMaxLits unless one set alone is wider. conflict_out (n,) is exact; implied_out
-     * (n,), which may be NULL, is exact on a job that did not conflict. Every row is at the
-     * baseline after the launch as before it, so launches follow each other with no reset. */
+    /* Whether the call's launches stop themselves at a deadline (issue 94): the device has a
+     * clock (Gpu::clock_hz) and $GPAP_QUEUE_CLOCK is not 0. Then a launch takes no job once the
+     * device's clock passes its deadline, the caller's or a watchdog's slice; otherwise a
+     * deadline is checked by the caller between launches, which the block rule keeps short. */
+    bool can_stop() const { return rows_ > 0 && stop_; }
+    /* The jobs of one call, on the call's rows, timed for next_block: `n` jobs (<= max_jobs_) of
+     * up to `L` literal INDICES each, row-major int32 with -1 padding; a caller keeps n * L
+     * within kQueueMaxLits unless one set alone is wider. `seconds_left` is what is left of the
+     * caller's deadline (+infinity for none). The jobs run from the first in as many launches
+     * as the deadlines make (run_jobs), and `*done_out` (not NULL) is how many finished, a
+     * prefix: `n` unless the caller's deadline stopped a launch. conflict_out (n,) is exact on
+     * those `done` jobs; implied_out (n,), which may be NULL, is exact on those that did not
+     * conflict; nothing is written past them. Every row is at the baseline after the call as
+     * before it, so calls follow each other with no reset. */
     gpap_status launch(const int32_t *jobs, int64_t n, int32_t L, int8_t *conflict_out,
-                       int32_t *implied_out);
+                       int32_t *implied_out, double seconds_left, int64_t *done_out);
     /* Fold proven units into the call's baseline between launches (gpap_probe_fixpoint). The
      * plain fixpoint kernel propagates `units` (literal indices, at most the `fold_units` begin
      * was given) on row 0 alone; row 0 becomes the baseline, as gpap_engine_recache_flush caches
@@ -263,15 +273,33 @@ class QueuedCall {
      * `keep_from` on keep their state from one probe to the next (0 = every row, the rows or
      * more = none; none under $GPAP_PACK=0), which changes the time and no verdict, and
      * `work`, which may be NULL, says what each kind of row walked. The call's marks hold for
-     * its baseline: a fold moves both. Every row is at the baseline after the launch, as after
-     * `launch`. Only where can_mark(). */
+     * its baseline: a fold moves both. `seconds_left` and `*done_out` as in `launch`: verdicts
+     * are exact on the `done` literals that finished, and only those are written. Every row is
+     * at the baseline after the call, as after `launch`. Only where can_mark(). */
     gpap_status launch_probes(const int32_t *lits, int64_t n, int32_t keep_from,
-                              int8_t *verdict_out, ProbeWork *work = nullptr);
+                              int8_t *verdict_out, double seconds_left, int64_t *done_out,
+                              ProbeWork *work = nullptr);
     /* The call is engaged and begin was asked for marks, the engine's switch is on ($GPAP_MARKS)
      * and the plug has the probe kernel. */
     bool can_mark() const { return rows_ > 0 && mark_ver_ > 0; }
 
   private:
+    /* The launches of one `launch` or `launch_probes` over `n` staged jobs: `run` runs the
+     * call's kernel once, and the kernel reads its header from the counter buffer (bcp.py,
+     * _claim). Each launch gets the earlier of `call_at`, the caller's deadline in host seconds
+     * (+infinity for none), and, under a watchdog, its slice; where the call can stop that
+     * deadline goes on the device's clock and the counter comes back as the prefix finished, and
+     * where it cannot, or no deadline applies, the header is zero and the launch runs every job.
+     * A slice's stop is resumed from the prefix on the same staged jobs; the caller's ends the
+     * call. Each launch's row sums are added into `sums` (three per row). */
+    gpap_status run_jobs(int64_t n, double call_at, const std::function<gpap_status()> &run,
+                         std::vector<int64_t> *sums, int64_t *done_out);
+    /* The call's stamp of the device clock (the "clock" kernel), taken at its first launch with a
+     * deadline: c0_ ticks at t0_, the host's seconds once it holds them. A deadline maps to
+     * c0_ + (deadline - t0_) * hz_, which lands early by at most the stamp's latency. One stamp
+     * per call, so the clocks never drift apart over more than a call. */
+    gpap_status stamp();
+
     gpap_engine *e_;
     int32_t rows_ = 0;
     int64_t first_ = 1, last_ = 0;   /* the first block, and the sets the last launch took */
@@ -282,6 +310,12 @@ class QueuedCall {
     bool watchdog_ = false;          /* a watchdog bounds the call's launches (begin) */
     int64_t fold_units_ = 0;         /* the most units one fold may take (begin's sizing) */
     int32_t mark_ver_ = 0;           /* the version the marks hold for; 0 = the call has none */
+    bool stop_ = false;              /* the call's launches stop themselves (begin, can_stop) */
+    double slice_s_ = kQueueWatchdogSliceS;   /* a watchdog's launch length ($GPAP_QUEUE_SLICE) */
+    double hz_ = 0.0;                /* the device clock's ticks a second */
+    bool stamped_ = false;           /* the call's stamp (stamp): c0_ ticks at host second t0_ */
+    int64_t c0_ = 0;
+    double t0_ = 0.0;
 };
 
 /* Tuples one chunk of a probe sweep holds, which is also the queue's first block where time
