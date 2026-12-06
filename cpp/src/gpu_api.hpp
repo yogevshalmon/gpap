@@ -107,7 +107,8 @@ class Gpu {
                             std::initializer_list<GpuArg> args) = 0;
     /* Ticks a second of the clock a queued launch reads before each claim and the "clock"
      * kernel stamps (issue 94; QueuedCall maps its deadlines onto it); 0 = the device has none,
-     * and then no queued launch stops early. */
+     * and then no queued launch stops early. A plug with a clock ships the "clock" kernel and
+     * the queued kernels built to stop (queue_stop, probe_stop) beside the plain ones. */
     virtual double clock_hz() const { return 0.0; }
 };
 

@@ -51,6 +51,10 @@ _TRAJ_PTRS = [_PTR_I32, _PTR_I32, _PTR_I8, _PTR_I8] + [_PTR_I32] * 9
 # the queue: st, ab, dec, occ_off, occ_mid, occ_cls, init, ab_init, trail, next, then its three
 # outputs: conf (int8 per job), impl (int32 per job), rowsum (int64, three per row)
 _QUEUE_PTRS = [_PTR_I32] * 10 + [_PTR_I8, _PTR_I32, _PTR_I64]
+# the fixpoint's probes: st, ab, lit, occ_off, occ_mid, occ_cls, init, ab_init, trail, next,
+# then verdict (int8 per job), rowsum (int64, three per row), mark (int32 per literal), and the
+# scalars M, NW, TRAIL_CAP, N_JOBS, VER, KEEP_FROM
+_PROBE_ARGS = [_PTR_I32] * 10 + [_PTR_I8, _PTR_I64, _PTR_I32] + ["i32"] * 6
 
 
 def _require_triton_gather():
@@ -120,10 +124,12 @@ def kernel_specs():
     for shift in SHIFTS:
         for wave in (0, 1):
             # _bcp_queue_kernel(st, ab, dec, occ_off, occ_mid, occ_cls, init, ab_init, trail,
-            # next, conf, impl, rowsum, M, NW, B, TRAIL_CAP, N_JOBS, SHIFT, WAVE, W) — the job
-            # queue (docs/ENGINE.md). Appended after everything else, for the same reason.
+            # next, conf, impl, rowsum, M, NW, B, TRAIL_CAP, N_JOBS, SHIFT, WAVE, W, STOP) — the
+            # job queue (docs/ENGINE.md), here for launches with no deadline (STOP 0; the
+            # queue_stop keys below are the ones that stop). Appended after everything else, for
+            # the same reason.
             out.append((f"queue.s{shift}.w{wave}", "bcp", "_bcp_queue_kernel",
-                        _QUEUE_PTRS + ["i32"] * 5 + [shift, wave, WAVE_W], 1))
+                        _QUEUE_PTRS + ["i32"] * 5 + [shift, wave, WAVE_W, 0], 1))
     # _bcp_rebase_kernel(st, ab, trail, tail, occ_off, occ_mid, occ_cls, init, ab_init, M, NW, W)
     # — a fold's rewrite of the queued rows (QueuedCall::fold). It reads no packed word's split,
     # so one binary serves both shifts. Appended last, for the same reason.
@@ -131,16 +137,27 @@ def kernel_specs():
     for shift in SHIFTS:
         for wave in (0, 1):
             # _bcp_probe_kernel(st, ab, lit, occ_off, occ_mid, occ_cls, init, ab_init, trail,
-            # next, verdict, rowsum, mark, M, NW, TRAIL_CAP, N_JOBS, VER, KEEP_FROM, SHIFT, WAVE, W)
-            # — the fixpoint's width-1 probes, with marks and kept states (QueuedCall::
-            # launch_probes). Appended last, for the same reason.
+            # next, verdict, rowsum, mark, M, NW, TRAIL_CAP, N_JOBS, VER, KEEP_FROM, SHIFT, WAVE,
+            # W, STOP) — the fixpoint's width-1 probes, with marks and kept states (QueuedCall::
+            # launch_probes), for launches with no deadline. Appended last, for the same reason.
             out.append((f"probe.s{shift}.w{wave}", "bcp", "_bcp_probe_kernel",
-                        [_PTR_I32] * 10 + [_PTR_I8, _PTR_I64, _PTR_I32] + ["i32"] * 6
-                        + [shift, wave, WAVE_W], 1))
+                        _PROBE_ARGS + [shift, wave, WAVE_W, 0], 1))
     # _bcp_clock_kernel(next, W) — a stamp of the device clock in a queued call's counter
     # buffer, which the call maps its deadlines from (QueuedCall). Appended last, for the same
     # reason.
     out.append(("clock", "bcp", "_bcp_clock_kernel", [_PTR_I64, WAVE_W], 1))
+    # The queue and probe kernels built to stop at their launch's deadline (STOP 1, bcp.py's
+    # _claim), for launches that have one: QueuedCall::run_jobs picks these or the keys above
+    # per launch, so a launch with no deadline runs the claim loop it had before (issue 99).
+    # Appended last, for the same reason.
+    for shift in SHIFTS:
+        for wave in (0, 1):
+            out.append((f"queue_stop.s{shift}.w{wave}", "bcp", "_bcp_queue_kernel",
+                        _QUEUE_PTRS + ["i32"] * 5 + [shift, wave, WAVE_W, 1], 1))
+    for shift in SHIFTS:
+        for wave in (0, 1):
+            out.append((f"probe_stop.s{shift}.w{wave}", "bcp", "_bcp_probe_kernel",
+                        _PROBE_ARGS + [shift, wave, WAVE_W, 1], 1))
     return out
 
 

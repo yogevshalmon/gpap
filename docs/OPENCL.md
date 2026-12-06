@@ -67,7 +67,9 @@ that trusts a wrong clock runs into it. Its queued launches, like those of a dev
 compiler refuses its clock, keep the clock's rule: short where time matters. The plug checks
 every clock once per device and process and drops one that does not count where it should.
 `GPAP_QUEUE_CLOCK=0` compiles `bcp.cl` without a clock on every device: the plug reads it once,
-when it first lists its devices, for tests and as an escape hatch.
+when it first lists its devices, for tests and as an escape hatch. As in Triton, each queued
+kernel comes in two builds: the plain one, for a launch with no deadline, on every device, and
+the one that stops (`queue_stop`, `probe_stop`), only where the device has a clock.
 
 ## Getting an OpenCL runtime
 

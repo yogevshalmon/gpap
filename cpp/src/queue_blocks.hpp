@@ -43,10 +43,12 @@ struct QueueWork {
 constexpr double kQueueShortLaunchS = 0.05;
 
 /* Where launches stop themselves, a launch on a device with a watchdog stops after this many
- * seconds and the next resumes it (QueuedCall::launch; $GPAP_QUEUE_SLICE overrides it). Well
- * under the shortest common watchdog, Windows' two-second TDR, which WSL inherits; long enough
- * that a launch's fixed cost does not show. */
-constexpr double kQueueWatchdogSliceS = 0.25;
+ * seconds and the next resumes it (QueuedCall::launch; $GPAP_QUEUE_SLICE overrides it). Half
+ * the shortest common watchdog, Windows' two-second TDR, which WSL inherits, so the sets still
+ * running at the slice's end have as long again to finish. Long enough that a launch's fixed
+ * cost does not show, and that the fixpoint's rows keep their states, which every launch's end
+ * resets (FIXPOINT_FINDINGS.md §8). */
+constexpr double kQueueWatchdogSliceS = 1.0;
 
 /* The sets the next launch takes, with `seconds_left` of the caller's budget (+infinity for
  * none, the only value that means none): max_jobs where the call's launches stop themselves or

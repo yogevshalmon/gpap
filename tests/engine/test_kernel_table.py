@@ -100,19 +100,27 @@ def test_the_clock_stamp_is_shipped():
     assert "clock" in _kernel_table()
 
 
-def test_every_claim_loop_reads_the_device_clock(tmp_path):
-    """Every queued kernel can read the device clock before it claims a job (SR_GLOBALTIMER, the
-    `%globaltimer` register), and the stamp reads the same clock: a launch stops at a deadline
-    only on the clock the host mapped it onto. Past it a row may take only the launch's first
-    job, by a compare-and-swap. Fails if a claim loop goes back to a bare atomic_add."""
+def test_only_the_builds_that_stop_read_the_device_clock(tmp_path):
+    """Each queued kernel ships in two builds (bcp.py, _claim). The one built to stop
+    (queue_stop, probe_stop) reads the device clock before it claims a job (SR_GLOBALTIMER, the
+    `%globaltimer` register), and past the deadline a row may take only the launch's first job,
+    by a compare-and-swap; the stamp reads the same clock, so a launch stops on the clock the
+    host mapped its deadline onto. The plain build, which a launch with no deadline runs, reads
+    no clock and swaps nothing: its claim loop is the bare atomic add it had before the stop.
+    Fails if a build that stops loses its check, or a plain build gains one."""
     table = _kernel_table()
-    keys = sorted(k for k in table if k.startswith(("queue.", "probe.")) or k == "clock")
-    assert len(keys) == 9, keys
-    for key in keys:
+    stops = sorted(k for k in table if k.startswith(("queue_stop.", "probe_stop.")))
+    plain = sorted(k for k in table if k.startswith(("queue.", "probe.")))
+    assert len(stops) == 8 and len(plain) == 8, (stops, plain)
+    for key in stops + ["clock"]:
         sass = _sass(table[key], tmp_path, key)
         assert "SR_GLOBALTIMER" in sass, f"{key} never reads the device clock"
         if key != "clock":
             assert re.search(r"\bATOMG?\.\S*CAS", sass), f"{key} has no compare-and-swap"
+    for key in plain:
+        sass = _sass(table[key], tmp_path, key)
+        assert "SR_GLOBALTIMER" not in sass, f"{key} reads the device clock"
+        assert not re.search(r"\bATOMG?\.\S*CAS", sass), f"{key} has a compare-and-swap"
 
 
 def test_wave_atomics_are_relaxed_and_ordered_by_barriers(tmp_path):
@@ -137,7 +145,7 @@ def test_wave_atomics_are_relaxed_and_ordered_by_barriers(tmp_path):
         assert wave["BAR.SYNC"] == scalar["BAR.SYNC"] + 2, \
             f"{key}: {wave['BAR.SYNC']} barriers, its scalar twin {scalar['BAR.SYNC']}"
         checked += 1
-    assert checked == 14, f"checked {checked} WAVE kernels, expected 14"
+    assert checked == 18, f"checked {checked} WAVE kernels, expected 18"
 
 
 @pytest.mark.gpu

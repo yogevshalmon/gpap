@@ -792,12 +792,18 @@ extern "C" gpap_status gpap_engine_trajectory(gpap_engine *e, const int32_t *ord
 
 namespace {
 
-std::string queue_key(int32_t shift, int wave) {
-    return "queue.s" + std::to_string(shift) + ".w" + std::to_string(wave);
+/* The queue's kernel, and the fixpoint's probe kernel, each in two builds (bcp.py, _claim):
+ * `stop` for a launch whose header holds a deadline, which reads the clock before each claim,
+ * and the plain one for a launch with none, whose claim loop is the one it had before the
+ * stop (issue 99). */
+std::string queue_key(int32_t shift, int wave, bool stop) {
+    return (stop ? "queue_stop.s" : "queue.s") + std::to_string(shift) + ".w" +
+           std::to_string(wave);
 }
 
-std::string probe_key(int32_t shift, int wave) {
-    return "probe.s" + std::to_string(shift) + ".w" + std::to_string(wave);
+std::string probe_key(int32_t shift, int wave, bool stop) {
+    return (stop ? "probe_stop.s" : "probe.s") + std::to_string(shift) + ".w" +
+           std::to_string(wave);
 }
 
 /* The host's steady clock in seconds, as a double: a queued call's deadlines are kept and
@@ -903,7 +909,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     const int wave = mode == GPAP_MODE_WAVE ? 1 : 0;
     /* Marks where the caller asked, the switch is on and the plug has the probe kernel. */
     const bool want_marks = marks && e->marks_enabled &&
-                            e->gpu->has_kernel(probe_key(e->fs->shift, wave).c_str());
+                            e->gpu->has_kernel(probe_key(e->fs->shift, wave, false).c_str());
     /* A fold's units (QueuedCall::fold) and the marks are the buffers a call may allocate
      * besides the launch buffers: counted here, as every later allocation must be. Today the
      * readout slice every sizing keeps would hold both, so a limit test cannot see either term
@@ -929,7 +935,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         e->refit_next = chunk_refit;
         return GPAP_OK;
     }
-    if (!e->gpu->has_kernel(queue_key(e->fs->shift, wave).c_str())) {
+    if (!e->gpu->has_kernel(queue_key(e->fs->shift, wave, false).c_str())) {
         e->bound = chunk_bound;
         e->refit_next = chunk_refit;
         return GPAP_OK;
@@ -980,7 +986,11 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     e->mode = mode;               /* the queue's kernel, until the call ends */
     e->queued_call = 1;
     watchdog_ = watchdog;
-    stop_ = clock_switch != 0 && hz > 0.0;
+    /* Launches stop only with the kernels built to (queue_stop, and probe_stop for marks),
+     * which every plug with a clock ships (gpu_api.hpp, clock_hz). */
+    stop_ = clock_switch != 0 && hz > 0.0 &&
+            e->gpu->has_kernel(queue_key(e->fs->shift, wave, true).c_str()) &&
+            (!want_marks || e->gpu->has_kernel(probe_key(e->fs->shift, wave, true).c_str()));
     hz_ = hz;
     slice_s_ = slice;
     /* The job matrix (4 bytes a literal) is one buffer: on a device that limits one, a block
@@ -1098,7 +1108,7 @@ gpap_status QueuedCall::stamp() {
 }
 
 gpap_status QueuedCall::run_jobs(int64_t n, double call_at,
-                                 const std::function<gpap_status()> &run,
+                                 const std::function<gpap_status(bool)> &run,
                                  std::vector<int64_t> *sums, int64_t *done_out) {
     gpap_engine *e = e_;
     gpap::Gpu *g = e->gpu;
@@ -1135,7 +1145,7 @@ gpap_status QueuedCall::run_jobs(int64_t n, double call_at,
         } else {
             GPAP_TRY(e->queue_next.zero());        /* no deadline: every job, as always */
         }
-        GPAP_TRY(run());
+        GPAP_TRY(run(at < inf));                   /* the build that stops, where it must */
         int64_t reached = n;
         if (at < inf) {                            /* the prefix it finished (bcp.py, _claim) */
             int32_t counter = 0;
@@ -1190,14 +1200,16 @@ gpap_status QueuedCall::launch(const int32_t *jobs, int64_t n, int32_t L, int8_t
     const int32_t clean_prev = e->packed_clean_rows;
     e->packed_clean_rows = 0;
     e->abits_diverged = 1;
-    const std::string key = queue_key(e->fs->shift, e->mode == GPAP_MODE_WAVE ? 1 : 0);
+    const int wave = e->mode == GPAP_MODE_WAVE ? 1 : 0;
+    const std::string key = queue_key(e->fs->shift, wave, false);
+    const std::string key_stop = queue_key(e->fs->shift, wave, true);
     const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
     std::vector<int64_t> sums;
     int64_t done = 0;
     GPAP_TRY(run_jobs(
         n, call_at,
-        [&] {
-            return g->run(key.c_str(), rows, 1,
+        [&](bool stop) {
+            return g->run((stop ? key_stop : key).c_str(), rows, 1,
                           {buf(e->packed), buf(e->abits), buf(e->queue_dec), buf(e->fs->occ_off),
                            buf(e->fs->occ_mid), buf(e->fs->occ_cls), buf(e->fs->packed_flushed),
                            buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
@@ -1251,14 +1263,16 @@ gpap_status QueuedCall::launch_probes(const int32_t *lits, int64_t n, int32_t ke
     const int32_t clean_prev = e->packed_clean_rows;
     e->packed_clean_rows = 0;
     e->abits_diverged = 1;
-    const std::string key = probe_key(e->fs->shift, e->mode == GPAP_MODE_WAVE ? 1 : 0);
+    const int wave = e->mode == GPAP_MODE_WAVE ? 1 : 0;
+    const std::string key = probe_key(e->fs->shift, wave, false);
+    const std::string key_stop = probe_key(e->fs->shift, wave, true);
     const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
     std::vector<int64_t> sums;
     int64_t done = 0;
     GPAP_TRY(run_jobs(
         n, call_at,
-        [&] {
-            return g->run(key.c_str(), rows, 1,
+        [&](bool stop) {
+            return g->run((stop ? key_stop : key).c_str(), rows, 1,
                           {buf(e->packed), buf(e->abits), buf(e->queue_dec), buf(e->fs->occ_off),
                            buf(e->fs->occ_mid), buf(e->fs->occ_cls), buf(e->fs->packed_flushed),
                            buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
