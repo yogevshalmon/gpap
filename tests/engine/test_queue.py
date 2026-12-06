@@ -1091,18 +1091,26 @@ def test_a_watchdogs_slice_bounds_each_launch_and_the_next_resumes_it(monkeypatc
 def test_a_slice_that_ends_past_the_budget_ends_the_call(monkeypatch):
     """Under a watchdog a launch that stopped at its slice is resumed, unless the caller's
     budget ran out meanwhile: the call then ends with the sets that finished, with no launch
-    after it, which would have to run one set past the budget. Here a set takes longer than the
-    budget and the slice ends inside the first one, so the one launch ends past the budget: the
-    sweep stops on its deadline after it, with at most one set a row, a prefix, and its
-    conflicts."""
+    after it, which would have to run one set past the budget. A slice of 0 makes every launch
+    one set, the first, which one row alone takes, however the device schedules its rows. Under
+    a budget of half a set the first launch is a slice's and ends past the budget: the sweep
+    stops on its deadline with that one set and its conflicts, in that one launch."""
+    import time
     _stopping(monkeypatch, watchdog="1", slice_s="1000")
     n_vars, rows = 100000, 16
-    eng, tuples, sweep, per_set = _timed_chain(monkeypatch, n_vars, rows)
-    monkeypatch.setenv("GPAP_QUEUE_SLICE", repr(0.25 * per_set))
+    eng, tuples, sweep, _ = _timed_chain(monkeypatch, n_vars, rows)
+    monkeypatch.setenv("GPAP_QUEUE_SLICE", "0")
     t = tuples(4 * rows)
+    one = float("inf")
+    for _ in range(2):                  # a launch of one set, timed: the faster of two calls
+        launches = eng.queue_stats()[0]
+        t0 = time.perf_counter()
+        sweep(t[:rows + 1])
+        one = min(one, (time.perf_counter() - t0) / (rows + 1))
+        assert eng.queue_stats()[0] - launches == rows + 1, "a slice of 0: one set a launch"
     launches = eng.queue_stats()[0]
-    got, probed, stop = sweep(t, seconds=0.5 * per_set)
-    assert stop == "deadline" and 1 <= probed <= rows, (stop, probed, rows)
+    got, probed, stop = sweep(t, seconds=0.5 * one)
+    assert (stop, probed) == ("deadline", 1), (stop, probed, one)
     assert eng.queue_stats()[0] == launches + 1, "no launch after the budget ran out"
     head = t[:probed]
     assert got == head[head[:, 1] == -n_vars].tolist()
