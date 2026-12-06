@@ -132,12 +132,13 @@ const GpuDriver *gpu_driver();
 
 /* The ticks a second of `g`'s clock, from stamps of its "clock" kernel (runtime.cpp), which a
  * plug takes once per device and process, when it first opens the device: never inside a
- * call, where the time would count against the call's deadline. A stamp is timed at the
- * midpoint of the host's time before the launch and after the download, between which the
- * device read its clock, and a rate comes from two stamps: up to three windows of two, since a
- * stalled launch skews one. With `nominal_hz` > 0 (a clock that counts at a known rate) the
- * answer is that rate if a window's is within a tenth of it, else 0; with 0 it is the median
- * of three windows' rates, if plausible, else 0. 0 means the device has no clock to stop a
+ * call, where the time would count against the call's deadline. The device reads its clock
+ * between the host's time before a stamp's launch and after its download, and a window is two
+ * stamps. With `nominal_hz` > 0 (a clock that counts at a known rate) the answer is that rate
+ * if the clock counts the time between the window's reads, which the host bounds however long
+ * a launch waited, else 0; a window whose bounds are too far apart for that is tried again
+ * with a longer gap, up to six. With 0 it is the median of three windows' rates, each timed
+ * at its stamps' midpoints, if plausible, else 0. 0 means the device has no clock to stop a
  * launch at, which is safe: a clock that does not count where it should would let a launch a
  * watchdog kills run on. Leaves the last error as it found it. */
 double measure_clock_hz(Gpu *g, double nominal_hz);

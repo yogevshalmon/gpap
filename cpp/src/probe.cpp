@@ -233,11 +233,20 @@ gpap_status sweep_on_queue(gpap::QueuedCall &q, int32_t k, int64_t limit,
         }
         const double left = o.seconds > 0.0 ? o.seconds - clock.seconds() : inf;
         const int64_t want = std::min({q.next_block(left), max_block, limit - out->stats.probed});
-        jobs.resize(static_cast<size_t>(want) * static_cast<size_t>(k));
+        /* A launch that stops itself bounds its time on the device, not the host's time to fill
+         * its block, which for a whole block can pass a near deadline before the launch: the
+         * fill stops once half the time left has passed, so the launch has the other half. */
+        const double fill_until = o.seconds > 0.0 ? clock.seconds() + 0.5 * left : inf;
+        /* Reserved, not sized: sizing writes the whole block before the fill, as long as a
+         * fill, and a budget cuts the fill short; each slice sizes its own rows instead. */
+        jobs.clear();
+        jobs.reserve(static_cast<size_t>(want) * static_cast<size_t>(k));
         int64_t got = 0;
         while (got < want) {   /* a source returns fewer than asked only when it runs out */
+            if (got > 0 && clock.seconds() > fill_until) break;
             const int64_t g = next(piece, std::min(slice, want - got));
             if (g == 0) break;
+            jobs.resize(static_cast<size_t>(got + g) * static_cast<size_t>(k));
             int32_t *to = jobs.data() + static_cast<size_t>(got) * static_cast<size_t>(k);
             for (size_t i = 0; i < piece.size(); ++i) to[i] = static_cast<int32_t>(piece[i]);
             got += g;

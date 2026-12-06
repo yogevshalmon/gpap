@@ -319,8 +319,11 @@ The sizes:
   slice (`kQueueWatchdogSliceS`; `GPAP_QUEUE_SLICE=<seconds>` overrides it, 0 for one set a
   launch), whichever comes first: the call resumes a slice's stop from the prefix, with the
   same sets, and ends at the caller's with the sets that finished. So a fixpoint's block is
-  resumed, never folded part-way, unless the budget cut it. Each plug checks its clock once per
-  device and process, and a clock that does not count where it should counts as none.
+  resumed, never folded part-way, unless the budget cut it. A sweep fills a block's sets on the
+  host before its launch, which for a whole block can take longer than a near deadline leaves:
+  under a budget the fill stops once half the time left has passed, so the launch has the
+  rest. Each plug checks its clock once per device and process, and a clock that does not
+  count where it should counts as none.
   `GPAP_QUEUE_CLOCK=0` runs a call as on a device without a clock, on the clock's rule, for
   A/Bs; `GPAP_QUEUE_CLOCK=1` refuses a call on a device without one.
 

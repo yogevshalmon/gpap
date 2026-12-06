@@ -953,7 +953,7 @@ def test_a_slice_of_zero_runs_one_set_a_launch(monkeypatch):
     lits, offsets = _flat(FIVE.tolist())
     conflict, implied, _, _ = eng.check_sets(lits, offsets, chunk=4)
     assert eng.queue_stats() == (10, 10), "a check: one set a launch"
-    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")                 # the same check in one launch
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")     # the same check on the clock's rule: 4 sets, 1
     want_c, want_i, _, _ = eng.check_sets(lits, offsets, chunk=4)
     assert conflict.tolist() == want_c.tolist() == [1, 0, 0, 0, 0]
     assert implied[1:].tolist() == want_i[1:].tolist()
@@ -1057,6 +1057,33 @@ def test_a_budget_stops_the_launch_it_falls_in(monkeypatch, watchdog):
     assert wall < budget + 4 * per_set + 0.25, (wall, budget, per_set)
 
 
+def test_a_budget_shorter_than_a_blocks_fill_leaves_its_launch_time(monkeypatch):
+    """A call whose launches stop takes whole blocks, up to 2^24 literals, and the host fills a
+    block's sets before it launches them, which takes tens of milliseconds for sets 16 wide. So
+    the fill stops once half the time left has passed, and the launch runs in the other half:
+    under a budget of 10 ms the sweep probes many sets, a prefix with its conflicts, where a
+    fill to the end of the block would pass the deadline and leave its launch one set."""
+    import time
+    _stopping(monkeypatch)
+    n_vars, k = 64, 16
+    eng = _engine(monkeypatch, _core.Formula.from_clauses(n_vars, _chain(n_vars)), True)
+    rng = np.random.default_rng(3)
+    t = (rng.integers(1, n_vars + 1, (1 << 20, k))
+         * rng.choice([-1, 1], (1 << 20, k))).astype(np.int32)
+
+    def sweep(t, **kw):
+        with eng.probe_tuples(t, **kw) as s:
+            return (s.conflicts().tolist(), int(s.stats.probed),
+                    _core.PROBE_STOP[int(s.stats.stop)])
+    _or_skip_without_a_clock(eng, lambda: sweep(t[:4096], seconds=1.0))   # warm the kernels
+    t0 = time.perf_counter()
+    got, probed, stop = sweep(t, seconds=0.01)
+    wall = time.perf_counter() - t0
+    assert stop == "deadline" and 1 < probed < len(t), (stop, probed)
+    assert got == sweep(t[:probed])[0], "the sets it probed are a prefix, with its conflicts"
+    assert wall < 0.01 + 0.25, wall
+
+
 @pytest.mark.parametrize("name, value",
                          [("GPAP_QUEUE_CLOCK", v) for v in ("true", "2", "1x", " 1")]
                          + [("GPAP_QUEUE_SLICE", v) for v in ("-1", "abc", "nan", "inf", "0.1s")])
@@ -1090,6 +1117,7 @@ static int64_t now_ns() {
 class FakeGpu final : public Gpu {
   public:
     int stall_at = -1, stall_ms = 0, launches = 0;
+    bool stall_odd = false;                   /* stall every other launch: a busy GPU */
     double rate = 1.0;                        /* device ticks a host nanosecond */
     int64_t read = 0;
     const char *backend() const override { return "fake"; }
@@ -1108,7 +1136,9 @@ class FakeGpu final : public Gpu {
     gpap_status adopt(uintptr_t, GpuMem *) override { return GPAP_ERR_ARG; }
     bool has_kernel(const char *key) const override { return std::strcmp(key, "clock") == 0; }
     gpap_status run(const char *, int64_t, int64_t, std::initializer_list<GpuArg>) override {
-        if (launches++ == stall_at) std::this_thread::sleep_for(std::chrono::milliseconds(stall_ms));
+        const int i = launches++;
+        if (i == stall_at || (stall_odd && i % 2 == 1))
+            std::this_thread::sleep_for(std::chrono::milliseconds(stall_ms));
         read = (int64_t)(rate * (double)now_ns());
         return GPAP_OK;
     }
@@ -1126,6 +1156,15 @@ int main(int, char **) {
     FakeGpu stopped;
     stopped.rate = 0.0;
     std::printf("stopped|%d|\n", (int)measure_clock_hz(&stopped, 1e9));
+    FakeGpu busy;
+    busy.stall_odd = true;
+    busy.stall_ms = 3;
+    std::printf("busy|%d|\n", (int)measure_clock_hz(&busy, 1e9));
+    FakeGpu busy_slow;
+    busy_slow.stall_odd = true;
+    busy_slow.stall_ms = 3;
+    busy_slow.rate = 0.8;
+    std::printf("busy_slow|%d|\n", (int)measure_clock_hz(&busy_slow, 1e9));
     FakeGpu khr;
     khr.rate = 2.9;
     khr.stall_at = 2;
@@ -1136,16 +1175,18 @@ int main(int, char **) {
 """
 
 
-def test_the_clock_check_survives_one_stalled_stamp(tmp_path):
+def test_the_clock_check_survives_stalled_stamps(tmp_path):
     """A plug checks its clock once per process from stamps the host times (measure_clock_hz),
-    and a clock it rejects stops no launch for the rest of the process. A busy host can stall
-    one launch before the device reads its clock, which skews that stamp's time by half the
-    stall: one stalled stamp, wherever it falls, must not cost the process its clock. A clock
-    that counts at the wrong rate, or not at all, is still rejected, and a measured rate (a
-    KHR clock) is the device's within a few percent despite one stalled stamp."""
+    and a clock it rejects stops no launch for the rest of the process. A busy host or GPU can
+    stall a launch before the device reads its clock: one stalled stamp, wherever it falls, and
+    a stall on every other stamp (another process holding the GPU) must not cost the process a
+    correct clock. A clock that counts at the wrong rate, or not at all, is still rejected,
+    stalls or not, and a measured rate (a KHR clock) is the device's within a few percent
+    despite one stalled stamp."""
     got = _run_internal_program(tmp_path, "clock_check", _CLOCK_CHECK_SRC)
     stalled = {k: v[0] for k, v in got.items() if k.startswith("stall_")}
     assert stalled and all(v == 10 ** 9 for v in stalled.values()), stalled
-    assert got["slow"][0] == 0 and got["stopped"][0] == 0, got
+    assert got["busy"][0] == 10 ** 9, got
+    assert got["slow"][0] == 0 and got["stopped"][0] == 0 and got["busy_slow"][0] == 0, got
     assert abs(got["khr"][0] - 2900) <= 0.03 * 2900, got["khr"]
 
