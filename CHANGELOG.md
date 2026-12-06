@@ -18,14 +18,17 @@ change does not.
   ([docs/findings/PROBE_QUEUE_FINDINGS.md](docs/findings/PROBE_QUEUE_FINDINGS.md) §13). One
   launch on a formula with deep sets can now run for minutes.
 - A queued launch stops itself at its deadline where the device has a clock that passes a check
-  when the device is first opened: every CUDA device; on OpenCL, NVIDIA's driver and CPU
-  devices with `cl_khr_kernel_clock` (issue 94). So a call
+  when the device is first opened: every CUDA device and, on OpenCL, NVIDIA's driver, whose
+  `%globaltimer` counts nanoseconds (issue 94). Only a clock whose rate is stated counts, so
+  other OpenCL devices, PoCL's CPU driver among them, have none (issue 100). So a call
   with a `seconds` budget, mining at its default budget among them, and every call on a GPU
   whose kernel watchdog kills long launches (CUDA's report, NVIDIA's OpenCL extension) take full
   launches too. A budget ends a call within a set of its deadline, with the sets that
   finished; on a watchdog GPU a launch runs for a slice (1 s, half of Windows' 2 s TDR) and the
-  next resumes it. Same results. A call whose launches cannot stop (another vendor's OpenCL GPU,
-  which also counts as having a watchdog, or `GPAP_QUEUE_CLOCK=0`) keeps the 50 ms rule. Each
+  next resumes it. Same results. A call whose launches cannot stop (any other OpenCL device,
+  where another vendor's GPU also counts as having a watchdog, or `GPAP_QUEUE_CLOCK=0`) keeps
+  the 50 ms rule. `gpap_engine_clock_hz` (C++ `Engine::clock_hz`, Python `Engine.clock_hz`) and
+  a line of `gpap info` say whether an engine's launches can stop (issue 100). Each
   queued kernel is built twice, and a launch with no deadline runs the plain build, whose
   machine code is the kernel's before the stop, so calls with no deadline pay nothing for it
   (issue 99). On an A100, sweeps under a 1 s budget ran 1.05 (CUDA) and 1.07 (OpenCL) times as

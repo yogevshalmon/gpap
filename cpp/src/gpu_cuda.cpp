@@ -192,10 +192,9 @@ class CudaGpu final : public Gpu {
     }
 
     bool has_kernel(const char *key) const override { return find_desc(key) != nullptr; }
-    /* The clock the queue's claims and the stamp read, `%globaltimer`, counts nanoseconds;
-     * cuda_open checks that it does on this device. */
-    double clock_hz() const override { return clock_hz_; }
-    void set_clock_hz(double hz) { clock_hz_ = hz; }
+    /* The clock the queue's claims and the stamp read, `%globaltimer`, counts nanoseconds by
+     * PTX's specification; the core checks that it does on this device (device_clock_hz). */
+    double stated_clock_hz() const override { return 1e9; }
 
     gpap_status run(const char *key, int64_t n0, int64_t n1,
                     std::initializer_list<GpuArg> args) override {
@@ -285,7 +284,6 @@ class CudaGpu final : public Gpu {
     CUdevice device_;
     CUcontext ctx_;                 /* primary context, retained */
     std::string name_;
-    double clock_hz_ = 0.0;         /* cuda_open's: 0 until checked, and where the check failed */
     std::unordered_map<std::string, Kernel> cache_;
     std::vector<CUmodule> modules_;
 };
@@ -305,17 +303,7 @@ gpap_status cuda_open(int device, Gpu **out) {
         return GPAP_ERR_CUDA;
     }
     g_cu.cuCtxSetCurrent(ctx);
-    CudaGpu *gpu = new CudaGpu(dev, ctx);
-    /* Its clock, checked once per device and process (measure_clock_hz). */
-    {
-        static std::mutex mu;
-        static std::unordered_map<int, double> &checked = *new std::unordered_map<int, double>();
-        std::lock_guard<std::mutex> lock(mu);
-        auto it = checked.find(device);
-        if (it == checked.end()) it = checked.emplace(device, measure_clock_hz(gpu, 1e9)).first;
-        gpu->set_clock_hz(it->second);
-    }
-    *out = gpu;
+    *out = new CudaGpu(dev, ctx);
     return GPAP_OK;
 }
 

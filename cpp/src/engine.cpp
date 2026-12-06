@@ -158,6 +158,8 @@ extern "C" gpap_status gpap_engine_create(const gpap_formula *f, const gpap_engi
     if (!driver) return GPAP_ERR_ARG;
     gpap::Gpu *g = nullptr;
     GPAP_TRY(driver->open(device, &g));
+    /* Before the engine holds a buffer: the check's own goes round the ledger. */
+    const double clock_hz = gpap::device_clock_hz(driver, device, g);
     gpap_engine *e = new gpap_engine();
     /* A device of its own: one plug per engine. */
     e->dev = std::make_shared<gpap::Device>();
@@ -165,6 +167,7 @@ extern "C" gpap_status gpap_engine_create(const gpap_formula *f, const gpap_engi
     e->dev->driver = driver;
     e->dev->ordinal = device;
     e->dev->kernel_watchdog = driver->kernel_timeout(device);
+    e->dev->clock_hz = clock_hz;
     e->dev->account = gpap::mem_account(driver, device);
     e->gpu = g;
     e->mem.gpu = g;
@@ -285,6 +288,9 @@ extern "C" const char *gpap_engine_backend(const gpap_engine *e) {
 }
 extern "C" const char *gpap_engine_device_name(const gpap_engine *e) {
     return e ? e->gpu->device_name() : "";
+}
+extern "C" double gpap_engine_clock_hz(const gpap_engine *e) {
+    return e ? e->dev->clock_hz : 0.0;
 }
 
 /* ------------------------------------------------------------------ reset */
@@ -866,7 +872,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         }
         slice = v;
     }
-    const double hz = e->gpu->has_kernel("clock") ? e->gpu->clock_hz() : 0.0;
+    const double hz = e->dev->clock_hz;
     if (clock_switch == 1 && !(hz > 0.0)) {
         set_error("GPAP_QUEUE_CLOCK=1: %s has no clock a queued launch can stop at",
                   e->gpu->device_name());
@@ -987,7 +993,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     e->queued_call = 1;
     watchdog_ = watchdog;
     /* Launches stop only with the kernels built to (queue_stop, and probe_stop for marks),
-     * which every plug with a clock ships (gpu_api.hpp, clock_hz). */
+     * which every plug with a clock ships (gpu_api.hpp, stated_clock_hz). */
     stop_ = clock_switch != 0 && hz > 0.0 &&
             e->gpu->has_kernel(queue_key(e->fs->shift, wave, true).c_str()) &&
             (!want_marks || e->gpu->has_kernel(probe_key(e->fs->shift, wave, true).c_str()));

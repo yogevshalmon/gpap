@@ -8,8 +8,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #if defined(__linux__) || defined(__APPLE__)
 #include <dlfcn.h>                 /* dladdr, for gpap_build_id */
@@ -40,12 +43,14 @@ const GpuDriver *gpu_driver() {
     return nullptr;
 }
 
-double measure_clock_hz(Gpu *g, double nominal_hz) {
+double check_clock_hz(Gpu *g) {
+    const double hz = g->stated_clock_hz();
+    if (!(hz > 0.0) || !g->has_kernel("clock")) return 0.0;
     const std::string before = get_error();
-    /* A plug's own buffer, not a DevBuf: no engine, and so no ledger, holds the device yet, and
-     * it is freed before the open returns. */
+    /* A plug's own buffer, not a DevBuf: no engine, and so no ledger, holds the device yet
+     * (device_clock_hz), and it is freed before the check returns. */
     GpuMem stamp_buf = 0;
-    if (!g->has_kernel("clock") || g->alloc(16, &stamp_buf) != GPAP_OK) {
+    if (g->alloc(16, &stamp_buf) != GPAP_OK) {
         set_error("%s", before.c_str());
         return 0.0;
     }
@@ -69,53 +74,40 @@ double measure_clock_hz(Gpu *g, double nominal_hz) {
     };
     Stamp a, b;
     bool ok = stamp(&a);          /* warms the kernel: its first launch may load or compile it */
-    double hz = 0.0;
-    if (nominal_hz > 0.0) {
-        /* A clock that counts at a known rate is checked, not measured. Between two stamps'
-         * reads lies at least b.sent - a.back and at most b.back - a.sent, however long either
-         * launch waited for the device (a busy host, another process on the GPU), so a correct
-         * clock is never rejected for a slow launch. A window is conclusive when those bounds
-         * are within a tenth of each other; a wider one is tried again with twice the gap.
-         * Every process that opens the device pays the first gap, which is short: on a quiet
-         * host a stamp takes microseconds. */
-        double gap_s = 0.005;
-        for (int w = 0; ok && w < 6; ++w, gap_s *= 2.0) {
-            ok = stamp(&a);
-            if (!ok) break;
-            std::this_thread::sleep_for(std::chrono::duration<double>(gap_s));
-            ok = stamp(&b);
-            if (!ok) break;
-            const double lo = b.sent - a.back, hi = b.back - a.sent;
-            if (!(lo > 0.0) || hi - lo > 0.1 * lo) continue;
-            const double counted = (double)(b.ticks - a.ticks) / nominal_hz;
-            hz = counted >= 0.99 * lo && counted <= 1.01 * hi ? nominal_hz : 0.0;
-            break;
-        }
-    } else {
-        /* A measured rate is the median of three windows, each timed at the midpoints of its
-         * stamps: a stalled launch moves one stamp's time by half the stall, so one window can
-         * be wrong. Its gap is longer, since its error carries into every deadline. */
-        double rates[3];
-        int n = 0;
-        while (ok && n < 3) {
-            ok = stamp(&a);
-            if (!ok) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            const double t0 = 0.5 * (a.sent + a.back);
-            ok = stamp(&b);
-            const double t1 = 0.5 * (b.sent + b.back);
-            ok = ok && t1 > t0;
-            if (!ok) break;
-            rates[n++] = (double)(b.ticks - a.ticks) / (t1 - t0);
-        }
-        if (ok && n == 3) {
-            std::sort(rates, rates + 3);
-            if (rates[1] > 1e6 && rates[1] < 1e11) hz = rates[1];
-        }
+    double got = 0.0;
+    /* The clock is checked, not measured. Between two stamps' reads lies at least b.sent -
+     * a.back and at most b.back - a.sent, however long either launch waited for the device (a
+     * busy host, another process on the GPU), so a correct clock is never rejected for a slow
+     * launch. A window is conclusive when those bounds are within a tenth of each other; a
+     * wider one is tried again with twice the gap. The first engine on the device pays the
+     * first gap, which is short: on a quiet host a stamp takes microseconds. */
+    double gap_s = 0.005;
+    for (int w = 0; ok && w < 6; ++w, gap_s *= 2.0) {
+        ok = stamp(&a);
+        if (!ok) break;
+        std::this_thread::sleep_for(std::chrono::duration<double>(gap_s));
+        ok = stamp(&b);
+        if (!ok) break;
+        const double lo = b.sent - a.back, hi = b.back - a.sent;
+        if (!(lo > 0.0) || hi - lo > 0.1 * lo) continue;
+        const double counted = (double)(b.ticks - a.ticks) / hz;
+        got = counted >= 0.99 * lo && counted <= 1.01 * hi ? hz : 0.0;
+        break;
     }
     g->free(stamp_buf);
     set_error("%s", before.c_str());
-    return hz;
+    return got;
+}
+
+double device_clock_hz(const GpuDriver *driver, int device, Gpu *g) {
+    /* Never destroyed, so an engine created while the process exits still finds them. */
+    static std::mutex &mu = *new std::mutex();
+    static auto &checked = *new std::map<std::pair<const GpuDriver *, int>, double>();
+    std::lock_guard<std::mutex> lock(mu);
+    const auto key = std::make_pair(driver, device);
+    auto it = checked.find(key);
+    if (it == checked.end()) it = checked.emplace(key, check_clock_hz(g)).first;
+    return it->second;
 }
 
 /* The one allocation path of reserve and reserve_rows. Counted before the plug is asked, so a

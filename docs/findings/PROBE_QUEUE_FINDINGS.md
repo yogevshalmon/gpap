@@ -18,7 +18,7 @@
 > (`check_on_queue`), and each plug's `kernel_timeout` (`cpp/src/gpu_cuda.cpp`,
 > `cpp/src/gpu_opencl.cpp`), the watchdog the rule reads; the stop: `_claim` in `bcp.py`,
 > `gpap_claim` in `bcp.cl`, `QueuedCall::run_jobs`, and the clock check
-> (`measure_clock_hz`, `cpp/src/runtime.cpp`).
+> (`check_clock_hz` and `device_clock_hz`, `cpp/src/runtime.cpp`).
 > **Gated by:** `tests/engine/test_queue.py`, `tests/engine/test_queue_blocks.py`,
 > `tests/engine/test_kernel_table.py` (the two builds).
 > **Record only:** §8, what was looked at and left; §13's first part, the ticks.
@@ -408,7 +408,11 @@ finished prefix, ends the call at the caller's deadline and resumes a watchdog's
 1 s since the third review). Every launch of a call that can stop takes the cap. Each plug
 checks its clock once per device and process, and a clock that does not count at its rate counts
 as none; on OpenCL only NVIDIA's driver (PTX) and devices that are not GPUs (KHR) get one, so
-another vendor's GPU keeps §5's rule.
+another vendor's GPU keeps §5's rule. (Since issue 100, 2026-12-06, a decision with no new
+measurement: the core checks the clock once per backend and device, and only a clock whose rate
+is stated counts, so on OpenCL only NVIDIA's driver gets one. A KHR clock's rate had to be
+measured, three 50 ms windows at the first open, and its error would carry into every deadline;
+PoCL now keeps §5's rule under a budget.)
 
 **Measured (2026-12-05 to 06, a Colab A100-SXM4-40GB, driver 580.82.07, Triton 3.8).** Main
 21d7aa0 against the branch, over the cost campaign's 21 formulas (13 SAT Competition 2024 picks,

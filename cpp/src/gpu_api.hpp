@@ -105,11 +105,15 @@ class Gpu {
      * zero, copy and run; a download returns once `dst` holds what they left. */
     virtual gpap_status run(const char *key, int64_t n0, int64_t n1,
                             std::initializer_list<GpuArg> args) = 0;
-    /* Ticks a second of the clock a queued launch reads before each claim and the "clock"
-     * kernel stamps (issue 94; QueuedCall maps its deadlines onto it); 0 = the device has none,
-     * and then no queued launch stops early. A plug with a clock ships the "clock" kernel and
-     * the queued kernels built to stop (queue_stop, probe_stop) beside the plain ones. */
-    virtual double clock_hz() const { return 0.0; }
+    /* The rate, in ticks a second, at which the device's clock counts by its specification:
+     * the clock a queued launch reads before each claim and the "clock" kernel stamps (issue
+     * 94; QueuedCall maps its deadlines onto it). 0 = none, and then no queued launch stops
+     * early. Only a clock whose rate is stated counts: one whose rate would have to be measured
+     * is none, since the measurement's error would carry into every deadline (issue 100). A
+     * plug with a clock ships the "clock" kernel and the queued kernels built to stop
+     * (queue_stop, probe_stop) beside the plain ones. The core checks that the clock counts at
+     * this rate (device_clock_hz) before it trusts it. */
+    virtual double stated_clock_hz() const { return 0.0; }
 };
 
 /* One GPU library: what can be asked of it without an engine. */
@@ -131,18 +135,22 @@ struct GpuDriver {
  * so one process can open engines on both. NULL, with the error set, for any other value. */
 const GpuDriver *gpu_driver();
 
-/* The ticks a second of `g`'s clock, from stamps of its "clock" kernel (runtime.cpp), which a
- * plug takes once per device and process, when it first opens the device: never inside a
- * call, where the time would count against the call's deadline. The device reads its clock
- * between the host's time before a stamp's launch and after its download, and a window is two
- * stamps. With `nominal_hz` > 0 (a clock that counts at a known rate) the answer is that rate
- * if the clock counts the time between the window's reads, which the host bounds however long
- * a launch waited, else 0; a window whose bounds are too far apart for that is tried again
- * with a longer gap, up to six. With 0 it is the median of three windows' rates, each timed
- * at its stamps' midpoints, if plausible, else 0. 0 means the device has no clock to stop a
- * launch at, which is safe: a clock that does not count where it should would let a launch a
- * watchdog kills run on. Leaves the last error as it found it. */
-double measure_clock_hz(Gpu *g, double nominal_hz);
+/* `g`'s stated clock rate (Gpu::stated_clock_hz) if its clock counts at that rate, else 0,
+ * from stamps of its "clock" kernel (runtime.cpp). The device reads its clock between the
+ * host's time before a stamp's launch and after its download, and a window is two stamps: the
+ * clock passes if it counts the time between the window's reads, which the host bounds however
+ * long a launch waited; a window whose bounds are too far apart for that is tried again with a
+ * longer gap, up to six. 0 means the device has no clock to stop a launch at, which is safe: a
+ * clock that does not count where it should would let a launch a watchdog kills run on.
+ * Leaves the last error as it found it. */
+double check_clock_hz(Gpu *g);
+
+/* The clock of device `device` of `driver`, as check_clock_hz finds it on `g`, a plug just
+ * opened there by gpap_engine_create: checked once per backend, device and process, so only
+ * the first engine on the device pays the check, before it holds a buffer, and never inside a
+ * call, where the time would count against the call's deadline. One answer for every engine
+ * on the device, whatever opened it later. */
+double device_clock_hz(const GpuDriver *driver, int device, Gpu *g);
 
 extern const GpuDriver kCudaDriver;      /* gpu_cuda.cpp */
 extern const GpuDriver kOpenClDriver;    /* gpu_opencl.cpp */

@@ -740,6 +740,7 @@ try:
 except _core.GpapError as err:
     print(json.dumps({"engine": str(err)}))
     sys.exit(0)
+out["clock_hz"] = eng.clock_hz
 t = np.array([[1], [2], [3], [-4], [5]], dtype=np.int32)
 with eng.probe_tuples(t, batch=4) as s:
     out["conflicts"] = s.conflicts().tolist()
@@ -779,8 +780,9 @@ def test_a_device_built_without_a_clock_keeps_the_50_ms_rule():
     clock stamp, so no queued launch stops early, and a call under a watchdog keeps the clock's
     rule (five sets on four rows: four, then one), however short a slice it is given; a call
     that then requires a clock is refused, naming the switch, which only a device without one
-    does. Any other value of the switch refuses the device."""
+    does, and the engine reports no clock. Any other value of the switch refuses the device."""
     got = _five_sets(GPAP_QUEUE_CLOCK="0")
+    assert got.get("clock_hz") == 0.0, got
     assert got.get("conflicts") == [[1]] and got["stats"] == [2, 5], got
     assert "GPAP_QUEUE_CLOCK=1" in got["required"], got
     bad = _five_sets(GPAP_QUEUE_CLOCK="bogus")
@@ -788,14 +790,16 @@ def test_a_device_built_without_a_clock_keeps_the_50_ms_rule():
 
 
 @opencl
-def test_pocl_stops_on_its_kernel_clock():
-    """PoCL reads cl_khr_kernel_clock at device scope, so the plug compiles bcp.cl with it and
-    measures its rate: a slice of 0 under a watchdog runs one set a launch, five launches for
-    five sets, and a call that requires the stop runs. A rate the plug did not trust would leave
-    the device without a clock, and both would fail."""
+def test_pocl_has_no_clock_and_keeps_the_50_ms_rule():
+    """PoCL's CPU device has a kernel clock (cl_khr_kernel_clock), but OpenCL does not state its
+    rate, and gpap uses a clock only where the rate is stated (issue 100). So the plug compiles
+    bcp.cl without one: the engine reports no clock, a call under a watchdog keeps the clock's
+    rule however short a slice it is given (five sets on four rows: four, then one), and a call
+    that requires a clock is refused. Fails if PoCL gets a clock again."""
     probe = _five_sets()
     if "PoCL" not in _engine("opencl", _core.Formula.from_clauses(2, [[1, 2]])).device_name:
         pytest.skip("needs PoCL")
-    assert probe.get("conflicts") == [[1]] and probe["stats"] == [5, 5], probe
-    assert probe["required"] == "", probe
+    assert probe.get("clock_hz") == 0.0, probe
+    assert probe.get("conflicts") == [[1]] and probe["stats"] == [2, 5], probe
+    assert "GPAP_QUEUE_CLOCK=1" in probe["required"], probe
 

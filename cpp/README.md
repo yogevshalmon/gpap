@@ -49,7 +49,9 @@ with a plug per GPU library. `GPAP_BACKEND` chooses when an engine is created:
   run time it opens `libOpenCL.so.1`, on any OpenCL device, with or without the NVIDIA driver.
   See [docs/OPENCL.md](../docs/OPENCL.md).
 
-`gpap_backend()`, `gpap_engine_backend(e)` and `gpap_engine_device_name(e)` say which is in use.
+`gpap_backend()`, `gpap_engine_backend(e)` and `gpap_engine_device_name(e)` say which is in use,
+and `gpap_engine_clock_hz(e)` whether the engine's queued launches can stop at a deadline: only
+where the device has a clock whose rate is stated (CUDA, and NVIDIA's OpenCL driver).
 
 ## Tier 1 — the whole API for the normal case
 

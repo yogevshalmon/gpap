@@ -585,6 +585,38 @@ def test_info_does_not_call_the_cuda_gpu_the_device_on_opencl(monkeypatch, capsy
     assert any(ln.startswith("device:") for ln in capsys.readouterr().out.splitlines())
 
 
+@pytest.mark.gpu
+def test_info_says_whether_queued_launches_can_stop(monkeypatch, capsys):
+    """`gpap info` says whether the engine's queued launches stop at their deadline, which only
+    a device with a clock gpap reads allows (issue 100): its one "queued launches" line agrees
+    with `Engine.clock_hz` on each backend this machine has, and names $GPAP_QUEUE_CLOCK=0,
+    which makes every call run as without a clock, where that is set."""
+    import gpap.cli as _cli
+    from gpap.engine import _core
+
+    def line():
+        _cli._cmd_info(None)
+        got = [ln for ln in capsys.readouterr().out.splitlines()
+               if ln.startswith("queued launches:")]
+        assert len(got) == 1, got
+        return got[0]
+
+    monkeypatch.delenv("GPAP_QUEUE_CLOCK", raising=False)
+    for backend in ("cuda", "opencl"):
+        monkeypatch.setenv("GPAP_BACKEND", backend)
+        try:
+            eng = _core.Engine(_core.Formula.from_clauses(2, [[1, 2]]))
+        except _core.GpapError:
+            continue                                   # no device on this backend here
+        want = ("queued launches: stop at their deadline" if eng.clock_hz > 0
+                else "queued launches: cannot stop at a deadline")
+        got = line()
+        assert got.startswith(want) and "GPAP_QUEUE_CLOCK" not in got, (backend, got)
+    monkeypatch.setenv("GPAP_BACKEND", "cuda")
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
+    assert "GPAP_QUEUE_CLOCK=0" in line()
+
+
 def test_sampling_commands_refuse_the_opencl_backend_up_front(monkeypatch, tmp_path):
     """`gpap sample` and `gpap bench` run the trajectory kernel, which only the cuda backend
     ships: under `GPAP_BACKEND=opencl` both stop before converting, preprocessing or mining

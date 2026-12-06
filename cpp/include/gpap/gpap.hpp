@@ -172,6 +172,8 @@ class Engine {
     /** The GPU library this engine runs on ("cuda" | "opencl") and its device. */
     std::string backend() const { return gpap_engine_backend(h_); }
     std::string device_name() const { return gpap_engine_device_name(h_); }
+    /** Ticks a second of the clock its queued launches stop at; 0 = none (gpap_engine_clock_hz). */
+    double clock_hz() const { return gpap_engine_clock_hz(h_); }
     std::int32_t shift() const { return gpap_engine_shift(h_); }
     std::int32_t k() const { return gpap_engine_k(h_); }
     std::int32_t num_vars() const { return gpap_engine_num_vars(h_); }
