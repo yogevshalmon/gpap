@@ -548,6 +548,9 @@ def test_an_unknown_backend_is_an_error():
 #: `__kernel GPAP_WAVE_GROUP` and `void gpap_x(` on the next line. Group 1 holds the group-size
 #: attribute where there is one, group 2 the function's name.
 _WRITTEN_OUT = r"^__kernel (GPAP_WAVE_GROUP\s+)?void (gpap_\w+)\("
+#: A macro that defines kernels, `GPAP_QUEUE_KERNEL(NAME, SHIFT, STOP)` and the like: group 1 its
+#: name, group 2 its continued lines.
+_KERNEL_MACRO = r"^#define (GPAP_\w+_KERNEL)\(NAME, SHIFT(?:, STOP)?\)((?:.*\\\n)+.*)$"
 
 def test_the_kernel_list_matches_bcp_cl():
     """Every kernel key the OpenCL plug lists is defined in bcp.cl under the name the plug
@@ -571,7 +574,8 @@ def _row_marks_in_the_plug(plug: str) -> dict:
                                    plug)}
     table = plug[plug.index("kSpecs[] = {"):plug.index("constexpr size_t kGroup")]
     return {m.group(1): consts[m.group(2)]
-            for m in re.finditer(r'\{"([a-z0-9_.]+)",\s*\w+,\s*\w+,\s*(k\w+Rows)\}', table)}
+            for m in re.finditer(r'\{"([a-z0-9_.]+)",\s*\w+,\s*\w+,\s*(k\w+Rows)(?:,\s*true)?\}',
+                                 table)}
 
 
 def _row_params_in_bcp_cl(src: str) -> dict:
@@ -623,8 +627,7 @@ def _row_params_in_bcp_cl(src: str) -> dict:
         body_end = src.index("\n}\n", after)
         out[m.group(2)] = describe(params, src[after:body_end])
     macros = {}
-    for m in re.finditer(r"^#define (GPAP_\w+_KERNEL)\(NAME, SHIFT\)((?:.*\\\n)+.*)$", src,
-                         re.M):
+    for m in re.finditer(_KERNEL_MACRO, src, re.M):
         text = m.group(2)
         params, after = params_after(text, text.index("NAME(") + len("NAME("))
         macros[m.group(1)] = describe(params, text[after:])
@@ -699,8 +702,7 @@ def _declared_groups(src: str) -> dict:
     written out and for the ones a kernel macro defines (in its text before `NAME(`)."""
     out = {m.group(2): bool(m.group(1)) for m in re.finditer(_WRITTEN_OUT, src, re.M)}
     macros = {m.group(1): "GPAP_WAVE_GROUP" in m.group(2).split("NAME(")[0]
-              for m in re.finditer(r"^#define (GPAP_\w+_KERNEL)\(NAME, SHIFT\)((?:.*\\\n)+.*)$",
-                                   src, re.M)}
+              for m in re.finditer(_KERNEL_MACRO, src, re.M)}
     for m in re.finditer(r"^(GPAP_\w+_KERNEL)\((gpap_\w+),", src, re.M):
         out[m.group(2)] = macros[m.group(1)]
     return out

@@ -526,7 +526,9 @@ waited for the block (`test_a_budget_splits_no_block`). Data: `rebase_a100/`, `r
   `ak128` 0.76. A launch keeps states only where a row takes 32 of its probes (§7,
   "Eligibility"), and the clock's launches rarely hold that many. Open: a stop inside the kernel
   (issue 94) would let such a device take long launches again (2026-12-06: it does where the
-  device has a clock, a block a launch in slices of 0.25 s; not re-measured on a watchdog GPU,
+  device has a clock, a block a launch in slices. On this 4080, kept states ran 1.02 times the
+  clock's rule in 0.25 s slices and 1.19 in 1 s slices, the default since: `Nb44T6` 2.42 s
+  against 8.75 s, as fast as a block a launch; `ak128` needs 2 s slices.
   [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §14).
 
 ## 9. On OpenCL: the fold on the queue (2026-12-04)

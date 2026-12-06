@@ -55,7 +55,10 @@ again before relying on it, or before calling the direction closed.
   take full launches too: budgeted sweeps 1.05× main on CUDA and 1.07× on OpenCL (A100),
   up to 2.2× and 2.6× on deep formulas; a watchdog's 0.25 s slices 1.05×; identical answers.
   A budget timed from each row's start fails (rows start in waves). The fastest formulas' short
-  calls lose up to 6%. [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §14
+  calls lost up to 6% until a launch with no deadline got a build without the check, main's
+  machine code (2026-12-06). The fixpoint's kept states need slices of 1 s, not 0.25 s: 1.19×
+  the clock's rule on a laptop's watchdog GPU against 1.02×.
+  [PROBE_QUEUE_FINDINGS.md](PROBE_QUEUE_FINDINGS.md) §14
 - **OpenCL holds the row state in pieces (2026-11-26, again on the full-block queue
   2026-12-02).** A device caps one buffer (NVIDIA: a quarter of the card), which set OpenCL's
   batch on big formulas; the packed words and the trail now span up to 16 buffers of whole

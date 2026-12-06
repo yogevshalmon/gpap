@@ -19,7 +19,8 @@
 > `cpp/src/gpu_opencl.cpp`), the watchdog the rule reads; the stop: `_claim` in `bcp.py`,
 > `gpap_claim` in `bcp.cl`, `QueuedCall::run_jobs`, and the clock check
 > (`measure_clock_hz`, `cpp/src/runtime.cpp`).
-> **Gated by:** `tests/engine/test_queue.py`, `tests/engine/test_queue_blocks.py`.
+> **Gated by:** `tests/engine/test_queue.py`, `tests/engine/test_queue_blocks.py`,
+> `tests/engine/test_kernel_table.py` (the two builds).
 > **Record only:** §8, what was looked at and left; §13's first part, the ticks.
 
 The design is in [ENGINE.md](../ENGINE.md) §6b. Data, drivers and logs:
@@ -401,12 +402,13 @@ and ops; two more registers, no spills.
 first set and a deadline in device ticks. Before each set a row reads the clock, reduced over
 the warp's lanes in Triton so the whole warp takes one branch; past the deadline it may take
 only the launch's first set, by a compare-and-swap one row alone can win, so a launch finishes
-at least one set. The host maps the deadline from one stamp per call, reads the counter back as
-the finished prefix, ends the call at the caller's deadline and resumes a watchdog's slice
-(0.25 s). Every launch of a call that can stop takes the cap. Each plug checks its clock once
-per device and process, and a clock that does not count at its rate counts as none; on OpenCL
-only NVIDIA's driver (PTX) and devices that are not GPUs (KHR) get one, so another vendor's GPU
-keeps §5's rule.
+at least one set. The host maps the deadline from one stamp per call (a stamp per launch since
+the PR's second review: the device clock drifts from the host's), reads the counter back as the
+finished prefix, ends the call at the caller's deadline and resumes a watchdog's slice (0.25 s;
+1 s since the third review). Every launch of a call that can stop takes the cap. Each plug
+checks its clock once per device and process, and a clock that does not count at its rate counts
+as none; on OpenCL only NVIDIA's driver (PTX) and devices that are not GPUs (KHR) get one, so
+another vendor's GPU keeps §5's rule.
 
 **Measured (2026-12-05 to 06, a Colab A100-SXM4-40GB, driver 580.82.07, Triton 3.8).** Main
 21d7aa0 against the branch, over the cost campaign's 21 formulas (13 SAT Competition 2024 picks,
@@ -421,13 +423,15 @@ keeps §5's rule.
   that stopped short found exactly the conflicts an unbudgeted sweep of its prefix finds.
 - A watchdog emulated (`GPAP_QUEUE_WATCHDOG=1`, no budget, 2^20 tuples, widths 1 and 2, the 12
   smallest formulas): slices of 0.05, 0.25 and 1 s ran 1.010, 1.048 and 1.033 times main's
-  clock rule (`rook-42-0-1` 1.36 at 0.25 s). The slice stays 0.25 s.
+  clock rule (`rook-42-0-1` 1.36 at 0.25 s). The slice stays 0.25 s (raised to 1 s by the third
+  review, for the fixpoint's kept states: below).
 - Calls with no deadline launch as on main (the same launches, ops and answers in every cell):
   0.991 times main over 105 cells, 0.996 over the 56 calls of 0.1 s or more (0.970 at worst).
   Run again with both orders on the four fastest formulas (four rounds), the probes cost 2% on
   average and 6% at worst (`epfl_voter` at width 3, 28 ms calls); budgeted OpenCL sweeps there
   ran 0.978 (0.952 to 1.028). The claim's new code costs on the shortest calls of the fastest
-  formulas, though it reads no clock without a deadline.
+  formulas, though it reads no clock without a deadline (the third review gives such calls a
+  build without the check, main's machine code: below).
 - `gpap mine` at its defaults (10 s, 200k tuples a width, widths 1 and 2; two seeds, CUDA):
   the same clauses on all 42 runs, since the tuple budget binds first. The clock check at
   device open cost a median 24 ms a run, with a 20 ms gap between its stamps then; the gap is
@@ -457,6 +461,36 @@ fails after `test_queue.py` in one process, on main as on the branch: calls on i
 deadlines of 25 ms then pass before the first block. Alone, or after its own file, it passes;
 on the laptop's 4080 it passes after `test_queue.py` too.
 
+**The third review (2026-12-06, the laptop's RTX 4080 under WSL, driver 596.58, and the kernel
+tables).**
+- *Two builds of each queued kernel (issue 99).* A launch with no deadline runs a build without
+  the check (`STOP` 0 in `_claim`), and a launch with one the build that stops. Compared with
+  cuobjdump, the eight plain queue and probe kernels are main 21d7aa0's machine code,
+  instruction for instruction, and the eight that stop are this branch's before the split
+  (1b61a6e), for sm_80 and sm_89: calls with no deadline pay nothing for the stop, and calls
+  with one pay what they paid above. On the 4080 with the watchdog off (`GPAP_QUEUE_WATCHDOG=0`),
+  the 12 smallest formulas, 2^20 tuples, widths 1 and 2, six runs a cell in both orders: 1.002
+  times main (medians; 0.94 to 1.12 a cell, the spread of 10 to 70 ms calls on this laptop),
+  the same conflicts and the same launches a call.
+- *The watchdog's slice, now 1 s.* The fixpoint's kept states need long launches
+  ([FIXPOINT_FINDINGS.md](FIXPOINT_FINDINGS.md) §8: a launch keeps states only where a row takes
+  32 of its probes). On that section's 16 formulas, with kept states, 0.25 s slices ran 1.02
+  times the clock's rule and 1 s slices 1.19 (geometric means over the calls of a second or
+  more; the same failed lists and roots). `Nb44T6` took 6.84 s in 0.25 s slices, 2.42 s in 1 s
+  slices, 8.75 s on the clock's rule and 2.48 s a block a launch; `bvsub` 3.30, 2.43 and 3.56 s;
+  `T105` 20.70, 20.44 and 28.16 s. `g2-ak128` needs 2 s slices (11.77 s, against 17.13 s at
+  1 s). Without kept states the slice changes nothing (1.027 times the rule either way). The
+  slice is half of Windows' 2 s TDR.
+- *Probe sweeps on the 4080's watchdog in 1 s slices*, no budget, the 12 smallest formulas:
+  1.002 (one run) and 1.019 (three runs) times main's clock rule, the same conflicts. On the two
+  deep formulas launches averaged 0.42 to 0.98 s, none was killed, and the clock ran 1.09 and
+  1.49 times its own clock rule on `1-ZC-1024-K-117` (widths 1 and 2), 1.05 and 1.13 on
+  `hwmcc17miters-xits-iso-oski15a08b00s`.
+- *Is this laptop's watchdog enforced?* The device reports one. Fixpoint runs with
+  `GPAP_QUEUE_WATCHDOG=0` (FIXPOINT_FINDINGS.md §8) had launches of 2.4 to 5.5 s on average and
+  none was killed; that proves nothing for other machines, so the default keeps the slice.
+
 (`$GPAP_RESULTS/stop94_20261204`: `README.md` the spike, `cost/` the check's cost, `ab/` this
-A/B: `analyze.py`, `out/` with the JSON lines, the suites' logs and the mining runs.)
+A/B: `analyze.py`, `out/` with the JSON lines, the suites' logs and the mining runs;
+`local4080/` the 4080's runs: `run4080.sh`, `deep.sh`, `fixpoint.sh` and `review3.sh`.)
 

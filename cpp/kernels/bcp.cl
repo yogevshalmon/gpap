@@ -644,7 +644,8 @@ long gpap_now(void)
  * a long deadline on the device clock, none at 0 or below, which every row reads once. Past
  * the deadline a row may take only the launch's first job, by a compare-and-swap that one row
  * alone can win, so a launch finishes at least one job, and the jobs it finished are
- * [start, min(counter, n_jobs)). */
+ * [start, min(counter, n_jobs)). A plain build (STOP 0, issue 99) reads no header and passes
+ * no deadline, so its claims fold to the bare atomic_inc they were before the stop. */
 int gpap_claim(volatile __global int *next, const int start, const long deadline)
 {
 #ifdef GPAP_HAS_CLOCK
@@ -743,7 +744,7 @@ void gpap_queue_scalar_row(__global const long *prm, const gpap_rows *st, const 
                            __global const uint *init, __global const uint *ab_init,
                            const gpap_rows *trail, volatile __global int *next,
                            __global char *conf, __global int *impl, __global long *rowsum,
-                           const int SHIFT)
+                           const int SHIFT, const int STOP)
 {
     const long k = (long)get_global_id(0);
     if (k >= prm[GPAP_PRM_N0]) return;
@@ -756,8 +757,8 @@ void gpap_queue_scalar_row(__global const long *prm, const gpap_rows *st, const 
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
-    const int start = next[1];
-    const long deadline = ((volatile __global long *)next)[1];
+    const int start = STOP ? next[1] : 0;
+    const long deadline = STOP ? ((volatile __global long *)next)[1] : 0;
 
     long sum_ops = 0, sum_props = 0, sum_decs = 0;
     for (;;) {
@@ -793,7 +794,7 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
                          const gpap_rows *trail, volatile __global int *next,
                          __global char *conf, __global int *impl, __global long *rowsum,
                          volatile __local int *sh, __local int *seg_s, __local int *seg_e,
-                         __local uint *seg_neg, const int SHIFT)
+                         __local uint *seg_neg, const int SHIFT, const int STOP)
 {
     const int W = GPAP_WAVE_W;
     const int lane = (int)get_local_id(0);
@@ -808,8 +809,8 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
-    const int start = next[1];
-    const long deadline = ((volatile __global long *)next)[1];
+    const int start = STOP ? next[1] : 0;
+    const long deadline = STOP ? ((volatile __global long *)next)[1] : 0;
 
     long sum_ops = 0, sum_props = 0, sum_decs = 0;  /* lane 0's */
     int decided = 0;
@@ -851,7 +852,7 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
     }
 }
 
-#define GPAP_QUEUE_KERNEL(NAME, SHIFT)                                                        \
+#define GPAP_QUEUE_KERNEL(NAME, SHIFT, STOP)                                                  \
     __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
                        __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
@@ -862,10 +863,10 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
         GPAP_STATE_ROWS                                                                       \
         gpap_queue_scalar_row(prm, &st, &ab, dec, occ_off, occ_mid, occ_cls, init, ab_init,  \
                               &trail, (volatile __global int *)next, conf, impl, rowsum,     \
-                              SHIFT);                                                        \
+                              SHIFT, STOP);                                                  \
     }
 
-#define GPAP_QUEUE_WAVE_KERNEL(NAME, SHIFT)                                                   \
+#define GPAP_QUEUE_WAVE_KERNEL(NAME, SHIFT, STOP)                                             \
     __kernel GPAP_WAVE_GROUP                                                                  \
     void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),            \
                        __global const int *dec, __global const int *occ_off,                 \
@@ -881,13 +882,21 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
         GPAP_STATE_ROWS                                                                       \
         gpap_queue_wave_row(prm, &st, &ab, dec, occ_off, occ_mid, occ_cls, init, ab_init,    \
                             &trail, (volatile __global int *)next, conf, impl, rowsum, sh,   \
-                            seg_s, seg_e, seg_neg, SHIFT);                                   \
+                            seg_s, seg_e, seg_neg, SHIFT, STOP);                             \
     }
 
-GPAP_QUEUE_KERNEL(gpap_queue_s16_w0, 16)
-GPAP_QUEUE_KERNEL(gpap_queue_s8_w0, 8)
-GPAP_QUEUE_WAVE_KERNEL(gpap_queue_s16_w1, 16)
-GPAP_QUEUE_WAVE_KERNEL(gpap_queue_s8_w1, 8)
+/* Each in two builds, as bcp.py's (_claim): the plain one for a launch with no deadline, whose
+ * claims fold to a bare atomic_inc, and, where the device has a clock, the one that stops. */
+GPAP_QUEUE_KERNEL(gpap_queue_s16_w0, 16, 0)
+GPAP_QUEUE_KERNEL(gpap_queue_s8_w0, 8, 0)
+GPAP_QUEUE_WAVE_KERNEL(gpap_queue_s16_w1, 16, 0)
+GPAP_QUEUE_WAVE_KERNEL(gpap_queue_s8_w1, 8, 0)
+#ifdef GPAP_HAS_CLOCK
+GPAP_QUEUE_KERNEL(gpap_queue_stop_s16_w0, 16, 1)
+GPAP_QUEUE_KERNEL(gpap_queue_stop_s8_w0, 8, 1)
+GPAP_QUEUE_WAVE_KERNEL(gpap_queue_stop_s16_w1, 16, 1)
+GPAP_QUEUE_WAVE_KERNEL(gpap_queue_stop_s8_w1, 8, 1)
+#endif
 
 /* ------------------------------------------------------------------ the fixpoint's probes */
 
@@ -952,7 +961,7 @@ void gpap_probe_scalar_row(__global const long *prm, const gpap_rows *st, const 
                            __global const uint *init, __global const uint *ab_init,
                            const gpap_rows *trail, volatile __global int *next,
                            __global char *verdict, __global long *rowsum, __global int *marks,
-                           const int SHIFT)
+                           const int SHIFT, const int STOP)
 {
     const long k = (long)get_global_id(0);
     if (k >= prm[GPAP_PRM_N0]) return;
@@ -970,8 +979,8 @@ void gpap_probe_scalar_row(__global const long *prm, const gpap_rows *st, const 
     gpap_trail t = {0, 0, 0, 0};                    /* the kept state: its trail and head */
     int taken = 0;                                  /* probes on it; 0 = at the baseline */
     gpap_budget b = {1, 0, 0};
-    const int start = next[1];
-    const long deadline = ((volatile __global long *)next)[1];
+    const int start = STOP ? next[1] : 0;
+    const long deadline = STOP ? ((volatile __global long *)next)[1] : 0;
     for (;;) {
         const int job = gpap_claim(next, start, deadline);
         if (job >= n_jobs) break;
@@ -1049,7 +1058,7 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
                          const gpap_rows *trail, volatile __global int *next,
                          __global char *verdict, __global long *rowsum, __global int *marks,
                          volatile __local int *sh, __local int *seg_s, __local int *seg_e,
-                         __local uint *seg_neg, const int SHIFT)
+                         __local uint *seg_neg, const int SHIFT, const int STOP)
 {
     const int W = GPAP_WAVE_W;
     const int lane = (int)get_local_id(0);
@@ -1068,8 +1077,8 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
     long sum_ops = 0, sum_props = 0, sum_run = 0;  /* lane 0's */
     int head = 0, tail = 0, taken = 0;              /* the kept state, alike in every lane */
     gpap_budget b = {1, 0, 0};
-    const int start = next[1];
-    const long deadline = ((volatile __global long *)next)[1];
+    const int start = STOP ? next[1] : 0;
+    const long deadline = STOP ? ((volatile __global long *)next)[1] : 0;
     for (;;) {
         if (lane == 0) {
             const int job = gpap_claim(next, start, deadline);
@@ -1158,7 +1167,7 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
     }
 }
 
-#define GPAP_PROBE_KERNEL(NAME, SHIFT)                                                        \
+#define GPAP_PROBE_KERNEL(NAME, SHIFT, STOP)                                                  \
     __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
                        __global const int *lits, __global const int *occ_off,                \
                        __global const int *occ_mid, __global const int *occ_cls,             \
@@ -1169,10 +1178,10 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
         GPAP_STATE_ROWS                                                                       \
         gpap_probe_scalar_row(prm, &st, &ab, lits, occ_off, occ_mid, occ_cls, init, ab_init, \
                               &trail, (volatile __global int *)next, verdict, rowsum, marks, \
-                              SHIFT);                                                        \
+                              SHIFT, STOP);                                                  \
     }
 
-#define GPAP_PROBE_WAVE_KERNEL(NAME, SHIFT)                                                   \
+#define GPAP_PROBE_WAVE_KERNEL(NAME, SHIFT, STOP)                                             \
     __kernel GPAP_WAVE_GROUP                                                                  \
     void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),            \
                        __global const int *lits, __global const int *occ_off,                \
@@ -1188,13 +1197,19 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
         GPAP_STATE_ROWS                                                                       \
         gpap_probe_wave_row(prm, &st, &ab, lits, occ_off, occ_mid, occ_cls, init, ab_init,   \
                             &trail, (volatile __global int *)next, verdict, rowsum, marks,   \
-                            sh, seg_s, seg_e, seg_neg, SHIFT);                               \
+                            sh, seg_s, seg_e, seg_neg, SHIFT, STOP);                         \
     }
 
-GPAP_PROBE_KERNEL(gpap_probe_s16_w0, 16)
-GPAP_PROBE_KERNEL(gpap_probe_s8_w0, 8)
-GPAP_PROBE_WAVE_KERNEL(gpap_probe_s16_w1, 16)
-GPAP_PROBE_WAVE_KERNEL(gpap_probe_s8_w1, 8)
+GPAP_PROBE_KERNEL(gpap_probe_s16_w0, 16, 0)
+GPAP_PROBE_KERNEL(gpap_probe_s8_w0, 8, 0)
+GPAP_PROBE_WAVE_KERNEL(gpap_probe_s16_w1, 16, 0)
+GPAP_PROBE_WAVE_KERNEL(gpap_probe_s8_w1, 8, 0)
+#ifdef GPAP_HAS_CLOCK
+GPAP_PROBE_KERNEL(gpap_probe_stop_s16_w0, 16, 1)
+GPAP_PROBE_KERNEL(gpap_probe_stop_s8_w0, 8, 1)
+GPAP_PROBE_WAVE_KERNEL(gpap_probe_stop_s16_w1, 16, 1)
+GPAP_PROBE_WAVE_KERNEL(gpap_probe_stop_s8_w1, 8, 1)
+#endif
 
 /* bcp.py::_bcp_rebase_kernel: after a fold (QueuedCall::fold) move row k from the old baseline
  * to the new one, `init` and `ab_init`, by the queue's restore run with the fold's trail: the

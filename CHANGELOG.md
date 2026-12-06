@@ -22,13 +22,14 @@ change does not.
   devices with `cl_khr_kernel_clock` (issue 94). So a call
   with a `seconds` budget, mining at its default budget among them, and every call on a GPU
   whose kernel watchdog kills long launches (CUDA's report, NVIDIA's OpenCL extension) take full
-  launches too. A budget ends a call within a set of
-  its deadline, with the sets that finished; on a watchdog GPU a launch runs for a slice
-  (0.25 s) and the next resumes it. Same results. A call whose launches cannot stop (another
-  vendor's OpenCL GPU, which also counts as having a watchdog, or `GPAP_QUEUE_CLOCK=0`) keeps
-  the 50 ms rule. On an A100, sweeps under a 1 s budget ran 1.05 (CUDA) and 1.07 (OpenCL) times
-  as fast (geometric means over 21 formulas), up to 2.2 and 2.6 times on formulas with deep
-  sets; the shortest calls on the fastest formulas lose up to 6%
+  launches too. A budget ends a call within a set of its deadline, with the sets that
+  finished; on a watchdog GPU a launch runs for a slice (1 s, half of Windows' 2 s TDR) and the
+  next resumes it. Same results. A call whose launches cannot stop (another vendor's OpenCL GPU,
+  which also counts as having a watchdog, or `GPAP_QUEUE_CLOCK=0`) keeps the 50 ms rule. Each
+  queued kernel is built twice, and a launch with no deadline runs the plain build, whose
+  machine code is the kernel's before the stop, so calls with no deadline pay nothing for it
+  (issue 99). On an A100, sweeps under a 1 s budget ran 1.05 (CUDA) and 1.07 (OpenCL) times as
+  fast (geometric means over 21 formulas), up to 2.2 and 2.6 times on formulas with deep sets
   ([docs/findings/PROBE_QUEUE_FINDINGS.md](docs/findings/PROBE_QUEUE_FINDINGS.md) §14). `GPAP_QUEUE_WATCHDOG=0|1` overrides
   what the device reports, `GPAP_QUEUE_CLOCK=0|1` whether it has a clock (0 also compiles the
   OpenCL kernels without one, for the whole process), and `GPAP_QUEUE_SLICE` sets the slice; a

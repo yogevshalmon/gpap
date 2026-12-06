@@ -284,22 +284,24 @@ class QueuedCall {
     bool can_mark() const { return rows_ > 0 && mark_ver_ > 0; }
 
   private:
-    /* The launches of one `launch` or `launch_probes` over `n` staged jobs: `run` runs the
-     * call's kernel once, and the kernel reads its header from the counter buffer (bcp.py,
-     * _claim). Each launch gets the earlier of `call_at`, the caller's deadline in host seconds
-     * (+infinity for none), and, under a watchdog, its slice; where the call can stop that
-     * deadline goes on the device's clock and the counter comes back as the prefix finished, and
-     * where it cannot, or no deadline applies, the header is zero and the launch runs every job.
+    /* The launches of one `launch` or `launch_probes` over `n` staged jobs: `run(stop)` runs
+     * the call's kernel once, the build that stops at its header's deadline or the plain one
+     * (bcp.py, _claim). Each launch gets the earlier of `call_at`, the caller's deadline in host
+     * seconds (+infinity for none), and, under a watchdog, its slice; where the call can stop
+     * that deadline goes on the device's clock, the build that stops runs, and the counter comes
+     * back as the prefix finished, and where it cannot, or no deadline applies, the header is
+     * zero and the plain build runs every job.
      * A slice's stop is resumed from the prefix on the same staged jobs; the caller's ends the
      * call. Each launch's row sums are added into `sums` (three per row). */
-    gpap_status run_jobs(int64_t n, double call_at, const std::function<gpap_status()> &run,
+    gpap_status run_jobs(int64_t n, double call_at, const std::function<gpap_status(bool)> &run,
                          std::vector<int64_t> *sums, int64_t *done_out);
     /* A stamp of the device clock (the "clock" kernel), taken before every launch with a
      * deadline: c0_ ticks at t0_, the host's seconds once it holds them. A deadline maps to
      * c0_ + (deadline - t0_) * hz_, which lands early by at most the stamp's latency. A stamp a
-     * launch, not one a call: the device's clock may follow the wall clock, which can be
-     * stepped, and a rate a little off adds up, so the two clocks are tied over one launch, a
-     * slice at most on a watchdog device, never over a call of many. */
+     * launch, not one a call: the device's clock runs on its own once set (`%globaltimer` from
+     * the host's wall clock when the device was attached, and never moved after), so it drifts
+     * from the host's steady clock, and a rate a little off adds up. Tied by a stamp, the two
+     * part over one launch, a slice at most on a watchdog device, never over a call of many. */
     gpap_status stamp();
 
     gpap_engine *e_;

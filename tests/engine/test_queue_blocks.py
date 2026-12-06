@@ -102,10 +102,12 @@ def test_a_call_that_can_stop_takes_the_cap_whatever_its_deadline(budget, watchd
     assert _blocks(*works) == [CAP, CAP, CAP]
 
 
-def test_a_watchdogs_slice_stays_well_under_the_shortest_common_watchdog():
+def test_a_watchdogs_slice_is_at_most_half_the_shortest_common_watchdog():
     """Where launches stop themselves, a watchdog's launch runs for a slice and the next one
-    resumes it. The slice stays well under the shortest common watchdog, Windows' 2 s TDR."""
-    assert 0 < _constants()[2] <= 0.5
+    resumes it. A row stops only between sets, so the sets running when the slice ends finish
+    after it: the slice is at most half the shortest common watchdog, Windows' 2 s TDR, which
+    leaves them as long again."""
+    assert 0 < _constants()[2] <= 1.0
 
 
 @pytest.mark.parametrize("budget, watchdog", [(10.0, 0), (INF, 1), (10.0, 1)])

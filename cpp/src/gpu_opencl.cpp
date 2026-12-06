@@ -23,7 +23,8 @@
  *   * THE DEVICE CLOCK a queued launch stops at (bcp.cl, "the device clock"): bcp.cl is compiled
  *     with the one clock the device has, NVIDIA's (inline PTX) or cl_khr_kernel_clock's at
  *     device scope, or none, and a device whose compiler refuses its clock runs without one.
- *     The stamp kernel "clock" exists only where a clock does, and clock_hz() says its rate. */
+ *     The stamp kernel "clock", and the queued kernels built to stop (queue_stop, probe_stop),
+ *     exist only where a clock does, and clock_hz() says its rate. */
 #include "gpap_internal.hpp"
 
 #include <algorithm>
@@ -221,6 +222,7 @@ struct ClSpec {
     Shape shape;
     int chunk;
     uint32_t rows;                       /* its row-buffer arguments (rows_at) */
+    bool clocked = false;                /* compiled only with a clock (bcp.cl, GPAP_HAS_CLOCK) */
 };
 constexpr ClSpec kSpecs[] = {
     {"fixpoint.s16.w0", ROWS, 1, kFixRows},
@@ -239,8 +241,16 @@ constexpr ClSpec kSpecs[] = {
     {"probe.s8.w0", ROWS, 1, kQueueRows},
     {"probe.s16.w1", LANES, kWaveW, kQueueRows},
     {"probe.s8.w1", LANES, kWaveW, kQueueRows},
+    {"queue_stop.s16.w0", ROWS, 1, kQueueRows, true},
+    {"queue_stop.s8.w0", ROWS, 1, kQueueRows, true},
+    {"queue_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
+    {"queue_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
+    {"probe_stop.s16.w0", ROWS, 1, kQueueRows, true},
+    {"probe_stop.s8.w0", ROWS, 1, kQueueRows, true},
+    {"probe_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
+    {"probe_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
     {"rebase", LANES, kWaveW, kRebaseRows},
-    {"clock", ROWS, 1, kNoRows},
+    {"clock", ROWS, 1, kNoRows, true},
     {"bcast_rows", GRID, 4, kFirstRows},
     {"fill_i8", ROWS, 1, kNoRows},
     {"complete_mask", ROWS, 1, kFirstRows},
@@ -716,12 +726,12 @@ class OpenClGpu final : public Gpu {
     }
 
     /* A WAVE kernel needs work groups of kWaveW items: a device that cannot form one does not
-     * have it, and the engine then dispatches scalar. The clock stamp exists only where bcp.cl
-     * was compiled with a clock. */
+     * have it, and the engine then dispatches scalar. The clock stamp and the queued kernels
+     * built to stop exist only where bcp.cl was compiled with a clock. */
     bool has_kernel(const char *key) const override {
         const ClSpec *s = find_spec(key);
-        if (s && std::strcmp(key, "clock") == 0) return d_->clock != ClClock::NONE;
-        return s && !(s->shape == LANES && (size_t)s->chunk > d_->max_group);
+        if (!s || (s->clocked && d_->clock == ClClock::NONE)) return false;
+        return !(s->shape == LANES && (size_t)s->chunk > d_->max_group);
     }
 
     double clock_hz() const override { return d_->clock_hz; }
@@ -901,6 +911,11 @@ class OpenClGpu final : public Gpu {
             set_error("kernel '%s' is not part of the opencl backend, which ships the fixpoint "
                       "kernels and the support kernels (no sampling trajectory). Use "
                       "GPAP_BACKEND=cuda for it", key);
+            return GPAP_ERR_KERNEL;
+        }
+        if (spec->clocked && d_->clock == ClClock::NONE) {
+            set_error("kernel '%s' reads the device clock, and %s has none bcp.cl can read", key,
+                      d_->name.c_str());
             return GPAP_ERR_KERNEL;
         }
         if (!has_kernel(key)) {

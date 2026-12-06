@@ -585,29 +585,48 @@ def _clock(x):
 
 
 @triton.jit
-def _claim(next_ptr, start, deadline, lanes, N_JOBS):
+def _header(next_ptr, STOP: tl.constexpr):
+    """A queued launch's `start` and `deadline` (_claim), read from its header where the kernel
+    is built to stop (STOP), and 0 and 0 where it is not, which then reads nothing past the
+    counter."""
+    if STOP:
+        start = tl.load(next_ptr + 1)
+        deadline = tl.load((next_ptr + 2).to(tl.pointer_type(tl.int64)))
+    else:
+        start = 0
+        deadline = 0
+    return start, deadline
+
+
+@triton.jit
+def _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP: tl.constexpr):
     """A queued row's next job, or N_JOBS when the row stops (QueuedCall::launch, issue 94).
 
-    The counter buffer is the launch's header: int32 [0] the next job, [1] `start`, the
-    launch's first job, and at bytes 8..15 an int64 `deadline` on the device clock, none at 0
-    or below. Without a deadline a row claims as it always did, and reads no clock. With one,
-    it reads the clock before each claim; past the deadline it may take only the launch's first
-    job, by a compare-and-swap of the counter from `start` that one row alone can win, and
-    every other claim ends the row. So a launch finishes at least one job (exactly one when the deadline had
-    passed before it began), and the jobs it finished are [start, min(counter, N_JOBS)): rows
-    check only between jobs, and every job a row took it finishes. The host reads the counter
-    back for that prefix.
+    Each queued kernel is built twice (issue 99). Without STOP, for a launch with no deadline,
+    a claim is the bare atomic add it was before issue 94, and the kernel reads neither the
+    clock nor the header past the counter: its claim loop is the one it had then, instruction
+    for instruction. With STOP the counter buffer is the launch's header: int32 [0] the next
+    job, [1] `start`, the launch's first job, and at bytes 8..15 an int64 `deadline` on the
+    device clock, none at 0 or below. Before each claim a row reads the clock; past the
+    deadline it may take only the launch's first job, by a compare-and-swap of the counter from
+    `start` that one row alone can win, and every other claim ends the row. So a launch
+    finishes at least one job (exactly one when the deadline had passed before it began), and
+    the jobs it finished are [start, min(counter, N_JOBS)): rows check only between jobs, and
+    every job a row took it finishes. The host reads the counter back for that prefix.
 
     The clock is read on every lane and reduced, so the whole warp branches on one value: the
     claim is a scalar atomic, which one thread runs and a barrier broadcasts, and a per-thread
     read of a clock can split the warp around that barrier. Reduce it some other way, or read
     it once into a branch, and a row's threads can disagree on whether they stopped."""
-    late = deadline != deadline                  # False, as a value both branches can set
-    if deadline > 0:
-        late = tl.max(_clock(lanes), axis=0) >= deadline
-    if late:
-        old = tl.atomic_cas(next_ptr, start, start + 1)
-        job = tl.where(old == start, start, N_JOBS)
+    if STOP:
+        late = deadline != deadline              # False, as a value both branches can set
+        if deadline > 0:
+            late = tl.max(_clock(lanes), axis=0) >= deadline
+        if late:
+            old = tl.atomic_cas(next_ptr, start, start + 1)
+            job = tl.where(old == start, start, N_JOBS)
+        else:
+            job = tl.atomic_add(next_ptr, 1)
     else:
         job = tl.atomic_add(next_ptr, 1)
     return job.to(tl.int64)
@@ -631,6 +650,7 @@ def _bcp_queue_kernel(
     SHIFT: tl.constexpr,
     WAVE: tl.constexpr,
     W: tl.constexpr,
+    STOP: tl.constexpr,  # built to stop at the header's deadline (_claim); 0 for no deadline
 ):
     """Entry point 1 as a QUEUE: N_JOBS assumption sets over R rows of state, one launch. A row
     takes the next job from a shared counter, seeds and propagates it exactly as
@@ -650,12 +670,11 @@ def _bcp_queue_kernel(
     ab_row = ab_ptr + k * NW
     trail_row = trail_ptr + k * TRAIL_CAP
     lanes = tl.arange(0, W)
-    start = tl.load(next_ptr + 1)
-    deadline = tl.load((next_ptr + 2).to(tl.pointer_type(tl.int64)))
+    start, deadline = _header(next_ptr, STOP)
     sum_ops = k * 0
     sum_props = k * 0
     sum_decs = k * 0
-    job = _claim(next_ptr, start, deadline, lanes, N_JOBS)
+    job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
     while job < N_JOBS:
         tail, conflict = _seed_job(ab_row, trail_row, dec_ptr, job, B)
         ndecs = tail
@@ -671,7 +690,7 @@ def _bcp_queue_kernel(
         sum_decs += ndecs
         _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, occ_mid_ptr,
                      occ_cls_ptr, tail, M, NW, W)
-        job = _claim(next_ptr, start, deadline, lanes, N_JOBS)
+        job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
     tl.store(rowsum_ptr + k * 3, sum_ops)
     tl.store(rowsum_ptr + k * 3 + 1, sum_props)
     tl.store(rowsum_ptr + k * 3 + 2, sum_decs)
@@ -700,6 +719,7 @@ def _bcp_probe_kernel(
     SHIFT: tl.constexpr,
     WAVE: tl.constexpr,
     W: tl.constexpr,
+    STOP: tl.constexpr,  # built to stop at the header's deadline (_claim); 0 for no deadline
 ):
     """Width-1 probes for the failed-literal fixpoint (cpp/src/fixpoint.cpp): N_JOBS literals over
     R rows, one launch, each literal's verdict exact. Two things make a probe cost less than a
@@ -757,9 +777,8 @@ def _bcp_probe_kernel(
     budget = M * 0 + 1                # probes a state may take
     penalty = M * 0                   # clean states to wait for after a conflict, and those left
     wait = M * 0
-    start = tl.load(next_ptr + 1)
-    deadline = tl.load((next_ptr + 2).to(tl.pointer_type(tl.int64)))
-    job = _claim(next_ptr, start, deadline, lanes, N_JOBS)
+    start, deadline = _header(next_ptr, STOP)
+    job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
     while job < N_JOBS:
         lit = tl.load(lit_ptr + job)
         tl.store(scratch, tl.load(mark_ptr + lit).to(tl.int64))
@@ -833,7 +852,7 @@ def _bcp_probe_kernel(
                     t += W
                 taken += 1
             tl.store(verdict_ptr + job, fails.to(tl.int8))
-        job = _claim(next_ptr, start, deadline, lanes, N_JOBS)
+        job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
     if tail > 0:                      # the last state: every row leaves at the baseline
         sum_props += tail
         _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, occ_mid_ptr,

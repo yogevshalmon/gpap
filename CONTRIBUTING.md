@@ -151,7 +151,10 @@ The engine:
   read flags only there, resume a watchdog slice's stop from it, and never fold inside a block.
   Only a call that cannot stop (no device clock, or `GPAP_QUEUE_CLOCK=0`) under a budget or a
   watchdog brings back the clock's rule in `cpp/src/queue_blocks.hpp`
-  (`tests/engine/test_queue_blocks.py`, `tests/engine/test_queue.py`).
+  (`tests/engine/test_queue_blocks.py`, `tests/engine/test_queue.py`). Each queued kernel is
+  built twice (`bcp.py`, `_claim`): a launch with a deadline runs the build that stops, one
+  without the plain build, which reads no clock; a change to the claim lands in both builds and
+  in `bcp.cl` (`tests/engine/test_kernel_table.py`).
 - `max_tuples` is a work budget. A per-width budget must give width 1 an explicit `0`, or the
   fallback silently caps the backbone (`pipeline.STAGE1_MAX_TUPLES`).
 - Application code reads results through the selection API; the tensor accessors are copies for
