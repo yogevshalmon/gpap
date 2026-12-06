@@ -536,15 +536,17 @@ gpap_status ensure_program(ClDevice *d) {
             return cl_fail("clCreateContext", rc);
         }
     }
+    const std::string before = get_error();
     if (build_program(d, 1, &d->program) != GPAP_OK) {
         /* A compiler that refuses the device's clock compiles bcp.cl without one, and the
-         * pieces program below follows: its queued launches then never stop early. */
+         * pieces program below follows: its queued launches then never stop early. That build
+         * log is not left as the last error of an open that succeeded either. */
         if (d->clock == ClClock::NONE) return GPAP_ERR_KERNEL;
         d->clock = ClClock::NONE;
         GPAP_TRY(build_program(d, 1, &d->program));
+        set_error("%s", before.c_str());
     }
     if (d->pieces > 1) {
-        const std::string before = get_error();
         if (build_program(d, d->pieces, &d->program_pieces) != GPAP_OK) {
             d->pieces_error = get_error();
             d->pieces = 1;

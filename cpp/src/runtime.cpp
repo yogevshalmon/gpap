@@ -42,6 +42,8 @@ const GpuDriver *gpu_driver() {
 
 double measure_clock_hz(Gpu *g, double nominal_hz) {
     const std::string before = get_error();
+    /* A plug's own buffer, not a DevBuf: no engine, and so no ledger, holds the device yet, and
+     * it is freed before the open returns. */
     GpuMem stamp_buf = 0;
     if (!g->has_kernel("clock") || g->alloc(16, &stamp_buf) != GPAP_OK) {
         set_error("%s", before.c_str());
@@ -52,45 +54,68 @@ double measure_clock_hz(Gpu *g, double nominal_hz) {
                    std::chrono::steady_clock::now().time_since_epoch())
             .count();
     };
-    auto stamp = [&](int64_t *ticks, double *at) {
-        const double sent = host_seconds();
+    /* A stamp's device read falls between its launch (`sent`) and its download (`back`). */
+    struct Stamp {
+        int64_t ticks = 0;
+        double sent = 0.0, back = 0.0;
+    };
+    auto stamp = [&](Stamp *s) {
+        s->sent = host_seconds();
         if (g->run("clock", 1, 1, {buf(stamp_buf)}) != GPAP_OK ||
-            g->download(ticks, stamp_buf, 8, sizeof(*ticks)) != GPAP_OK)
+            g->download(&s->ticks, stamp_buf, 8, sizeof(s->ticks)) != GPAP_OK)
             return false;
-        *at = 0.5 * (sent + host_seconds());
+        s->back = host_seconds();
         return true;
     };
-    /* The first stamp warms the kernel (its first launch may load or compile it). Then up to
-     * three windows of two stamps: a busy host can stall a launch before the device reads its
-     * clock, which moves that stamp's time by half the stall, so one window can be wrong. A
-     * clock whose rate is only checked passes with the first window that agrees with it; a
-     * measured rate is the median of three. Every process that opens the device pays the gap
-     * once, so a clock whose rate is only checked takes a short one: a stamp's latency varies
-     * by microseconds on a quiet host, far under a tenth of it. A measured rate takes a longer
-     * one, since its error carries into every deadline. */
-    const auto gap = std::chrono::milliseconds(nominal_hz > 0.0 ? 5 : 50);
-    int64_t c0 = 0, c1 = 0;
-    double t0 = 0.0, t1 = 0.0;
-    double rates[3];
-    int n = 0;
-    double agreed = 0.0;
-    bool ok = stamp(&c0, &t0);
-    while (ok && n < 3 && agreed == 0.0) {
-        ok = stamp(&c0, &t0);
-        if (!ok) break;
-        std::this_thread::sleep_for(gap);
-        ok = stamp(&c1, &t1) && t1 > t0;
-        if (!ok) break;
-        const double hz = (double)(c1 - c0) / (t1 - t0);
-        if (nominal_hz > 0.0 && std::fabs(hz / nominal_hz - 1.0) <= 0.1) agreed = nominal_hz;
-        rates[n++] = hz;
+    Stamp a, b;
+    bool ok = stamp(&a);          /* warms the kernel: its first launch may load or compile it */
+    double hz = 0.0;
+    if (nominal_hz > 0.0) {
+        /* A clock that counts at a known rate is checked, not measured. Between two stamps'
+         * reads lies at least b.sent - a.back and at most b.back - a.sent, however long either
+         * launch waited for the device (a busy host, another process on the GPU), so a correct
+         * clock is never rejected for a slow launch. A window is conclusive when those bounds
+         * are within a tenth of each other; a wider one is tried again with twice the gap.
+         * Every process that opens the device pays the first gap, which is short: on a quiet
+         * host a stamp takes microseconds. */
+        double gap_s = 0.005;
+        for (int w = 0; ok && w < 6; ++w, gap_s *= 2.0) {
+            ok = stamp(&a);
+            if (!ok) break;
+            std::this_thread::sleep_for(std::chrono::duration<double>(gap_s));
+            ok = stamp(&b);
+            if (!ok) break;
+            const double lo = b.sent - a.back, hi = b.back - a.sent;
+            if (!(lo > 0.0) || hi - lo > 0.1 * lo) continue;
+            const double counted = (double)(b.ticks - a.ticks) / nominal_hz;
+            hz = counted >= 0.99 * lo && counted <= 1.01 * hi ? nominal_hz : 0.0;
+            break;
+        }
+    } else {
+        /* A measured rate is the median of three windows, each timed at the midpoints of its
+         * stamps: a stalled launch moves one stamp's time by half the stall, so one window can
+         * be wrong. Its gap is longer, since its error carries into every deadline. */
+        double rates[3];
+        int n = 0;
+        while (ok && n < 3) {
+            ok = stamp(&a);
+            if (!ok) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            const double t0 = 0.5 * (a.sent + a.back);
+            ok = stamp(&b);
+            const double t1 = 0.5 * (b.sent + b.back);
+            ok = ok && t1 > t0;
+            if (!ok) break;
+            rates[n++] = (double)(b.ticks - a.ticks) / (t1 - t0);
+        }
+        if (ok && n == 3) {
+            std::sort(rates, rates + 3);
+            if (rates[1] > 1e6 && rates[1] < 1e11) hz = rates[1];
+        }
     }
     g->free(stamp_buf);
     set_error("%s", before.c_str());
-    if (nominal_hz > 0.0) return agreed;
-    if (!ok || n < 3) return 0.0;
-    std::sort(rates, rates + 3);
-    return rates[1] > 1e6 && rates[1] < 1e11 ? rates[1] : 0.0;
+    return hz;
 }
 
 /* The one allocation path of reserve and reserve_rows. Counted before the plug is asked, so a
