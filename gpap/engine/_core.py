@@ -115,6 +115,17 @@ class ProbeOptions(ctypes.Structure):
                 ("same_var", c_int32), ("refuse_over_max", c_int32)]
 
 
+class VivifyOptions(ctypes.Structure):
+    _fields_ = [("seconds", ctypes.c_double), ("window", c_int32), ("prefix", c_int32)]
+
+
+class VivifyStats(ctypes.Structure):
+    """What a vivify call did (`gpap_vivify_stats`): clauses asked and walked, tests (propagations)
+    run, literals removed, clauses shortened, why it stopped (0 complete, 2 the budget), seconds."""
+    _fields_ = [("clauses", c_int64), ("walked", c_int64), ("tests", c_int64), ("removed", c_int64),
+                ("shortened", c_int64), ("stop", c_int32), ("seconds", ctypes.c_double)]
+
+
 class ProbeStats(ctypes.Structure):
     """Mirror of `gpap_probe_stats`; `exhausted` turns a negative result into a proof."""
     _fields_ = [("total", c_int64), ("probed", c_int64), ("conflicts", c_int64),
@@ -216,7 +227,8 @@ def _declare(lib: ctypes.CDLL) -> None:
         ("gpap_check_sets", [c_void_p, _I32P, _I64P, c_int64, c_int32, _I8P, _I32P, _I8P,
                              _I32P], c_int),
         ("gpap_check_chunk_size", [c_void_p, c_int64, c_int64], c_int64),
-        ("gpap_vivify", [c_void_p, _I32P, _I64P, c_int64, c_int32, _I8P, POINTER(c_int64)], c_int),
+        ("gpap_vivify", [c_void_p, _I32P, _I64P, c_int64, POINTER(VivifyOptions), _I8P,
+                         POINTER(VivifyStats)], c_int),
         ("gpap_pair_mask_create", [c_void_p, _I32P, c_int32, _I32P], c_int),
         ("gpap_select_complete", [c_void_p, c_int32, c_int32, _I32P], c_int),
         ("gpap_selection_rows", [c_void_p, c_int32, _I32P, c_int32], c_int),
@@ -811,23 +823,25 @@ class Engine:
                 _p(sat, c_int32) if sat is not None else None), "gpap_check_sets")
         return conflict.astype(bool), prop, assign, sat
 
-    def vivify(self, lits, offsets, window: int = 0) -> "tuple[np.ndarray, int]":
-        """Batched vivification (`gpap_vivify`, cpp/src/check.cpp): `lits` the clauses
-        flattened as DIMACS literals, `offsets` (n+1,) int64, each clause IMPLIED by the formula.
-        Returns (keep (len(lits),) bool, tests run): keep[i] says whether literal i stays in its
-        clause. `window` > 0 shares a base among each `window` positions' tests; same flags.
-        `window` < 0 runs the prefix rule: one propagation a clause, a weaker result."""
+    def vivify(self, lits, offsets, *, window: int = 0, prefix: bool = False,
+               seconds: float = 0.0) -> "tuple[np.ndarray, VivifyStats]":
+        """Shorten clauses the formula implies (`gpap_vivify`, cpp/src/check.cpp): `lits` the
+        clauses flattened as DIMACS literals, `offsets` (n+1,) int64. Returns (keep
+        (len(lits),) bool, stats): keep[i] says whether literal i stays in its clause. The
+        defaults are the core's: the walk with `window` 8 (0 = the default; 1 = no sharing; the
+        flags are the same at every window), `prefix` True runs the prefix rule instead, and
+        `seconds` > 0 is a budget, after which the clauses not walked keep every literal."""
         lits = np.ascontiguousarray(lits, dtype=np.int32).reshape(-1)
         off = np.ascontiguousarray(offsets, dtype=np.int64).reshape(-1)
         n = int(off.size) - 1
         if n > 0 and int(off[-1]) > lits.size:
             raise ValueError(f"offsets[-1]={int(off[-1])} exceeds len(lits)={lits.size}")
         keep = np.ones(int(off[-1]) if n > 0 else 0, dtype=np.int8)
-        tests = c_int64(0)
-        if n > 0:
-            check(load().gpap_vivify(self._h, _p(lits, c_int32), _p(off, c_int64), n, int(window),
-                                     _p(keep, c_int8), byref(tests)), "gpap_vivify")
-        return keep.astype(bool), int(tests.value)
+        opts = VivifyOptions(float(seconds), int(window), int(prefix))
+        stats = VivifyStats()
+        check(load().gpap_vivify(self._h, _p(lits, c_int32), _p(off, c_int64), max(n, 0),
+                                 byref(opts), _p(keep, c_int8), byref(stats)), "gpap_vivify")
+        return keep.astype(bool), stats
 
     def check_chunk_size(self, n_sets: int, max_lits: int = 1) -> int:
         """Assumption sets one launch holds — `gpap_check_chunk_size`, the core's one model.
