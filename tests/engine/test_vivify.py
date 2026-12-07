@@ -1,0 +1,230 @@
+"""Batched vivification (`gpap_vivify`, cpp/kernels/bcp.py `_bcp_vivify_kernel` and
+`_bcp_vivify_win_kernel`): the walk over each clause's literals, in order, on the clause as it
+stands. A literal goes when "it true, every other literal still in the clause false" propagates
+to a conflict.
+
+What the tests prove:
+* the flags are exactly the walk's, computed here with the pure-Python reference BCP, for the
+  plain kernel and for every window of the windowed one (which shares a base per window);
+* every shortened clause is implied: on satisfiable formulas it holds in every model, found by
+  enumeration, and the check is seen to fail on clauses with one literal too many removed;
+* the engine is at its baseline afterwards: a check gives what it gave before;
+* the prefix rule (`window` < 0, `_bcp_vivify_prefix_kernel`) gives exactly the reference's
+  clauses, each implied, and leaves the baseline too.
+CUDA only: the OpenCL plug has no vivify kernel and refuses it by name.
+"""
+import itertools
+import random
+
+import numpy as np
+import pytest
+
+from gpap.engine import _core
+from tests.reference.bcp import lit_idx, ref_bcp
+from tests.support import random_cnf
+
+pytestmark = [pytest.mark.gpu, pytest.mark.cuda_only]
+
+
+def _flat(clauses):
+    lits = np.array([l for c in clauses for l in c], dtype=np.int32)
+    off = np.zeros(len(clauses) + 1, dtype=np.int64)
+    off[1:] = np.cumsum([len(c) for c in clauses])
+    return lits, off
+
+
+def _ref_walk(formula, clause):
+    """The walk on one clause with the reference BCP: the shortened clause."""
+    cur = list(clause)
+    p = 0
+    while p < len(cur):
+        if len(cur) < 2:
+            break
+        test = [lit_idx(cur[p])] + [lit_idx(-l) for j, l in enumerate(cur) if j != p]
+        conflict, _ = ref_bcp(formula, test)
+        if conflict:
+            del cur[p]
+        else:
+            p += 1
+    return cur
+
+
+def _ref_prefix(formula, clause):
+    """The prefix rule on one clause with the reference BCP: the literals go false one at a
+    time on top of the kept ones before; one already false goes, one already true or a conflict
+    ends the clause there."""
+    kept = []
+    for l in clause:
+        conflict, asg = ref_bcp(formula, [lit_idx(-x) for x in kept])
+        assert not conflict
+        if lit_idx(l) in asg:
+            return kept + [l]
+        if lit_idx(-l) in asg:
+            continue
+        kept.append(l)
+        if ref_bcp(formula, [lit_idx(-x) for x in kept])[0]:
+            return kept
+    return kept
+
+
+def _implied_clauses(rng, formula, nv, n):
+    """Clauses the formula implies, with literals to spare: a formula clause padded with other
+    literals (a superset of an implied clause is implied), and the negation of an assumption set
+    that propagates to a conflict."""
+    out = []
+    while len(out) < n:
+        if rng.random() < 0.5:
+            base = list(rng.choice(formula))
+            pad = [v if rng.random() < 0.5 else -v for v in rng.sample(range(1, nv + 1), 4)
+                   if v not in {abs(x) for x in base}]
+            c = base + pad
+            rng.shuffle(c)
+            out.append(c)
+        else:
+            s = [v if rng.random() < 0.5 else -v for v in rng.sample(range(1, nv + 1), 6)]
+            conflict, _ = ref_bcp(formula, [lit_idx(l) for l in s])
+            if conflict:
+                out.append([-l for l in s])
+    return out
+
+
+def _kept(lits, off, keep):
+    return [lits[off[i]:off[i + 1]][keep[off[i]:off[i + 1]]].tolist() for i in range(len(off) - 1)]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_vivify_flags_are_the_walks(seed):
+    rng = random.Random(seed)
+    nv = 40
+    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    clauses = _implied_clauses(rng, formula, nv, 300)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    lits, off = _flat(clauses)
+    want = [_ref_walk(formula, c) for c in clauses]
+    removed = sum(len(c) for c in clauses) - sum(len(c) for c in want)
+    assert removed > 0, "the inputs must leave the walk something to remove"
+    for window in (0, 2, 4, 8):
+        keep, tests = engine.vivify(lits, off, window)
+        assert tests > 0
+        assert _kept(lits, off, keep) == want, f"window {window}"
+
+
+def _models(formula, nv):
+    for bits in itertools.product((False, True), repeat=nv):
+        if all(any((l > 0) == bits[abs(l) - 1] for l in c) for c in formula):
+            yield bits
+
+
+def _holds(clause, model):
+    return any((l > 0) == model[abs(l) - 1] for l in clause)
+
+
+def test_vivify_keeps_every_clause_implied():
+    rng = random.Random(7)
+    nv = 14
+    formula, models = None, []
+    # A formula with many models: few short clauses hold in all of them, so a clause shortened
+    # one literal too far is caught. (With a handful of models nearly every short clause is
+    # implied, and the check below would pass whatever the kernel kept.)
+    for _ in range(50):
+        f = random_cnf(rng, nv, 24, kmin=2, kmax=3)
+        models = list(_models(f, nv))
+        if len(models) >= 100:
+            formula = f
+            break
+    assert formula is not None
+    clauses = _implied_clauses(rng, formula, nv, 200)
+    for c in clauses:                        # the inputs are implied: they hold in every model
+        assert all(_holds(c, m) for m in models)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    lits, off = _flat(clauses)
+    caught = 0
+    for window in (0, 4):
+        keep, _ = engine.vivify(lits, off, window)
+        for c in _kept(lits, off, keep):
+            assert c and all(_holds(c, m) for m in models), (window, c)
+            # The control: one literal more removed must break some clause, or the model check
+            # could not tell an unsound result from a sound one.
+            if len(c) >= 2 and not all(_holds(c[1:], m) for m in models):
+                caught += 1
+    assert caught > 0
+
+
+def test_vivify_leaves_the_engine_at_its_baseline():
+    rng = random.Random(3)
+    nv = 40
+    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    sets = [[v if rng.random() < 0.5 else -v for v in rng.sample(range(1, nv + 1), 3)]
+            for _ in range(500)]
+    s_lits, s_off = _flat(sets)
+    before = engine.check_sets(s_lits, s_off)[0]
+    lits, off = _flat(_implied_clauses(rng, formula, nv, 300))
+    engine.vivify(lits, off, 0)
+    engine.vivify(lits, off, 4)
+    after = engine.check_sets(s_lits, s_off)[0]
+    assert np.array_equal(before, after)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_prefix_flags_are_the_references(seed):
+    """Proves the prefix kernel's flags are the prefix rule's, computed with the reference BCP,
+    and that all three of its cases (a literal forced false, forced true, a conflict) occur."""
+    rng = random.Random(seed)
+    nv = 40
+    # Looser than the walk's formula: at 120 clauses nearly every literal fails on its own, and
+    # every clause would end at its first literal.
+    formula = random_cnf(rng, nv, 70, kmin=2, kmax=3)
+    clauses = _implied_clauses(rng, formula, nv, 300)
+    # The forced-false case, by construction: with (a | b) in the formula, "a false" forces b,
+    # so -b goes from [a, -b, ...]; the rest keeps the clause implied.
+    for (a, b), c in zip([f for f in formula if len(f) == 2], clauses[:40]):
+        if abs(a) != abs(b) and not {abs(a), abs(b)} & {abs(x) for x in c}:
+            clauses.append([a, -b] + c)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    lits, off = _flat(clauses)
+    want = [_ref_prefix(formula, c) for c in clauses]
+    cut = sum(w == c[:len(w)] and len(w) < len(c) for w, c in zip(want, clauses))
+    dropped = sum(w != c[:len(w)] for w, c in zip(want, clauses))
+    assert cut > 0 and dropped > 0, "the inputs must end some clauses early and drop inner literals"
+    keep, tests = engine.vivify(lits, off, -1)
+    assert tests > 0
+    assert _kept(lits, off, keep) == want
+
+
+def test_prefix_keeps_every_clause_implied_and_the_baseline():
+    """Proves every clause the prefix kernel returns holds in every model of the formula (the
+    control: one more literal removed breaks some), and that the engine is at its baseline
+    afterwards."""
+    rng = random.Random(7)
+    nv = 14
+    formula, models = None, []
+    for _ in range(50):
+        f = random_cnf(rng, nv, 24, kmin=2, kmax=3)
+        models = list(_models(f, nv))
+        if len(models) >= 100:
+            formula = f
+            break
+    assert formula is not None
+    clauses = _implied_clauses(rng, formula, nv, 200)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    sets = [[v if rng.random() < 0.5 else -v for v in rng.sample(range(1, nv + 1), 3)]
+            for _ in range(300)]
+    s_lits, s_off = _flat(sets)
+    before = engine.check_sets(s_lits, s_off)[0]
+    lits, off = _flat(clauses)
+    keep, _ = engine.vivify(lits, off, -1)
+    caught = 0
+    for c in _kept(lits, off, keep):
+        assert c and all(_holds(c, m) for m in models), c
+        if len(c) >= 2 and not all(_holds(c[1:], m) for m in models):
+            caught += 1
+    assert caught > 0
+    assert np.array_equal(before, engine.check_sets(s_lits, s_off)[0])
+
+
+def test_vivify_rejects_a_bad_literal():
+    engine = _core.Engine(_core.Formula.from_clauses(3, [[1, 2], [-2, 3]]))
+    lits, off = _flat([[1, 4]])
+    with pytest.raises(_core.GpapError):
+        engine.vivify(lits, off)

@@ -158,6 +158,23 @@ def kernel_specs():
         for wave in (0, 1):
             out.append((f"probe_stop.s{shift}.w{wave}", "bcp", "_bcp_probe_kernel",
                         _PROBE_ARGS + [shift, wave, WAVE_W, 1], 1))
+    # The vivify kernels, a clause a job (QueuedCall::launch_vivify), each built plain and to
+    # stop, as the queue kernel is. Appended last, for the same reason.
+    #   _bcp_vivify_kernel(st, ab, dec, occ_off, occ_mid, occ_cls, init, ab_init, trail, next,
+    #   keep, rowsum, M, NW, B, TRAIL_CAP, N_JOBS, SHIFT, WAVE, W, STOP) — the walk;
+    #   _bcp_vivify_win_kernel(... the same ..., N_JOBS, WIN, ...) — the walk with a base shared
+    #   by a window's tests, two rows a program;
+    #   _bcp_vivify_prefix_kernel(... as the walk ...) — the prefix rule, one propagation a
+    #   clause.
+    for name, fn, n_i32 in (("vivify", "_bcp_vivify_kernel", 5),
+                            ("vivify_win", "_bcp_vivify_win_kernel", 6),
+                            ("vivify_prefix", "_bcp_vivify_prefix_kernel", 5)):
+        for stop in (0, 1):
+            for shift in SHIFTS:
+                for wave in (0, 1):
+                    out.append((f"{name}{'_stop' if stop else ''}.s{shift}.w{wave}", "bcp", fn,
+                                [_PTR_I32] * 10 + [_PTR_I8, _PTR_I64] + ["i32"] * n_i32
+                                + [shift, wave, WAVE_W, stop], 1))
     return out
 
 

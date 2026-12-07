@@ -897,3 +897,353 @@ def _bcp_clock_kernel(next_ptr, W: tl.constexpr):
     bytes 8..15, where the call reads it back: the host maps its deadlines onto the clock from
     it (QueuedCall). One program."""
     tl.store(next_ptr + 1, tl.max(_clock(tl.arange(0, W)), axis=0))
+
+
+@triton.jit
+def _bcp_vivify_kernel(
+    st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
+    ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
+    dec_ptr,       # (N_JOBS, B) int32 literal indices, -1 = padding: one clause per job, each
+                   #   implied by the formula
+    occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+    init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the baseline the
+    ab_init_ptr,   #   two restores read
+    trail_ptr,     # (R, TRAIL_CAP) int32 workspace
+    next_ptr,      # (4,) int32 the launch's header (_claim)
+    keep_ptr,      # (N_JOBS, B) int8 out: 1 = the literal stays in its clause, 0 = it goes (or
+                   #   padding)
+    rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, tests run
+    M, NW, B, TRAIL_CAP, N_JOBS,
+    SHIFT: tl.constexpr,
+    WAVE: tl.constexpr,
+    W: tl.constexpr,
+    STOP: tl.constexpr,  # built to stop at the header's deadline (_claim); 0 for no deadline
+):
+    """Batched vivification (the walk): N_JOBS clauses over R rows, one launch, a clause per job.
+    A row takes the next clause from the shared counter and walks its literals in order. At
+    position p it sets the literal there TRUE and every other literal still in the clause FALSE,
+    and propagates from the baseline: a conflict means the literal goes. Then it restores itself
+    and moves to the next position, so every test sees the clause as it now stands.
+
+    Soundness: the clause C is implied, and the test shows that C's other literals false force
+    the literal at p false too, so C without it is implied. Each removal is checked on the
+    clause left by the removals before it, so the walk is sound step by step. A clause stops
+    at one literal, which is then an implied unit. The result is the clause minus the literals
+    whose keep flag is 0, and it depends on nothing but the clause's literal order and the
+    baseline (BCP is confluent), not on which row ran it.
+
+    Rows across clauses are the parallel work; within a clause the tests run in order, since
+    each depends on the removals before it. A test seeds its literals one at a time in thread 0
+    as _seed_job does, so a literal whose negation is already true conflicts the test.
+
+    Memory order: the keep flags are the job's own words, stored by thread 0 and read by every
+    thread at the next position, after the barrier that ends the restore (or, for the first
+    position, the one after the flags are set). Every row is at the baseline when the launch
+    ends."""
+    k = tl.program_id(0).to(tl.int64)
+    st_row = st_ptr + k * M
+    ab_row = ab_ptr + k * NW
+    trail_row = trail_ptr + k * TRAIL_CAP
+    sum_ops = k * 0
+    sum_props = k * 0
+    sum_tests = k * 0
+    lanes = tl.arange(0, W)
+    start, deadline = _header(next_ptr, STOP)
+    job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
+    while job < N_JOBS:
+        row_dec = dec_ptr + job * B
+        row_keep = keep_ptr + job * B
+        alive = B * 0
+        for j in range(0, B):
+            lit = tl.load(row_dec + j)
+            ok = (lit >= 0).to(tl.int32)
+            tl.store(row_keep + j, ok.to(tl.int8))
+            alive += ok
+        tl.debug_barrier()          # the flags before any thread reads them
+        for p in range(0, B):
+            litp = tl.load(row_dec + p)
+            kp = tl.load(row_keep + p).to(tl.int32)
+            if (litp >= 0) & (kp != 0) & (alive >= 2):
+                conflict = B * 0
+                tail = B * 0
+                for j in range(0, B):
+                    lj = tl.load(row_dec + j)
+                    kj = tl.load(row_keep + j).to(tl.int32)
+                    if (lj >= 0) & (kj != 0) & (conflict == 0):
+                        s = lj ^ (j != p).to(tl.int32)      # p's literal true, the others false
+                        w = tl.load(ab_row + (s >> 5))       # s / s^1 share this word
+                        if (w & (1 << ((s ^ 1) & 31))) != 0:
+                            conflict = conflict * 0 + 1
+                        elif (w & (1 << (s & 31))) == 0:
+                            tl.store(ab_row + (s >> 5), w | (1 << (s & 31)))
+                            tl.store(trail_row + tail, s)
+                            tail += 1
+                head = B * 0
+                nops = B * 0
+                head, tail, conflict, nops = _propagate_any(
+                    st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+                    head, tail, conflict, nops, TRAIL_CAP, SHIFT, WAVE, W)
+                sum_ops += nops
+                sum_props += tail
+                sum_tests += 1
+                if conflict != 0:
+                    tl.store(row_keep + p, (B * 0).to(tl.int8))
+                    alive -= 1
+                _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr,
+                             occ_mid_ptr, occ_cls_ptr, tail, M, NW, W)
+        job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
+    tl.store(rowsum_ptr + k * 3, sum_ops)
+    tl.store(rowsum_ptr + k * 3 + 1, sum_props)
+    tl.store(rowsum_ptr + k * 3 + 2, sum_tests)
+
+
+@triton.jit
+def _seed_set(ab_row, trail_row, row_dec, row_keep, lo, hi, p, B, tail):
+    """Seed the job's kept literals onto a row's trail, from `tail` on. With p >= 0: inside
+    [lo, hi) the literal at p TRUE and the others FALSE (a test). With p < 0: every kept literal
+    OUTSIDE [lo, hi) FALSE (a window's base). Thread 0 alone, as _seed_job: a literal whose
+    negation is already true conflicts. Returns (tail, conflict)."""
+    conflict = B * 0
+    for j in range(0, B):
+        lj = tl.load(row_dec + j)
+        kj = tl.load(row_keep + j).to(tl.int32)
+        inside = (j >= lo) & (j < hi)
+        mine = ((p < 0) & (j < lo)) | ((p < 0) & (j >= hi)) | ((p >= 0) & inside)
+        if (lj >= 0) & (kj != 0) & (conflict == 0) & mine:
+            s = lj ^ (j != p).to(tl.int32)
+            w = tl.load(ab_row + (s >> 5))
+            if (w & (1 << ((s ^ 1) & 31))) != 0:
+                conflict = conflict * 0 + 1
+            elif (w & (1 << (s & 31))) == 0:
+                tl.store(ab_row + (s >> 5), w | (1 << (s & 31)))
+                tl.store(trail_row + tail, s)
+                tail += 1
+    return tail, conflict
+
+
+@triton.jit
+def _kept_in(row_dec, row_keep, lo, hi, B):
+    """How many literals of positions [lo, hi) are still in the clause."""
+    n = B * 0
+    for j in range(0, B):
+        lj = tl.load(row_dec + j)
+        kj = tl.load(row_keep + j).to(tl.int32)
+        n += ((lj >= 0) & (kj != 0) & (j >= lo) & (j < hi)).to(tl.int32)
+    return n
+
+
+@triton.jit
+def _bcp_vivify_win_kernel(
+    st_ptr,        # (2R, M)  int32 packed clause state: rows 2k (work) and 2k+1 (base) are
+    ab_ptr,        # (2R, NW) int32 bitmap             program k's; every row at the baseline
+    dec_ptr,       # (N_JOBS, B) int32 literal indices, -1 = padding: one implied clause per job
+    occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+    init_ptr, ab_init_ptr,   # the baseline: packed_flushed (M,) and abits_flushed (NW,)
+    trail_ptr,     # (2R, TRAIL_CAP) int32 workspace, one per row
+    next_ptr,      # (4,) int32 the launch's header (_claim)
+    keep_ptr,      # (N_JOBS, B) int8 out: 1 = the literal stays in its clause
+    rowsum_ptr,    # (R, 3) int64 out: the program's occ entries walked, literals set, tests run
+    M, NW, B, TRAIL_CAP, N_JOBS, WIN,
+    SHIFT: tl.constexpr,
+    WAVE: tl.constexpr,
+    W: tl.constexpr,
+    STOP: tl.constexpr,  # built to stop at the header's deadline (_claim); 0 for no deadline
+):
+    """The walk of _bcp_vivify_kernel with what a window's tests share propagated once. The
+    positions go in windows of WIN. For a window, the BASE row propagates "every literal still in
+    the clause outside the window false" from the baseline; the WORK row is brought to that state
+    (the words the base's trail touched, copied from the base row); then each position of the
+    window is tested on the work row exactly as in the walk (its literal true, the window's other
+    kept literals false), and the work row goes back to the base after each test: the restores of
+    a queued job with the base row in place of the baseline. A base that conflicts on its own
+    makes every test of its window conflict, so the window's literals go, in order, as the walk
+    takes them. Every test is the walk's own set on the walk's own clause, so the flags are the
+    walk's.
+
+    Why restoring from the base is complete: the base is a fixpoint, so a literal false in it is
+    out of every packed sum and cannot be forced, and a binary edge onto it has its other end
+    false already; a test therefore sets bits only on its own trail's literals or their
+    negations, and writes packed words only in its trail's occurrence lists. That is
+    _clean_bitmap's and _clean_packed's argument with the base as the baseline.
+
+    Both rows are at the baseline when a window ends. Memory order: the keep flags as in
+    _bcp_vivify_kernel; every copy and restore ends with a barrier (_restore_row) before the
+    next seeding reads those words.
+
+    A window is a run of steps on ONE propagation site: step lo - 1 is the base, on the base
+    row, and steps lo..hi-1 are its tests, on the work row. Two sites would inline the WAVE
+    propagate twice, and test_kernel_table.py counts a WAVE kernel's barriers as one propagate's
+    more than its scalar twin's, which is what catches a dropped barrier."""
+    k = tl.program_id(0).to(tl.int64)
+    st_w = st_ptr + (2 * k) * M
+    st_b = st_ptr + (2 * k + 1) * M
+    ab_w = ab_ptr + (2 * k) * NW
+    ab_b = ab_ptr + (2 * k + 1) * NW
+    tr_w = trail_ptr + (2 * k) * TRAIL_CAP
+    tr_b = trail_ptr + (2 * k + 1) * TRAIL_CAP
+    sum_ops = k * 0
+    sum_props = k * 0
+    sum_tests = k * 0
+    lanes = tl.arange(0, W)
+    start, deadline = _header(next_ptr, STOP)
+    job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
+    while job < N_JOBS:
+        row_dec = dec_ptr + job * B
+        row_keep = keep_ptr + job * B
+        for j in range(0, B):
+            lit = tl.load(row_dec + j)
+            tl.store(row_keep + j, (lit >= 0).to(tl.int8))
+        tl.debug_barrier()          # the flags before any thread reads them
+        alive = _kept_in(row_dec, row_keep, B * 0, B, B)
+        lo = B * 0
+        while (lo < B) & (alive >= 2):
+            hi = tl.minimum(lo + WIN, B)
+            if _kept_in(row_dec, row_keep, lo, hi, B) > 0:
+                tb = B * 0                  # the base's trail length
+                live = B * 0 + 1            # 0 once the base conflicts: no test runs then
+                p = lo - 1
+                while (p < hi) & (live != 0):
+                    base = (p < lo).to(tl.int32)
+                    q = tl.maximum(p, lo)
+                    lq = tl.load(row_dec + q)
+                    kq = tl.load(row_keep + q).to(tl.int32)
+                    if (base != 0) | ((lq >= 0) & (kq != 0) & (alive >= 2)):
+                        r = 2 * k + base.to(tl.int64)        # the base row or the work row
+                        st_r = st_ptr + r * M
+                        ab_r = ab_ptr + r * NW
+                        tr_r = trail_ptr + r * TRAIL_CAP
+                        # the base: every kept literal outside [lo, hi) false; a test: p's
+                        # literal true and the window's other kept literals false
+                        t, c = _seed_set(ab_r, tr_r, row_dec, row_keep, lo, hi,
+                                         p * (1 - base) - base, B, B * 0)
+                        h = B * 0
+                        nops = B * 0
+                        h, t, c, nops = _propagate_any(st_r, ab_r, tr_r, occ_off_ptr,
+                                                       occ_mid_ptr, occ_cls_ptr, h, t, c, nops,
+                                                       TRAIL_CAP, SHIFT, WAVE, W)
+                        sum_ops += nops
+                        sum_props += t
+                        if base != 0:
+                            tb = t
+                            if c != 0:
+                                # every test of the window conflicts: its kept literals go, in
+                                # order
+                                for j in range(0, B):
+                                    kj = tl.load(row_keep + j).to(tl.int32)
+                                    lj = tl.load(row_dec + j)
+                                    if (j >= lo) & (j < hi) & (lj >= 0) & (kj != 0) & (alive >= 2):
+                                        tl.store(row_keep + j, (B * 0).to(tl.int8))
+                                        alive -= 1
+                                        sum_tests += 1
+                                _restore_row(st_b, ab_b, init_ptr, ab_init_ptr, tr_b, occ_off_ptr,
+                                             occ_mid_ptr, occ_cls_ptr, tb, M, NW, W)
+                                live = live * 0
+                            else:
+                                # the work row to the base: the words the base's trail touched
+                                _restore_row(st_w, ab_w, st_b, ab_b, tr_b, occ_off_ptr,
+                                             occ_mid_ptr, occ_cls_ptr, tb, M, NW, W)
+                        else:
+                            sum_tests += 1
+                            if c != 0:
+                                tl.store(row_keep + p, (B * 0).to(tl.int8))
+                                alive -= 1
+                            # back to the base, from the base row
+                            _restore_row(st_w, ab_w, st_b, ab_b, tr_w, occ_off_ptr, occ_mid_ptr,
+                                         occ_cls_ptr, t, M, NW, W)
+                    p += 1
+                if live != 0:
+                    # both rows back to the baseline, over the base's trail
+                    _restore_row(st_w, ab_w, init_ptr, ab_init_ptr, tr_b, occ_off_ptr,
+                                 occ_mid_ptr, occ_cls_ptr, tb, M, NW, W)
+                    _restore_row(st_b, ab_b, init_ptr, ab_init_ptr, tr_b, occ_off_ptr,
+                                 occ_mid_ptr, occ_cls_ptr, tb, M, NW, W)
+            lo = hi
+        job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
+    tl.store(rowsum_ptr + k * 3, sum_ops)
+    tl.store(rowsum_ptr + k * 3 + 1, sum_props)
+    tl.store(rowsum_ptr + k * 3 + 2, sum_tests)
+
+
+@triton.jit
+def _bcp_vivify_prefix_kernel(
+    st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
+    ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
+    dec_ptr,       # (N_JOBS, B) int32 literal indices, -1 = padding: one implied clause per job
+    occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+    init_ptr, ab_init_ptr,   # the baseline the restore reads
+    trail_ptr,     # (R, TRAIL_CAP) int32 workspace
+    next_ptr,      # (4,) int32 the launch's header (_claim)
+    keep_ptr,      # (N_JOBS, B) int8 out: 1 = the literal stays in its clause
+    rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, propagations
+    M, NW, B, TRAIL_CAP, N_JOBS,
+    SHIFT: tl.constexpr,
+    WAVE: tl.constexpr,
+    W: tl.constexpr,
+    STOP: tl.constexpr,  # built to stop at the header's deadline (_claim); 0 for no deadline
+):
+    """Batched vivification, the prefix rule: one propagation a clause instead of the walk's one
+    a literal. A row takes a clause and sets its literals FALSE one at a time, each on top of
+    the ones before, and reads the next literal's value under them before it sets it:
+      - already FALSE: the literals kept so far, false, force it false, so it goes;
+      - already TRUE: they force it true, so the clause ends here: the kept literals and this
+        one, and every later literal goes;
+      - free: it is kept, set false and propagated; a conflict ends the clause at this literal,
+        and every later literal goes.
+    The row restores itself once, after the clause.
+
+    Soundness: with K the literals kept so far, "K false forces l false" makes C without l
+    implied (C is); "K false forces l true" and "K false conflicts" make K + l and K implied on
+    their own. The kept set only grows, so each step's premise still holds at the end. The flags
+    depend on the clause's order and the baseline alone (BCP is confluent). The result is weaker
+    than the walk's: a literal is tested against the ones before it only.
+
+    Memory order: each value is read after the barrier that ends the propagate or the restore
+    before it; the seed is thread 0's store, ordered before the lanes by the barrier that opens
+    the next wave."""
+    k = tl.program_id(0).to(tl.int64)
+    st_row = st_ptr + k * M
+    ab_row = ab_ptr + k * NW
+    trail_row = trail_ptr + k * TRAIL_CAP
+    sum_ops = k * 0
+    sum_props = k * 0
+    sum_tests = k * 0
+    lanes = tl.arange(0, W)
+    start, deadline = _header(next_ptr, STOP)
+    job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
+    while job < N_JOBS:
+        row_dec = dec_ptr + job * B
+        row_keep = keep_ptr + job * B
+        head = B * 0
+        tail = B * 0
+        done = B * 0
+        for p in range(0, B):
+            litp = tl.load(row_dec + p)
+            kp = B * 0
+            if (litp >= 0) & (done == 0):
+                w = tl.load(ab_row + (litp >> 5))            # litp / litp^1 share this word
+                if (w & (1 << (litp & 31))) != 0:
+                    kp = kp + 1                              # forced true: the clause ends here
+                    done = done + 1
+                elif (w & (1 << ((litp ^ 1) & 31))) == 0:
+                    s = litp ^ 1
+                    tl.store(ab_row + (s >> 5), w | (1 << (s & 31)))
+                    tl.store(trail_row + tail, s)
+                    tail += 1
+                    conflict = B * 0
+                    nops = B * 0
+                    head, tail, conflict, nops = _propagate_any(
+                        st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
+                        head, tail, conflict, nops, TRAIL_CAP, SHIFT, WAVE, W)
+                    sum_ops += nops
+                    sum_tests += 1
+                    kp = kp + 1
+                    if conflict != 0:
+                        done = done + 1
+            tl.store(row_keep + p, kp.to(tl.int8))
+        sum_props += tail
+        _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, occ_mid_ptr,
+                     occ_cls_ptr, tail, M, NW, W)
+        job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
+    tl.store(rowsum_ptr + k * 3, sum_ops)
+    tl.store(rowsum_ptr + k * 3 + 1, sum_props)
+    tl.store(rowsum_ptr + k * 3 + 2, sum_tests)
