@@ -819,16 +819,25 @@ double host_seconds() {
         .count();
 }
 
+/* The vivify kernels (bcp.py), each in the queue kernel's two builds: `family` is "vivify" (the
+ * walk), "vivify_win" (a window's shared base) or "vivify_prefix" (the prefix rule). */
+std::string vivify_key(const char *family, int32_t shift, int wave, bool stop) {
+    return std::string(family) + (stop ? "_stop.s" : ".s") + std::to_string(shift) + ".w" +
+           std::to_string(wave);
+}
+
 }  // namespace
 
 namespace gpap {
 
 gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
-                              int64_t first_block, int64_t fold_units, bool marks) {
+                              int64_t first_block, int64_t fold_units, bool marks,
+                              int64_t extra_bytes) {
     gpap_engine *e = e_;
-    if (!e || rows_ > 0 || fold_units < 0) {
+    if (!e || rows_ > 0 || fold_units < 0 || extra_bytes < 0) {
         set_error("QueuedCall::begin: %s", !e ? "engine must not be NULL"
-                                       : rows_ > 0 ? "already begun" : "fold_units < 0");
+                                       : rows_ > 0 ? "already begun"
+                                       : fold_units < 0 ? "fold_units < 0" : "extra_bytes < 0");
         return GPAP_ERR_ARG;
     }
     GPAP_TRY(refuse_while_queued(e, "QueuedCall::begin"));   /* one call holds the rows */
@@ -916,14 +925,16 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     /* Marks where the caller asked, the switch is on and the plug has the probe kernel. */
     const bool want_marks = marks && e->marks_enabled &&
                             e->gpu->has_kernel(probe_key(e->fs->shift, wave, false).c_str());
-    /* A fold's units (QueuedCall::fold) and the marks are the buffers a call may allocate
-     * besides the launch buffers: counted here, as every later allocation must be. Today the
-     * readout slice every sizing keeps would hold both, so a limit test cannot see either term
-     * go; they are counted so that a smaller slice cannot uncover them. */
+    /* A fold's units (QueuedCall::fold), the marks and a caller's own launch buffers (a vivify
+     * call's keep flags) are the buffers a call may allocate besides the launch buffers:
+     * counted here, as every later allocation must be. Today the readout slice every sizing
+     * keeps would hold the first two, so a limit test cannot see either term go; they are
+     * counted so that a smaller slice cannot uncover them. */
     const int64_t fit = engine_batch(e, kQueueRowBytes, 0,
                                      queue_call_bytes(n_sets, width) +
                                          fold_units * (int64_t)sizeof(int64_t) +
-                                         (want_marks ? probe_mark_bytes(e->fs->num_vars) : 0),
+                                         (want_marks ? probe_mark_bytes(e->fs->num_vars) : 0) +
+                                         extra_bytes,
                                      false);
     if (fit <= 0) {                          /* and says nothing of a queue that does not fit */
         e->bound = chunk_bound;
@@ -1307,6 +1318,102 @@ gpap_status QueuedCall::launch_probes(const int32_t *lits, int64_t n, int32_t ke
     return GPAP_OK;
 }
 
+bool QueuedCall::can_vivify() const {
+    gpap_engine *e = e_;
+    const int wave = e->mode == GPAP_MODE_WAVE ? 1 : 0;
+    /* The build that stops as well, where the call's launches stop themselves (run_jobs). */
+    const int32_t shift = e->fs->shift;
+    return rows_ > 0 && e->gpu->has_kernel(vivify_key("vivify", shift, wave, false).c_str()) &&
+           (!stop_ || e->gpu->has_kernel(vivify_key("vivify", shift, wave, true).c_str()));
+}
+
+gpap_status QueuedCall::launch_vivify(const int32_t *jobs, int64_t n, int32_t L, int8_t *keep_out,
+                                      int64_t *tests_out, int32_t window, double seconds_left,
+                                      int64_t *done_out) {
+    gpap_engine *e = e_;
+    if (!can_vivify() || !jobs || !keep_out || !done_out || n <= 0 || n > max_jobs_ || L <= 0 ||
+        e->K <= 0) {
+        set_error("QueuedCall::launch_vivify: bad arguments (n=%lld of at most %lld, L=%d, "
+                  "rows=%d, vivify kernel %s%s)", (long long)n, (long long)max_jobs_, L, rows_,
+                  rows_ > 0 && can_vivify() ? "present" : "absent",
+                  done_out ? "" : ", no done_out");
+        return GPAP_ERR_ARG;
+    }
+    *done_out = 0;
+    const double t0 = host_seconds();
+    const double call_at = t0 + seconds_left;      /* +infinity stays infinity */
+    GPAP_TRY(use_ctx(e));
+    const int32_t rows = e->K;
+    gpap::Gpu *g = e->gpu;
+    /* The jobs and the keep flags are within what begin took off the budget: queue_call_bytes
+     * for the matrix, the caller's extra_bytes for the flags. */
+    GPAP_TRY(stage(e, e->queue_dec, jobs, (size_t)n * (size_t)L * sizeof(int32_t)));
+    GPAP_TRY(e->queue_keep.reserve(e->mem, (size_t)n * (size_t)L));
+    GPAP_TRY(e->queue_sums.reserve(e->mem, (size_t)rows * kQueueRowBytes));
+    GPAP_TRY(e->queue_next.reserve(e->mem, 16));
+
+    /* Dirty until the readbacks show the launches ran to their end, as in launch. */
+    const int32_t clean_prev = e->packed_clean_rows;
+    e->packed_clean_rows = 0;
+    e->abits_diverged = 1;
+    const int wave = e->mode == GPAP_MODE_WAVE ? 1 : 0;
+    const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
+    /* The windowed kernel takes two rows a program (work and base): half the programs.
+     * window < 0: the prefix rule (_bcp_vivify_prefix_kernel), the walk's arguments. */
+    const bool win = window > 0 && rows >= 2 &&
+                     g->has_kernel(vivify_key("vivify_win", e->fs->shift, wave, false).c_str()) &&
+                     (!stop_ ||
+                      g->has_kernel(vivify_key("vivify_win", e->fs->shift, wave, true).c_str()));
+    const char *family = win ? "vivify_win" : window < 0 ? "vivify_prefix" : "vivify";
+    const std::string key = vivify_key(family, e->fs->shift, wave, false);
+    const std::string key_stop = vivify_key(family, e->fs->shift, wave, true);
+    if (!g->has_kernel(key.c_str()) || (stop_ && !g->has_kernel(key_stop.c_str()))) {
+        set_error("QueuedCall::launch_vivify: the backend has no %s kernel", family);
+        e->packed_clean_rows = clean_prev;
+        e->abits_diverged = 0;
+        return GPAP_ERR_KERNEL;
+    }
+    const int32_t programs = win ? rows / 2 : rows;
+    std::vector<int64_t> sums;
+    int64_t done = 0;
+    GPAP_TRY(run_jobs(
+        n, call_at,
+        [&](bool stop) {
+            const char *k = (stop ? key_stop : key).c_str();
+            if (win)
+                return g->run(k, programs, 1,
+                              {buf(e->packed), buf(e->abits), buf(e->queue_dec),
+                               buf(e->fs->occ_off), buf(e->fs->occ_mid), buf(e->fs->occ_cls),
+                               buf(e->fs->packed_flushed), buf(e->fs->abits_flushed),
+                               buf(e->trail), buf(e->queue_next), buf(e->queue_keep),
+                               buf(e->queue_sums), i32(M), i32(NW), i32(L), i32(cap),
+                               i32((int32_t)n), i32(window)});
+            return g->run(k, programs, 1,
+                          {buf(e->packed), buf(e->abits), buf(e->queue_dec), buf(e->fs->occ_off),
+                           buf(e->fs->occ_mid), buf(e->fs->occ_cls), buf(e->fs->packed_flushed),
+                           buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
+                           buf(e->queue_keep), buf(e->queue_sums), i32(M), i32(NW), i32(L),
+                           i32(cap), i32((int32_t)n)});
+        },
+        &sums, &done));
+    e->queue_mode = e->mode;
+    GPAP_TRY(g->download(keep_out, e->queue_keep.ptr, 0, (size_t)done * (size_t)L));
+    /* The programs' sums: a windowed launch writes half the rows', and the rest are not its. */
+    int64_t tests = 0;
+    for (int32_t r = 0; r < programs; ++r) {
+        e->host_ops += sums[(size_t)r * 3];
+        e->host_props += sums[(size_t)r * 3 + 1];
+        tests += sums[(size_t)r * 3 + 2];
+    }
+    if (tests_out) *tests_out += tests;
+    e->packed_clean_rows = clean_prev;
+    e->abits_diverged = 0;
+    last_ = done;                 /* next_block grows from what ran, which a cut makes smaller */
+    took_ = host_seconds() - t0;
+    *done_out = done;
+    return GPAP_OK;
+}
+
 QueuedCall::~QueuedCall() {
     gpap_engine *e = e_;
     if (rows_ <= 0 || !e) return;
@@ -1314,7 +1421,7 @@ QueuedCall::~QueuedCall() {
     if (!e->gpu) return;
     e->gpu->make_current();
     for (DevBuf *b : {&e->queue_dec, &e->queue_next, &e->queue_conf, &e->queue_impl,
-                      &e->queue_sums, &e->fold_dec, &e->probe_marks})
+                      &e->queue_sums, &e->fold_dec, &e->probe_marks, &e->queue_keep})
         b->release();
     if (e->auto_mode && e->K > 0) e->mode = resolve_mode(e, e->K);   /* as gpap_engine_reset */
 }

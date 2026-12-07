@@ -145,7 +145,7 @@ def test_wave_atomics_are_relaxed_and_ordered_by_barriers(tmp_path):
         assert wave["BAR.SYNC"] == scalar["BAR.SYNC"] + 2, \
             f"{key}: {wave['BAR.SYNC']} barriers, its scalar twin {scalar['BAR.SYNC']}"
         checked += 1
-    assert checked == 18, f"checked {checked} WAVE kernels, expected 18"
+    assert checked == 30, f"checked {checked} WAVE kernels, expected 30"
 
 
 @pytest.mark.gpu

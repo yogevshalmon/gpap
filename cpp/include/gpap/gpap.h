@@ -282,6 +282,23 @@ gpap_status gpap_check_sets(gpap_engine *e, const int32_t *lits, const int64_t *
  * GPAP_ERR_MEMORY rather than run a one-row batch. */
 int64_t gpap_check_chunk_size(gpap_engine *e, int64_t n_sets, int64_t max_lits);
 
+/* Batched vivification (the walk; cpp/kernels/bcp.py, _bcp_vivify_kernel): shorten each of `n`
+ * clauses, each one IMPLIED by the formula (the caller's promise: a learned clause, say). Each
+ * clause's literals are tested in the order given, on the clause as it stands after the
+ * removals before. A literal l goes when "l true, every other literal still in the clause
+ * false" propagates to a conflict. The clauses are flattened DIMACS literals `lits` with
+ * (n+1,) `offsets`, as gpap_check_sets takes sets. keep_out (offsets[n],) int8: 1 = the
+ * literal stays; a clause keeps at least one. The flags depend only on each clause, its order
+ * and the formula, never on rows or blocks. `tests_out`, which may be NULL, receives the
+ * propagations run. `window` > 0 shares a base propagation among each `window` consecutive
+ * positions' tests (two rows a program); the flags are the same. `window` < 0 runs the prefix
+ * rule instead (_bcp_vivify_prefix_kernel): one propagation a clause, each literal read under
+ * the kept literals before it, false; a weaker result than the walk's, also sound. Runs on the queue
+ * (gpap::QueuedCall) and leaves the engine as a queued gpap_check_sets does. GPAP_ERR_KERNEL
+ * where the queue cannot engage or the backend has no vivify kernel. */
+gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t n,
+                        int32_t window, int8_t *keep_out, int64_t *tests_out);
+
 /* ------------------------------------------------------------------ probing
  * The combinatorial form of entry point 1 — "which k-subsets of this literal set conflict" —
  * behind failed-literal detection, entailed-clause mining, backbone extraction and lookahead.

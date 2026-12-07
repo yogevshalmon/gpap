@@ -218,7 +218,7 @@ class QueuedCall {
      * dispatch rule, which chooses for a chunk; the call's end gives the engine that rule's
      * kernel back. */
     gpap_status begin(int32_t requested, int64_t n_sets, int64_t width, int64_t first_block,
-                      int64_t fold_units = 0, bool marks = false);
+                      int64_t fold_units = 0, bool marks = false, int64_t extra_bytes = 0);
     /* Whether begin started a call: the caller then launches, else it runs its chunk loop.
      * Read only after begin returned GPAP_OK: one that failed part-way may read true over rows
      * it never set up, and its caller returns the error instead. */
@@ -282,10 +282,28 @@ class QueuedCall {
     /* The call is engaged and begin was asked for marks, the engine's switch is on ($GPAP_MARKS)
      * and the plug has the probe kernel. */
     bool can_mark() const { return rows_ > 0 && mark_ver_ > 0; }
+    /* One launch of `n` clauses (<= kQueueMaxJobs jobs of up to `L` literal INDICES each,
+     * row-major int32 with -1 padding, n * L within kQueueMaxLits unless one clause alone is
+     * wider) on the vivify kernel (bcp.py, _bcp_vivify_kernel). Each clause must be implied by
+     * the formula. keep_out (n * L,) int8: 1 = the literal stays, 0 = it goes or is padding; the
+     * walk is exact, so the flags depend only on each clause and the baseline. `tests_out`, which
+     * may be NULL, receives the tests the launch ran. `window` > 0 runs the windowed kernel
+     * (_bcp_vivify_win_kernel: a base shared by each window's tests, two rows a program) and
+     * gives the same flags; `window` < 0 runs the prefix rule (_bcp_vivify_prefix_kernel), which
+     * is weaker. `seconds_left` and `*done_out` as in `launch`: the flags are written for the
+     * `done` clauses that finished, a prefix. Every row is at the baseline after the launch, as
+     * after `launch`. Only where can_vivify(). */
+    gpap_status launch_vivify(const int32_t *jobs, int64_t n, int32_t L, int8_t *keep_out,
+                              int64_t *tests_out, int32_t window, double seconds_left,
+                              int64_t *done_out);
+    /* The call is engaged and the plug has the vivify kernel (both builds where the call's
+     * launches stop themselves). */
+    bool can_vivify() const;
 
   private:
-    /* The launches of one `launch` or `launch_probes` over `n` staged jobs: `run(stop)` runs
-     * the call's kernel once, the build that stops at its header's deadline or the plain one
+    /* The launches of one `launch`, `launch_probes` or `launch_vivify` over `n` staged jobs:
+     * `run(stop)` runs the call's kernel once, the build that stops at its header's deadline or
+     * the plain one
      * (bcp.py, _claim). Each launch gets the earlier of `call_at`, the caller's deadline in host
      * seconds (+infinity for none), and, under a watchdog, its slice; where the call can stop
      * that deadline goes on the device's clock, the build that stops runs, and the counter comes
@@ -585,6 +603,9 @@ struct gpap_engine {
        three int64 sums per row; and a fold's units (QueuedCall::fold). Released when a queued
        call ends (~QueuedCall). */
     gpap::DevBuf queue_dec, queue_next, queue_conf, queue_impl, queue_sums, fold_dec;
+    /* a vivify launch's keep flags, one int8 per job literal (QueuedCall::launch_vivify).
+       Released with the buffers above. */
+    gpap::DevBuf queue_keep;
     /* a queued call's marks (QueuedCall::launch_probes): an int32 per literal, shared by the
        rows. Released with the buffers above. */
     gpap::DevBuf probe_marks;
