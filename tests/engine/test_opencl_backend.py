@@ -473,12 +473,54 @@ def test_mining_circuits_is_backend_invariant(circuit_cnfs, name):
         _mined("opencl", c["nv"], c["clauses"], (1,))
 
 
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.gpu
+@opencl
+def test_vivify_agrees_across_backends(circuit_cnfs, shift, mode):
+    """`gpap_vivify` keeps the same literals on both backends under each rule, with either
+    propagate kernel: the walk, the windowed walk (a base row and a work row a clause) and the
+    prefix rule, on an unrolled circuit, where tests/engine/test_vivify.py's pure-Python
+    reference would be slow. The clauses are implied with literals to spare: formula clauses
+    padded with four other literals, and the negations of six-literal sets the CUDA engine
+    propagates to a conflict. Fails if a kernel of either backend keeps or drops a literal the
+    other does not."""
+    c = circuit_cnfs["b03-c5"]
+    nv, formula = c["nv"], c["clauses"]
+    f = _core.Formula.from_clauses(nv, formula)
+    rng = random.Random(106)
+    cuda = _engine("cuda", f, force_shift=shift, mode=mode)
+    sets = [[v if rng.random() < 0.5 else -v for v in rng.sample(range(1, nv + 1), 6)]
+            for _ in range(3000)]
+    conflict = cuda.check_sets(np.array(sets, np.int32).reshape(-1),
+                               np.arange(len(sets) + 1, dtype=np.int64) * 6)[0]
+    clauses = [[-x for x in s] for s, bad in zip(sets, conflict) if bad][:300]
+    assert len(clauses) >= 100, len(clauses)
+    for base in rng.sample(formula, 300):
+        taken = {abs(x) for x in base}
+        clause = list(base) + [v if rng.random() < 0.5 else -v
+                               for v in rng.sample(range(1, nv + 1), 4) if v not in taken]
+        rng.shuffle(clause)
+        clauses.append(clause)
+    lits = np.array([x for cl in clauses for x in cl], np.int32)
+    off = np.cumsum([0] + [len(cl) for cl in clauses]).astype(np.int64)
+    out = {}
+    for backend in ("cuda", "opencl"):
+        eng = cuda if backend == "cuda" else _engine(backend, f, force_shift=shift, mode=mode)
+        out[backend] = [eng.vivify(lits, off, window=1)[0], eng.vivify(lits, off, window=8)[0],
+                        eng.vivify(lits, off, prefix=True)[0]]
+        assert eng.queue_mode() == mode, (backend, eng.queue_mode())
+    for rule, a, b in zip(("walk", "window", "prefix"), out["cuda"], out["opencl"]):
+        np.testing.assert_array_equal(a, b, err_msg=rule)
+        assert 0 < int((~a).sum()) < len(a), rule
+
+
 # ---------------------------------------------------------------- what the backend refuses
 
 @opencl
 def test_unported_kernels_are_refused_by_name():
-    """The OpenCL backend has no trajectory kernel, no vivify kernel and no device-pointer entry
-    points. Asking for one is an error that names the backend, never a silent wrong answer."""
+    """The OpenCL backend has no trajectory kernel and no device-pointer entry points. Asking
+    for one is an error that names the backend, never a silent wrong answer."""
     f = _core.Formula.from_clauses(4, [[1, 2, 3], [-1, 2], [3, 4]])
     eng = _engine("opencl", f)
     eng.reset(4)
@@ -487,9 +529,6 @@ def test_unported_kernels_are_refused_by_name():
     assert e.value.status == 5                                  # GPAP_ERR_KERNEL
     with pytest.raises(_core.GpapError, match="takes host arrays"):
         eng.apply_dev(0x1000, 1)
-    with pytest.raises(_core.GpapError, match="'vivify' is not part of the opencl backend") as e:
-        eng.vivify(np.array([1, 2, 3], dtype=np.int32), np.array([0, 3], dtype=np.int64))
-    assert e.value.status == 5                                  # GPAP_ERR_KERNEL
 
 
 @opencl

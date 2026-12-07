@@ -24,7 +24,7 @@
  *     with NVIDIA's `%globaltimer` (inline PTX) on NVIDIA's driver and with no clock elsewhere,
  *     since gpap uses a clock only where its rate is stated (issue 100), and a device whose
  *     compiler refuses the clock runs without one. The stamp kernel "clock", and the queued
- *     kernels built to stop (queue_stop, probe_stop), exist only where a clock does, and
+ *     kernels built to stop (the `_stop` keys), exist only where a clock does, and
  *     stated_clock_hz() says its rate. */
 #include "gpap_internal.hpp"
 
@@ -196,7 +196,7 @@ constexpr uint32_t kNoRows = 0;
 constexpr uint32_t kFixRows = rows_at({0, 1, 8});      /* st, ab, ..., trail */
 constexpr uint32_t kCleanRows = rows_at({0, 1, 9});    /* st, ab, ..., init, trail */
 constexpr uint32_t kQueueRows = rows_at({0, 1, 8});    /* st, ab, ..., ab_init, trail; the
-                                                          * probe kernel's too */
+                                                          * probe and vivify kernels' too */
 constexpr uint32_t kFirstRows = rows_at({0});          /* bcast_rows' dst, or ab */
 constexpr uint32_t kSoundRows = rows_at({0, 1});       /* st, ab */
 constexpr uint32_t kRebaseRows = rows_at({0, 1, 2});   /* st, ab, trail (the fold's: row 0) */
@@ -248,6 +248,30 @@ constexpr ClSpec kSpecs[] = {
     {"probe_stop.s8.w0", ROWS, 1, kQueueRows, true},
     {"probe_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
     {"probe_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
+    {"vivify.s16.w0", ROWS, 1, kQueueRows},
+    {"vivify.s8.w0", ROWS, 1, kQueueRows},
+    {"vivify.s16.w1", LANES, kWaveW, kQueueRows},
+    {"vivify.s8.w1", LANES, kWaveW, kQueueRows},
+    {"vivify_win.s16.w0", ROWS, 1, kQueueRows},
+    {"vivify_win.s8.w0", ROWS, 1, kQueueRows},
+    {"vivify_win.s16.w1", LANES, kWaveW, kQueueRows},
+    {"vivify_win.s8.w1", LANES, kWaveW, kQueueRows},
+    {"vivify_prefix.s16.w0", ROWS, 1, kQueueRows},
+    {"vivify_prefix.s8.w0", ROWS, 1, kQueueRows},
+    {"vivify_prefix.s16.w1", LANES, kWaveW, kQueueRows},
+    {"vivify_prefix.s8.w1", LANES, kWaveW, kQueueRows},
+    {"vivify_stop.s16.w0", ROWS, 1, kQueueRows, true},
+    {"vivify_stop.s8.w0", ROWS, 1, kQueueRows, true},
+    {"vivify_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
+    {"vivify_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
+    {"vivify_win_stop.s16.w0", ROWS, 1, kQueueRows, true},
+    {"vivify_win_stop.s8.w0", ROWS, 1, kQueueRows, true},
+    {"vivify_win_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
+    {"vivify_win_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
+    {"vivify_prefix_stop.s16.w0", ROWS, 1, kQueueRows, true},
+    {"vivify_prefix_stop.s8.w0", ROWS, 1, kQueueRows, true},
+    {"vivify_prefix_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
+    {"vivify_prefix_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
     {"rebase", LANES, kWaveW, kRebaseRows},
     {"clock", ROWS, 1, kNoRows, true},
     {"bcast_rows", GRID, 4, kFirstRows},
