@@ -195,15 +195,17 @@ extern "C" gpap_status gpap_check_sets(gpap_engine *e, const int32_t *lits,
 }
 
 /* gpap_vivify's one path: the clauses in blocks on the queue's rows (QueuedCall::launch_vivify),
- * sorted by length so a block pads little; every keep flag goes back to the clause's own
- * literal. The order never changes a flag: the walk on a clause depends on that clause alone. */
+ * longest first: a clause's tests run one after another on one row, so a launch ends no sooner
+ * than its longest clause, and one that starts last would end last. Sorted, a block pads
+ * little; every keep flag goes back to the clause's own literal. The order never changes a
+ * flag: the walk on a clause depends on that clause alone. */
 static gpap_status vivify_on_queue(gpap_engine *e, gpap::QueuedCall &q, const int32_t *lits,
                                    const int64_t *offsets, int64_t n, int32_t window,
                                    int8_t *keep_out, int64_t *tests_out) {
     std::vector<int64_t> order(static_cast<size_t>(n));
     std::iota(order.begin(), order.end(), int64_t{0});
     std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) {
-        return offsets[a + 1] - offsets[a] < offsets[b + 1] - offsets[b];
+        return offsets[a + 1] - offsets[a] > offsets[b + 1] - offsets[b];
     });
     std::vector<int32_t> jobs;
     std::vector<int8_t> keep;
