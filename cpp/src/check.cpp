@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <limits>
 #include <numeric>
+#include <string>
 #include <vector>
 
 using gpap::lit_index_from_dimacs;
@@ -193,10 +194,58 @@ extern "C" gpap_status gpap_check_sets(gpap_engine *e, const int32_t *lits,
                            sat_out);
 }
 
-/* Batched vivification on the queue's rows (QueuedCall::launch_vivify): validate everything
- * first, as gpap_check_sets does, then launch blocks of clauses sorted by length, so a block
- * pads little; every keep flag goes back to the clause's own literal. The order never changes a
- * flag: the walk on a clause depends on that clause alone. */
+/* gpap_vivify's one path: the clauses in blocks on the queue's rows (QueuedCall::launch_vivify),
+ * sorted by length so a block pads little; every keep flag goes back to the clause's own
+ * literal. The order never changes a flag: the walk on a clause depends on that clause alone. */
+static gpap_status vivify_on_queue(gpap_engine *e, gpap::QueuedCall &q, const int32_t *lits,
+                                   const int64_t *offsets, int64_t n, int32_t window,
+                                   int8_t *keep_out, int64_t *tests_out) {
+    std::vector<int64_t> order(static_cast<size_t>(n));
+    std::iota(order.begin(), order.end(), int64_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) {
+        return offsets[a + 1] - offsets[a] < offsets[b + 1] - offsets[b];
+    });
+    std::vector<int32_t> jobs;
+    std::vector<int8_t> keep;
+    for (int64_t a = 0; a < n;) {
+        const int64_t block = q.next_block(std::numeric_limits<double>::infinity());
+        int64_t b = a, L = 1;
+        while (b < n && b - a < block) {
+            const int64_t c = order[static_cast<size_t>(b)];
+            const int64_t L2 = std::max(L, offsets[c + 1] - offsets[c]);
+            if (b > a && (b - a + 1) * L2 > gpap::kQueueMaxLits) break;
+            L = L2;
+            ++b;
+        }
+        jobs.assign(static_cast<size_t>(b - a) * static_cast<size_t>(L), -1);
+        for (int64_t i = a; i < b; ++i) {
+            const int64_t c = order[static_cast<size_t>(i)];
+            for (int64_t j = offsets[c]; j < offsets[c + 1]; ++j)
+                jobs[static_cast<size_t>(i - a) * static_cast<size_t>(L) +
+                     static_cast<size_t>(j - offsets[c])] =
+                    static_cast<int32_t>(lit_index_from_dimacs(lits[j], e->fs->num_vars));
+        }
+        keep.resize(jobs.size());
+        /* No deadline of the call's own: the launch runs every clause, in as many slices as a
+         * watchdog makes (QueuedCall::run_jobs). */
+        int64_t done = 0;
+        GPAP_TRY(q.launch_vivify(jobs.data(), b - a, static_cast<int32_t>(L), keep.data(),
+                                 tests_out, window, std::numeric_limits<double>::infinity(),
+                                 &done));
+        b = a + done;
+        for (int64_t i = a; i < b; ++i) {
+            const int64_t c = order[static_cast<size_t>(i)];
+            for (int64_t j = offsets[c]; j < offsets[c + 1]; ++j)
+                keep_out[j] = keep[static_cast<size_t>(i - a) * static_cast<size_t>(L) +
+                                   static_cast<size_t>(j - offsets[c])];
+        }
+        a = b;
+    }
+    return GPAP_OK;
+}
+
+/* Batched vivification: validate everything first, as gpap_check_sets does, then run on the
+ * queue, the one path (vivify_on_queue). */
 extern "C" gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets,
                                    int64_t n, int32_t window, int8_t *keep_out,
                                    int64_t *tests_out) {
@@ -243,60 +292,31 @@ extern "C" gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const in
         }
     std::fill(keep_out, keep_out + total, static_cast<int8_t>(1));
 
-    std::vector<int64_t> order(static_cast<size_t>(n));
-    std::iota(order.begin(), order.end(), int64_t{0});
-    std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) {
-        return offsets[a + 1] - offsets[a] < offsets[b + 1] - offsets[b];
-    });
     /* The keep flags of one launch have the shape of its job matrix: at most kQueueMaxLits,
-     * or one clause alone. Counted by begin, beside the matrix (queue_call_bytes). One row a
-     * clause at most (`requested`), and one test a literal at most (`n_sets`), so a call of a
-     * few clauses still engages. */
+     * or one clause alone. Counted by begin, beside the matrix (queue_call_bytes). The rows
+     * a clause takes at most (`requested`: two for the windowed kernel, its work and base
+     * rows), and one test a literal at most (`n_sets`, at least one more than the rows, so a
+     * call of a few clauses still engages). */
     const int64_t keep_bytes =
         std::min<int64_t>(n * width, std::max<int64_t>(gpap::kQueueMaxLits, width));
+    const int64_t rows = std::min<int64_t>(n * (window > 0 ? 2 : 1),
+                                           std::numeric_limits<int32_t>::max() - 1);
     gpap::QueuedCall q(e);
-    GPAP_TRY(q.begin(static_cast<int32_t>(std::min<int64_t>(n, std::numeric_limits<int32_t>::max())),
-                     std::max<int64_t>(total, n + 1), width, 4096, 0, false, keep_bytes));
-    if (!q.engaged() || !q.can_vivify()) {
-        set_error("gpap_vivify: the queue did not engage or the backend has no vivify kernel "
-                  "($GPAP_QUEUE, $GPAP_CLEAN, the formula's own units, or the plug)");
+    GPAP_TRY(q.begin(static_cast<int32_t>(rows), std::max<int64_t>(total, rows + 1), width, 4096, 0,
+                     false, keep_bytes));
+    if (!q.engaged()) {
+        std::string why;
+        if (const gpap_status st = q.memory_refusal(&why); st != GPAP_OK) {
+            set_error("%s", why.c_str());
+            return st;
+        }
+        set_error("gpap_vivify: the queue did not engage ($GPAP_QUEUE, $GPAP_CLEAN or the "
+                  "formula's own units)");
         return GPAP_ERR_KERNEL;
     }
-    std::vector<int32_t> jobs;
-    std::vector<int8_t> keep;
-    for (int64_t a = 0; a < n;) {
-        const int64_t block = q.next_block(std::numeric_limits<double>::infinity());
-        int64_t b = a, L = 1;
-        while (b < n && b - a < block) {
-            const int64_t c = order[static_cast<size_t>(b)];
-            const int64_t L2 = std::max(L, offsets[c + 1] - offsets[c]);
-            if (b > a && (b - a + 1) * L2 > gpap::kQueueMaxLits) break;
-            L = L2;
-            ++b;
-        }
-        jobs.assign(static_cast<size_t>(b - a) * static_cast<size_t>(L), -1);
-        for (int64_t i = a; i < b; ++i) {
-            const int64_t c = order[static_cast<size_t>(i)];
-            for (int64_t j = offsets[c]; j < offsets[c + 1]; ++j)
-                jobs[static_cast<size_t>(i - a) * static_cast<size_t>(L) +
-                     static_cast<size_t>(j - offsets[c])] =
-                    static_cast<int32_t>(lit_index_from_dimacs(lits[j], e->fs->num_vars));
-        }
-        keep.resize(jobs.size());
-        /* No deadline of the call's own: the launch runs every clause, in as many slices as a
-         * watchdog makes (QueuedCall::run_jobs). */
-        int64_t done = 0;
-        GPAP_TRY(q.launch_vivify(jobs.data(), b - a, static_cast<int32_t>(L), keep.data(),
-                                 tests_out, window, std::numeric_limits<double>::infinity(),
-                                 &done));
-        b = a + done;
-        for (int64_t i = a; i < b; ++i) {
-            const int64_t c = order[static_cast<size_t>(i)];
-            for (int64_t j = offsets[c]; j < offsets[c + 1]; ++j)
-                keep_out[j] = keep[static_cast<size_t>(i - a) * static_cast<size_t>(L) +
-                                   static_cast<size_t>(j - offsets[c])];
-        }
-        a = b;
+    if (!q.can_vivify()) {
+        set_error("kernel 'vivify' is not part of the %s backend", e->gpu->backend());
+        return GPAP_ERR_KERNEL;
     }
-    return GPAP_OK;
+    return vivify_on_queue(e, q, lits, offsets, n, window, keep_out, tests_out);
 }

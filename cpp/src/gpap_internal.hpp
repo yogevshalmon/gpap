@@ -223,6 +223,13 @@ class QueuedCall {
      * Read only after begin returned GPAP_OK: one that failed part-way may read true over rows
      * it never set up, and its caller returns the error instead. */
     bool engaged() const { return rows_ > 0; }
+    /* Why begin declined for lack of memory: the sizing's status, its message in `why`;
+     * GPAP_OK when it did not. For a caller with no chunk path to fall back on (gpap_vivify),
+     * which reports the refusal as gpap_check_sets would. */
+    gpap_status memory_refusal(std::string *why) const {
+        if (why) *why = refused_why_;
+        return refused_;
+    }
     /* Sets the next launch takes, with `seconds_left` of the call's deadline (infinity without
      * one): the block rule of queue_blocks.hpp, given `first_block`, the sets and seconds of
      * the last launch, the watchdog, and whether the call's launches stop themselves, which
@@ -324,6 +331,8 @@ class QueuedCall {
 
     gpap_engine *e_;
     int32_t rows_ = 0;
+    gpap_status refused_ = GPAP_OK;  /* begin's sizing left no row (memory_refusal) */
+    std::string refused_why_;
     int64_t first_ = 1, last_ = 0;   /* the first block, and the sets the last launch took */
     /* The most sets a launch takes: kQueueMaxJobs, or fewer where the device limits one
      * buffer, so the job matrix of the call's widest sets stays one buffer under it. */

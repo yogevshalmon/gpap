@@ -247,9 +247,10 @@ the literals on the row's trail. The second is complete because the baseline is 
 no clause can force a literal that is false there, so a bit set during a set belongs to a literal
 on the trail or to the negation of one, and a literal shares its word with its negation.
 
-What runs on it: the probe sweeps (`gpap_probe_*`, so mining too) and `gpap_check_sets` when it
-returns flags and counts only. A call that reads a row after its set, for assignments or sat
-counts, stays in chunks: a queued row is back at the baseline by then. The answers are the
+What runs on it: the probe sweeps (`gpap_probe_*`, so mining too), `gpap_check_sets` when it
+returns flags and counts only, and `gpap_vivify` (a clause a set; CUDA only, issue 106). A call
+that reads a row after its set, for assignments or sat counts, stays in chunks: a queued row is
+back at the baseline by then. The answers are the
 chunked sweep's, in the same order, because a set starts from the baseline whichever row runs it
 and BCP is confluent.
 

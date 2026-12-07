@@ -102,16 +102,18 @@ def test_the_clock_stamp_is_shipped():
 
 def test_only_the_builds_that_stop_read_the_device_clock(tmp_path):
     """Each queued kernel ships in two builds (bcp.py, _claim). The one built to stop
-    (queue_stop, probe_stop) reads the device clock before it claims a job (SR_GLOBALTIMER, the
+    (queue_stop, probe_stop and the vivify kernels' `_stop` builds) reads the device clock before
+    it claims a job (SR_GLOBALTIMER, the
     `%globaltimer` register), and past the deadline a row may take only the launch's first job,
     by a compare-and-swap; the stamp reads the same clock, so a launch stops on the clock the
     host mapped its deadline onto. The plain build, which a launch with no deadline runs, reads
     no clock and swaps nothing: its claim loop is the bare atomic add it had before the stop.
     Fails if a build that stops loses its check, or a plain build gains one."""
     table = _kernel_table()
-    stops = sorted(k for k in table if k.startswith(("queue_stop.", "probe_stop.")))
-    plain = sorted(k for k in table if k.startswith(("queue.", "probe.")))
-    assert len(stops) == 8 and len(plain) == 8, (stops, plain)
+    families = ("queue", "probe", "vivify", "vivify_win", "vivify_prefix")
+    stops = sorted(k for k in table if k.startswith(tuple(f + "_stop." for f in families)))
+    plain = sorted(k for k in table if k.startswith(tuple(f + "." for f in families)))
+    assert len(stops) == 20 and len(plain) == 20, (stops, plain)
     for key in stops + ["clock"]:
         sass = _sass(table[key], tmp_path, key)
         assert "SR_GLOBALTIMER" in sass, f"{key} never reads the device clock"

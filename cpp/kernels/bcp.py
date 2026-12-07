@@ -1189,13 +1189,16 @@ def _bcp_vivify_prefix_kernel(
         one, and every later literal goes;
       - free: it is kept, set false and propagated; a conflict ends the clause at this literal,
         and every later literal goes.
-    The row restores itself once, after the clause.
+    The row restores itself once, after the clause. A clause keeps at least one literal: when
+    every literal is false at the baseline, the first stays.
 
     Soundness: with K the literals kept so far, "K false forces l false" makes C without l
     implied (C is); "K false forces l true" and "K false conflicts" make K + l and K implied on
-    their own. The kept set only grows, so each step's premise still holds at the end. The flags
-    depend on the clause's order and the baseline alone (BCP is confluent). The result is weaker
-    than the walk's: a literal is tested against the ones before it only.
+    their own. The kept set only grows, so each step's premise still holds at the end. A clause
+    whose every literal is false at the baseline is implied only by an unsatisfiable formula,
+    which implies every clause, so keeping its first literal is sound too. The flags depend on
+    the clause's order and the baseline alone (BCP is confluent). The result is weaker than the
+    walk's: a literal is tested against the ones before it only.
 
     Memory order: each value is read after the barrier that ends the propagate or the restore
     before it; the seed is thread 0's store, ordered before the lanes by the barrier that opens
@@ -1216,6 +1219,7 @@ def _bcp_vivify_prefix_kernel(
         head = B * 0
         tail = B * 0
         done = B * 0
+        nkept = B * 0
         for p in range(0, B):
             litp = tl.load(row_dec + p)
             kp = B * 0
@@ -1240,6 +1244,9 @@ def _bcp_vivify_prefix_kernel(
                     if conflict != 0:
                         done = done + 1
             tl.store(row_keep + p, kp.to(tl.int8))
+            nkept += kp
+        if (nkept == 0) & (tl.load(row_dec) >= 0):
+            tl.store(row_keep, (B * 0 + 1).to(tl.int8))   # every literal false at the root
         sum_props += tail
         _restore_row(st_row, ab_row, init_ptr, ab_init_ptr, trail_row, occ_off_ptr, occ_mid_ptr,
                      occ_cls_ptr, tail, M, NW, W)

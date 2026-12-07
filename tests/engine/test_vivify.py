@@ -52,7 +52,7 @@ def _ref_walk(formula, clause):
 def _ref_prefix(formula, clause):
     """The prefix rule on one clause with the reference BCP: the literals go false one at a
     time on top of the kept ones before; one already false goes, one already true or a conflict
-    ends the clause there."""
+    ends the clause there. A clause keeps its first literal when every literal goes."""
     kept = []
     for l in clause:
         conflict, asg = ref_bcp(formula, [lit_idx(-x) for x in kept])
@@ -64,7 +64,7 @@ def _ref_prefix(formula, clause):
         kept.append(l)
         if ref_bcp(formula, [lit_idx(-x) for x in kept])[0]:
             return kept
-    return kept
+    return kept or list(clause[:1])
 
 
 def _implied_clauses(rng, formula, nv, n):
@@ -228,3 +228,91 @@ def test_vivify_rejects_a_bad_literal():
     lits, off = _flat([[1, 4]])
     with pytest.raises(_core.GpapError):
         engine.vivify(lits, off)
+
+
+@pytest.mark.parametrize("window", [0, 4, -1])
+def test_vivify_stopping_builds_resume_to_the_plain_builds_flags(monkeypatch, window):
+    """Proves each kernel's stopping build (`*_stop`, which a launch with a deadline runs) gives
+    the plain build's flags: with a watchdog's slice of 0 every launch stops after one clause and
+    the queue resumes it (QueuedCall::run_jobs), so every resumed launch's first clause is
+    checked too. Fails if the stopping build does not run, or resumes from the wrong clause."""
+    rng = random.Random(5)
+    nv = 40
+    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    clauses = _implied_clauses(rng, formula, nv, 150)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    lits, off = _flat(clauses)
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
+    want, _ = engine.vivify(lits, off, window)
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1")
+    monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "1")
+    monkeypatch.setenv("GPAP_QUEUE_SLICE", "0")
+    before = engine.queue_stats()[0]
+    got, _ = engine.vivify(lits, off, window)
+    assert engine.queue_stats()[0] - before > 1, "the call did not stop and resume"
+    assert np.array_equal(got, want)
+
+
+def test_vivify_takes_no_test_counter():
+    """Proves `tests_out` is optional: gpap_vivify with a NULL counter gives the flags it gives
+    with one."""
+    rng = random.Random(4)
+    nv = 40
+    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    lits, off = _flat(_implied_clauses(rng, formula, nv, 50))
+    want, _ = engine.vivify(lits, off, 0)
+    keep = np.ones(int(off[-1]), dtype=np.int8)
+    _core.check(_core.load().gpap_vivify(engine._h, _core._p(lits, _core.c_int32),
+                                         _core._p(off, _core.c_int64), len(off) - 1, 0,
+                                         _core._p(keep, _core.c_int8), None), "gpap_vivify")
+    assert np.array_equal(keep.astype(bool), want)
+
+
+@pytest.mark.parametrize("window", [2, 8])
+def test_vivify_window_on_one_clause_gives_the_walks_flags(window):
+    """Proves the windowed kernel's flags are the walk's on a call of one clause, the fewest rows
+    a call takes (the windowed kernel runs two rows a clause)."""
+    rng = random.Random(6)
+    nv = 40
+    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    clauses = [c for c in _implied_clauses(rng, formula, nv, 40)
+               if len(_ref_walk(formula, c)) < len(c)][:5]
+    assert clauses, "the inputs must leave the walk something to remove"
+    for c in clauses:
+        lits, off = _flat([c])
+        keep, _ = engine.vivify(lits, off, window)
+        assert _kept(lits, off, keep) == [_ref_walk(formula, c)]
+
+
+def test_every_rule_keeps_a_literal_when_every_literal_is_false_at_the_root():
+    """Proves a clause keeps at least one literal, as gpap_vivify promises, when every literal is
+    false at the root: only an unsatisfiable formula implies such a clause, here one whose
+    conflict unit propagation does not reach, so the root is consistent and the call runs.
+    Fails if the prefix rule drops every literal it finds false."""
+    formula = [[-1], [-2], [3, 4], [3, -4], [-3, 4], [-3, -4]]
+    engine = _core.Engine(_core.Formula.from_clauses(4, formula))
+    lits, off = _flat([[1, 2]])
+    for window in (-1, 0, 4):
+        keep, _ = engine.vivify(lits, off, window)
+        assert keep.sum() >= 1, f"window {window} emptied the clause"
+    keep, _ = engine.vivify(lits, off, -1)
+    assert _kept(lits, off, keep) == [_ref_prefix(formula, [1, 2])]
+
+
+def test_vivify_reports_a_memory_refusal_as_one():
+    """Proves a call that the memory limit leaves no row for fails with GPAP_ERR_MEMORY and the
+    sizing's reason, as gpap_check_sets does, not as a missing kernel."""
+    rng = random.Random(8)
+    nv = 40
+    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    lits, off = _flat(_implied_clauses(rng, formula, nv, 200))
+    _core.set_mem_limit(4096, 0)             # not one row beside what the engine holds
+    try:
+        with pytest.raises(_core.GpapMemoryError, match="not even one row fits"):
+            engine.vivify(lits, off, 0)
+    finally:
+        _core.set_mem_limit(None, 0)

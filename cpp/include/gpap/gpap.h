@@ -291,11 +291,13 @@ int64_t gpap_check_chunk_size(gpap_engine *e, int64_t n_sets, int64_t max_lits);
  * literal stays; a clause keeps at least one. The flags depend only on each clause, its order
  * and the formula, never on rows or blocks. `tests_out`, which may be NULL, receives the
  * propagations run. `window` > 0 shares a base propagation among each `window` consecutive
- * positions' tests (two rows a program); the flags are the same. `window` < 0 runs the prefix
- * rule instead (_bcp_vivify_prefix_kernel): one propagation a clause, each literal read under
- * the kept literals before it, false; a weaker result than the walk's, also sound. Runs on the queue
- * (gpap::QueuedCall) and leaves the engine as a queued gpap_check_sets does. GPAP_ERR_KERNEL
- * where the queue cannot engage or the backend has no vivify kernel. */
+ * positions' tests (two rows a clause; where one row is all that fits, the walk runs); the flags
+ * are the same. `window` < 0 runs the prefix rule instead (_bcp_vivify_prefix_kernel): one
+ * propagation a clause, each literal read under the kept literals before it, false; a weaker
+ * result than the walk's, also sound. Runs on the queue (gpap::QueuedCall) and leaves the engine
+ * as a queued gpap_check_sets does. GPAP_ERR_MEMORY where the memory limit leaves no row, as
+ * gpap_check_sets; GPAP_ERR_KERNEL where the queue cannot engage or the backend lacks the
+ * kernel, named in the message. */
 gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t n,
                         int32_t window, int8_t *keep_out, int64_t *tests_out);
 
