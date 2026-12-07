@@ -40,7 +40,7 @@ engine's; the engine's device is on its `GPU backend` line.
 | the width-1 fixpoint (`gpap_probe_fixpoint`), folding on the queue's rows | yes | yes |
 | the fixpoint's marks and kept states (the probe kernel, [ENGINE.md](ENGINE.md) §3) | yes | yes |
 | sampling (`gpap sample`, `gpap_sampler_*`, `gpap_engine_trajectory`) | yes | no: refused |
-| clause vivification (`gpap_vivify`) | yes | no: refused |
+| clause vivification (`gpap_vivify`) | yes | yes |
 | device pointers (`gpap_engine_apply_dev`, `gpap_engine_trajectory_dev`) | yes | no: refused |
 
 "Refused" means the call fails with `GPAP_ERR_KERNEL` or `GPAP_ERR_ARG` and a message that names
@@ -72,7 +72,7 @@ one that does not count where it should; `gpap_engine_clock_hz` (Python: `Engine
 `gpap info` say whether an engine's queued launches can stop. `GPAP_QUEUE_CLOCK=0` compiles `bcp.cl` without a clock on every device: the plug reads it once,
 when it first lists its devices, for tests and as an escape hatch. As in Triton, each queued
 kernel comes in two builds: the plain one, for a launch with no deadline, on every device, and
-the one that stops (`queue_stop`, `probe_stop`), only where the device has a clock.
+the one that stops (the `_stop` keys), only where the device has a clock.
 
 ## Getting an OpenCL runtime
 
