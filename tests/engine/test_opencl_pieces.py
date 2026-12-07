@@ -256,6 +256,51 @@ def _fixpoint_workload(mode: str, shift: int) -> dict:
     return out
 
 
+def _vivify_workload(mode: str, shift: int) -> dict:
+    """gpap_vivify under each rule on the queue's rows: the walk, the windowed walk (program k
+    runs work row 2k and base row 2k + 1) and the prefix rule, on 300 clauses the formula
+    implies: its own clauses padded with other literals, and the negations of sets that
+    propagate to a conflict (the pure-Python reference, so both sides vivify the same clauses).
+    Per rule: the keep flags, the rows the call ran on and the kernel it ran. And the rows one
+    buffer holds of the packed words and of the trail under the limit."""
+    import random
+
+    import numpy as np
+
+    from gpap.engine import _core
+    from tests.reference.bcp import lit_idx, ref_bcp
+    from tests.support import random_cnf
+
+    rng = random.Random(106)
+    nv = 240
+    formula = random_cnf(rng, nv, 1000, kmin=2, kmax=5)
+    e = _core.Engine(_core.Formula.from_clauses(nv, formula), mode=mode, force_shift=shift)
+    clauses = []
+    while len(clauses) < 300:
+        if rng.random() < 0.5:
+            base = rng.choice(formula)
+            clause = list(base) + [v if rng.random() < 0.5 else -v
+                                   for v in rng.sample(range(1, nv + 1), 4)
+                                   if v not in {abs(x) for x in base}]
+            rng.shuffle(clause)
+            clauses.append(clause)
+        else:
+            s = [v if rng.random() < 0.5 else -v for v in rng.sample(range(1, nv + 1), 6)]
+            if ref_bcp(formula, [lit_idx(x) for x in s])[0]:
+                clauses.append([-x for x in s])
+    lits = np.array([x for c in clauses for x in c], np.int32)
+    off = np.cumsum([0] + [len(c) for c in clauses]).astype(np.int64)
+    out = {"packed_rows": LIMIT // (4 * e.num_long),
+           "trail_rows": LIMIT // (4 * _core.trail_cap(nv))}
+    for rule, kw in (("walk", dict(window=1)), ("window", dict(window=8)),
+                     ("prefix", dict(prefix=True))):
+        keep, _ = e.vivify(lits, off, **kw)
+        out[rule] = keep.astype(int).tolist()
+        out[rule + "_rows"] = e.K
+        out[rule + "_kernel"] = e.queue_mode()
+    return out
+
+
 def _child(args: list, limit: "int | str | None", tmp_path,
            name: str) -> subprocess.CompletedProcess:
     """Run `args` in a process of its own on the OpenCL backend, under `limit` if given, with
@@ -399,6 +444,27 @@ def test_the_fixpoints_folds_move_rows_in_pieces_as_in_one_buffer(mode, tmp_path
         assert all(row == s["root"] for row in s["assignment"]), which
 
 
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+@pytest.mark.parametrize("shift", [16, 8])
+def test_vivify_keeps_in_pieces_what_it_keeps_in_one_buffer(mode, shift, tmp_path):
+    """gpap_vivify on the queue's rows in pieces keeps the literals it keeps in one buffer, under
+    the walk, the windowed walk and the prefix rule. The rows span more than three pieces of
+    packed words and two of trail, and a piece holds an odd number of rows of each, so some of
+    the windowed walk's programs have their work row and their base row in two pieces: each
+    row of the pair must be found through its own piece (bcp.cl, gpap_row)."""
+    split = _run("vivify", mode, shift, LIMIT, tmp_path)
+    whole = _run("vivify", mode, shift, None, tmp_path)
+    packed, trail = split["packed_rows"], split["trail_rows"]
+    assert packed % 2 == 1 and trail % 2 == 1, (packed, trail)
+    for rule in ("walk", "window", "prefix"):
+        rows = split[rule + "_rows"]
+        assert rows > 3 * packed and rows > 2 * trail, (rule, rows, packed, trail)
+        assert split[rule + "_kernel"] == whole[rule + "_kernel"] == mode, rule
+        assert split[rule] == whole[rule], rule
+        assert 0 < whole[rule].count(0) < len(whole[rule]), rule
+    assert whole["walk"] == whole["window"]
+
+
 def test_a_buffer_past_the_limit_is_refused_as_memory_with_the_limit_named(tmp_path):
     """Every buffer but the row state is one buffer, and the plug checks each against the limit
     itself, so on any runtime one past it fails as a memory error naming the limit. A formula's
@@ -472,5 +538,6 @@ def test_a_malformed_limit_is_an_error(tmp_path):
 
 if __name__ == "__main__":
     work = {"main": _main_workload, "wide": _wide_workload, "queue": _queue_workload,
-            "wide_sets": _wide_sets_workload, "fixpoint": _fixpoint_workload}[sys.argv[1]]
+            "wide_sets": _wide_sets_workload, "fixpoint": _fixpoint_workload,
+            "vivify": _vivify_workload}[sys.argv[1]]
     print(json.dumps(work(sys.argv[2], int(sys.argv[3]))))

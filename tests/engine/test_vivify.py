@@ -11,9 +11,11 @@ What the tests prove:
 * the engine is at its baseline afterwards: a check gives what it gave before;
 * the prefix rule (`window` < 0, `_bcp_vivify_prefix_kernel`) gives exactly the reference's
   clauses, each implied, and leaves the baseline too.
-CUDA only: the OpenCL plug has no vivify kernel and refuses it by name.
+Every test runs on the backend the suite runs on (`engine`), so `GPAP_BACKEND=opencl` holds the
+OpenCL kernels (`cpp/kernels/bcp.cl`) to the same reference.
 """
 import itertools
+import os
 import random
 
 import numpy as np
@@ -23,7 +25,22 @@ from gpap.engine import _core
 from tests.reference.bcp import lit_idx, ref_bcp
 from tests.support import random_cnf
 
-pytestmark = [pytest.mark.gpu, pytest.mark.cuda_only]
+pytestmark = pytest.mark.engine
+
+
+def _or_skip_without_a_clock(engine, fn):
+    """fn(), or a skip where the call asked for launches that stop themselves
+    ($GPAP_QUEUE_CLOCK=1) and the device has no clock to stop at, which only a device that need
+    not have one may say (test_queue._must_stop: every CUDA device and NVIDIA's own OpenCL
+    driver must). Elsewhere the refusal fails the test."""
+    try:
+        return fn()
+    except _core.GpapError as err:
+        name = engine.device_name
+        must = engine.backend == "cuda" or ("CUDA" in name and "PoCL" not in name)
+        if "GPAP_QUEUE_CLOCK" not in str(err) or must:
+            raise
+        pytest.skip(f"{name} has no clock a queued launch can stop at")
 
 
 def _flat(clauses):
@@ -257,7 +274,7 @@ def test_vivify_stopping_builds_resume_to_the_plain_builds_flags(monkeypatch, wi
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "1")
     monkeypatch.setenv("GPAP_QUEUE_SLICE", "0")
     before = engine.queue_stats()[0]
-    got, _ = _run(engine, lits, off, window)
+    got, _ = _or_skip_without_a_clock(engine, lambda: _run(engine, lits, off, window))
     assert engine.queue_stats()[0] - before > 1, "the call did not stop and resume"
     assert np.array_equal(got, want)
 
@@ -369,6 +386,9 @@ def test_vivify_budget_ends_with_the_clauses_that_finished(monkeypatch, rule):
     them, and every other clause keeps every literal. Under both stopping rules: a launch that
     stops itself on the device clock, and one checked between launches ($GPAP_QUEUE_CLOCK=0).
     Fails if a stopped launch's clauses are read past what it finished."""
+    if os.environ.get("OCLGRIND_LOG"):
+        pytest.skip("20,000 clauses are past what Oclgrind simulates in a laptop's memory; the "
+                    "budget's stops are checked on every other device")
     rng = random.Random(10)
     nv = 40
     formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
@@ -379,7 +399,7 @@ def test_vivify_budget_ends_with_the_clauses_that_finished(monkeypatch, rule):
     want, full = engine.vivify(lits, off)
     assert full.walked == len(clauses)
     monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1" if rule == "clock" else "0")
-    keep, st = engine.vivify(lits, off, seconds=1e-6)
+    keep, st = _or_skip_without_a_clock(engine, lambda: engine.vivify(lits, off, seconds=1e-6))
     assert st.stop == 2 and 0 < st.walked < len(clauses)               # GPAP_PROBE_DEADLINE
     order = _longest_first(off)
     for rank, i in enumerate(order):
