@@ -959,14 +959,15 @@ def _bcp_vivify_kernel(
             ok = (lit >= 0).to(tl.int32)
             tl.store(row_keep + j, ok.to(tl.int8))
             alive += ok
+        nl = alive                  # the clause's own length: the padding is at the row's end
         tl.debug_barrier()          # the flags before any thread reads them
-        for p in range(0, B):
+        for p in range(0, nl):
             litp = tl.load(row_dec + p)
             kp = tl.load(row_keep + p).to(tl.int32)
             if (litp >= 0) & (kp != 0) & (alive >= 2):
                 conflict = B * 0
                 tail = B * 0
-                for j in range(0, B):
+                for j in range(0, nl):
                     lj = tl.load(row_dec + j)
                     kj = tl.load(row_keep + j).to(tl.int32)
                     if (lj >= 0) & (kj != 0) & (conflict == 0):
@@ -1090,15 +1091,17 @@ def _bcp_vivify_win_kernel(
     while job < N_JOBS:
         row_dec = dec_ptr + job * B
         row_keep = keep_ptr + job * B
+        nl = B * 0                  # the clause's own length: the padding is at the row's end
         for j in range(0, B):
             lit = tl.load(row_dec + j)
             tl.store(row_keep + j, (lit >= 0).to(tl.int8))
+            nl += (lit >= 0).to(tl.int32)
         tl.debug_barrier()          # the flags before any thread reads them
-        alive = _kept_in(row_dec, row_keep, B * 0, B, B)
+        alive = nl
         lo = B * 0
-        while (lo < B) & (alive >= 2):
-            hi = tl.minimum(lo + WIN, B)
-            if _kept_in(row_dec, row_keep, lo, hi, B) > 0:
+        while (lo < nl) & (alive >= 2):
+            hi = tl.minimum(lo + WIN, nl)
+            if _kept_in(row_dec, row_keep, lo, hi, nl) > 0:
                 tb = B * 0                  # the base's trail length
                 live = B * 0 + 1            # 0 once the base conflicts: no test runs then
                 p = lo - 1
@@ -1115,7 +1118,7 @@ def _bcp_vivify_win_kernel(
                         # the base: every kept literal outside [lo, hi) false; a test: p's
                         # literal true and the window's other kept literals false
                         t, c = _seed_set(ab_r, tr_r, row_dec, row_keep, lo, hi,
-                                         p * (1 - base) - base, B, B * 0)
+                                         p * (1 - base) - base, nl, B * 0)
                         h = B * 0
                         nops = B * 0
                         h, t, c, nops = _propagate_any(st_r, ab_r, tr_r, occ_off_ptr,
@@ -1128,10 +1131,10 @@ def _bcp_vivify_win_kernel(
                             if c != 0:
                                 # every test of the window conflicts: its kept literals go, in
                                 # order
-                                for j in range(0, B):
+                                for j in range(lo, hi):
                                     kj = tl.load(row_keep + j).to(tl.int32)
                                     lj = tl.load(row_dec + j)
-                                    if (j >= lo) & (j < hi) & (lj >= 0) & (kj != 0) & (alive >= 2):
+                                    if (lj >= 0) & (kj != 0) & (alive >= 2):
                                         tl.store(row_keep + j, (B * 0).to(tl.int8))
                                         alive -= 1
                                         sum_tests += 1
