@@ -937,6 +937,8 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
                                          extra_bytes,
                                      false);
     if (fit <= 0) {                          /* and says nothing of a queue that does not fit */
+        refused_ = e->sizing_status != GPAP_OK ? e->sizing_status : GPAP_ERR_MEMORY;
+        refused_why_ = get_error();
         e->bound = chunk_bound;
         e->refit_next = chunk_refit;
         e->sizing_status = chunk_status;
@@ -1358,17 +1360,16 @@ gpap_status QueuedCall::launch_vivify(const int32_t *jobs, int64_t n, int32_t L,
     e->abits_diverged = 1;
     const int wave = e->mode == GPAP_MODE_WAVE ? 1 : 0;
     const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
-    /* The windowed kernel takes two rows a program (work and base): half the programs.
-     * window < 0: the prefix rule (_bcp_vivify_prefix_kernel), the walk's arguments. */
-    const bool win = window > 0 && rows >= 2 &&
-                     g->has_kernel(vivify_key("vivify_win", e->fs->shift, wave, false).c_str()) &&
-                     (!stop_ ||
-                      g->has_kernel(vivify_key("vivify_win", e->fs->shift, wave, true).c_str()));
+    /* The windowed kernel takes two rows a program (work and base): half the programs. With
+     * one row, all a tight limit may leave, the walk runs: its flags are the windowed
+     * kernel's. window < 0: the prefix rule (_bcp_vivify_prefix_kernel), the walk's arguments.
+     * A kernel the plug lacks is refused by name, never replaced by another. */
+    const bool win = window > 0 && rows >= 2;
     const char *family = win ? "vivify_win" : window < 0 ? "vivify_prefix" : "vivify";
     const std::string key = vivify_key(family, e->fs->shift, wave, false);
     const std::string key_stop = vivify_key(family, e->fs->shift, wave, true);
     if (!g->has_kernel(key.c_str()) || (stop_ && !g->has_kernel(key_stop.c_str()))) {
-        set_error("QueuedCall::launch_vivify: the backend has no %s kernel", family);
+        set_error("kernel '%s' is not part of the %s backend", family, g->backend());
         e->packed_clean_rows = clean_prev;
         e->abits_diverged = 0;
         return GPAP_ERR_KERNEL;

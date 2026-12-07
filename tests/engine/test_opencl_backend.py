@@ -477,8 +477,8 @@ def test_mining_circuits_is_backend_invariant(circuit_cnfs, name):
 
 @opencl
 def test_unported_kernels_are_refused_by_name():
-    """The OpenCL backend has no trajectory kernel and no device-pointer entry points. Asking
-    for one is an error that names the backend, never a silent wrong answer."""
+    """The OpenCL backend has no trajectory kernel, no vivify kernel and no device-pointer entry
+    points. Asking for one is an error that names the backend, never a silent wrong answer."""
     f = _core.Formula.from_clauses(4, [[1, 2, 3], [-1, 2], [3, 4]])
     eng = _engine("opencl", f)
     eng.reset(4)
@@ -487,6 +487,9 @@ def test_unported_kernels_are_refused_by_name():
     assert e.value.status == 5                                  # GPAP_ERR_KERNEL
     with pytest.raises(_core.GpapError, match="takes host arrays"):
         eng.apply_dev(0x1000, 1)
+    with pytest.raises(_core.GpapError, match="'vivify' is not part of the opencl backend") as e:
+        eng.vivify(np.array([1, 2, 3], dtype=np.int32), np.array([0, 3], dtype=np.int64))
+    assert e.value.status == 5                                  # GPAP_ERR_KERNEL
 
 
 @opencl

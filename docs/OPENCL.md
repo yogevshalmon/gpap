@@ -40,6 +40,7 @@ engine's; the engine's device is on its `GPU backend` line.
 | the width-1 fixpoint (`gpap_probe_fixpoint`), folding on the queue's rows | yes | yes |
 | the fixpoint's marks and kept states (the probe kernel, [ENGINE.md](ENGINE.md) §3) | yes | yes |
 | sampling (`gpap sample`, `gpap_sampler_*`, `gpap_engine_trajectory`) | yes | no: refused |
+| clause vivification (`gpap_vivify`) | yes | no: refused |
 | device pointers (`gpap_engine_apply_dev`, `gpap_engine_trajectory_dev`) | yes | no: refused |
 
 "Refused" means the call fails with `GPAP_ERR_KERNEL` or `GPAP_ERR_ARG` and a message that names
