@@ -88,6 +88,14 @@ def _implied_clauses(rng, formula, nv, n):
     return out
 
 
+def _run(engine, lits, off, rule):
+    """One call in this file's shorthand: `rule` 0 is the plain walk (window 1), w > 0 the walk
+    with window w, -1 the prefix rule. Returns (keep, stats)."""
+    if rule < 0:
+        return engine.vivify(lits, off, prefix=True)
+    return engine.vivify(lits, off, window=rule if rule > 0 else 1)
+
+
 def _kept(lits, off, keep):
     return [lits[off[i]:off[i + 1]][keep[off[i]:off[i + 1]]].tolist() for i in range(len(off) - 1)]
 
@@ -104,8 +112,8 @@ def test_vivify_flags_are_the_walks(seed):
     removed = sum(len(c) for c in clauses) - sum(len(c) for c in want)
     assert removed > 0, "the inputs must leave the walk something to remove"
     for window in (0, 2, 4, 8):
-        keep, tests = engine.vivify(lits, off, window)
-        assert tests > 0
+        keep, st = _run(engine, lits, off, window)
+        assert st.tests > 0
         assert _kept(lits, off, keep) == want, f"window {window}"
 
 
@@ -140,7 +148,7 @@ def test_vivify_keeps_every_clause_implied():
     lits, off = _flat(clauses)
     caught = 0
     for window in (0, 4):
-        keep, _ = engine.vivify(lits, off, window)
+        keep, _ = _run(engine, lits, off, window)
         for c in _kept(lits, off, keep):
             assert c and all(_holds(c, m) for m in models), (window, c)
             # The control: one literal more removed must break some clause, or the model check
@@ -160,8 +168,8 @@ def test_vivify_leaves_the_engine_at_its_baseline():
     s_lits, s_off = _flat(sets)
     before = engine.check_sets(s_lits, s_off)[0]
     lits, off = _flat(_implied_clauses(rng, formula, nv, 300))
-    engine.vivify(lits, off, 0)
-    engine.vivify(lits, off, 4)
+    _run(engine, lits, off, 0)
+    _run(engine, lits, off, 4)
     after = engine.check_sets(s_lits, s_off)[0]
     assert np.array_equal(before, after)
 
@@ -187,8 +195,8 @@ def test_prefix_flags_are_the_references(seed):
     cut = sum(w == c[:len(w)] and len(w) < len(c) for w, c in zip(want, clauses))
     dropped = sum(w != c[:len(w)] for w, c in zip(want, clauses))
     assert cut > 0 and dropped > 0, "the inputs must end some clauses early and drop inner literals"
-    keep, tests = engine.vivify(lits, off, -1)
-    assert tests > 0
+    keep, st = _run(engine, lits, off, -1)
+    assert st.tests > 0
     assert _kept(lits, off, keep) == want
 
 
@@ -213,7 +221,7 @@ def test_prefix_keeps_every_clause_implied_and_the_baseline():
     s_lits, s_off = _flat(sets)
     before = engine.check_sets(s_lits, s_off)[0]
     lits, off = _flat(clauses)
-    keep, _ = engine.vivify(lits, off, -1)
+    keep, _ = _run(engine, lits, off, -1)
     caught = 0
     for c in _kept(lits, off, keep):
         assert c and all(_holds(c, m) for m in models), c
@@ -244,30 +252,32 @@ def test_vivify_stopping_builds_resume_to_the_plain_builds_flags(monkeypatch, wi
     lits, off = _flat(clauses)
     monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
-    want, _ = engine.vivify(lits, off, window)
+    want, _ = _run(engine, lits, off, window)
     monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1")
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "1")
     monkeypatch.setenv("GPAP_QUEUE_SLICE", "0")
     before = engine.queue_stats()[0]
-    got, _ = engine.vivify(lits, off, window)
+    got, _ = _run(engine, lits, off, window)
     assert engine.queue_stats()[0] - before > 1, "the call did not stop and resume"
     assert np.array_equal(got, want)
 
 
-def test_vivify_takes_no_test_counter():
-    """Proves `tests_out` is optional: gpap_vivify with a NULL counter gives the flags it gives
-    with one."""
+def test_vivify_null_options_and_stats_are_the_defaults():
+    """Proves `opts` and `stats_out` are optional: gpap_vivify with NULL for both gives the
+    flags of `{0}` options, which are the window-8 walk's."""
     rng = random.Random(4)
     nv = 40
     formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
     engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
     lits, off = _flat(_implied_clauses(rng, formula, nv, 50))
-    want, _ = engine.vivify(lits, off, 0)
+    want, _ = engine.vivify(lits, off, window=8)
+    zero, _ = engine.vivify(lits, off)
     keep = np.ones(int(off[-1]), dtype=np.int8)
     _core.check(_core.load().gpap_vivify(engine._h, _core._p(lits, _core.c_int32),
-                                         _core._p(off, _core.c_int64), len(off) - 1, 0,
+                                         _core._p(off, _core.c_int64), len(off) - 1, None,
                                          _core._p(keep, _core.c_int8), None), "gpap_vivify")
     assert np.array_equal(keep.astype(bool), want)
+    assert np.array_equal(zero, want)
 
 
 @pytest.mark.parametrize("window", [2, 8])
@@ -283,7 +293,7 @@ def test_vivify_window_on_one_clause_gives_the_walks_flags(window):
     assert clauses, "the inputs must leave the walk something to remove"
     for c in clauses:
         lits, off = _flat([c])
-        keep, _ = engine.vivify(lits, off, window)
+        keep, _ = _run(engine, lits, off, window)
         assert _kept(lits, off, keep) == [_ref_walk(formula, c)]
 
 
@@ -296,9 +306,9 @@ def test_every_rule_keeps_a_literal_when_every_literal_is_false_at_the_root():
     engine = _core.Engine(_core.Formula.from_clauses(4, formula))
     lits, off = _flat([[1, 2]])
     for window in (-1, 0, 4):
-        keep, _ = engine.vivify(lits, off, window)
+        keep, _ = _run(engine, lits, off, window)
         assert keep.sum() >= 1, f"window {window} emptied the clause"
-    keep, _ = engine.vivify(lits, off, -1)
+    keep, _ = _run(engine, lits, off, -1)
     assert _kept(lits, off, keep) == [_ref_prefix(formula, [1, 2])]
 
 
@@ -313,6 +323,68 @@ def test_vivify_reports_a_memory_refusal_as_one():
     _core.set_mem_limit(4096, 0)             # not one row beside what the engine holds
     try:
         with pytest.raises(_core.GpapMemoryError, match="not even one row fits"):
-            engine.vivify(lits, off, 0)
+            engine.vivify(lits, off)
     finally:
         _core.set_mem_limit(None, 0)
+
+
+@pytest.mark.parametrize("bad", [dict(window=-1), dict(prefix=2), dict(seconds=-1.0),
+                                 dict(seconds=float("nan"))])
+def test_vivify_refuses_options_out_of_range(bad):
+    """Proves a negative window, a prefix switch other than 0 or 1, and a negative or NaN budget
+    are refused before anything runs, the flags untouched."""
+    engine = _core.Engine(_core.Formula.from_clauses(3, [[1, 2], [-2, 3]]))
+    lits, off = _flat([[1, 2, 3]])
+    with pytest.raises(_core.GpapError) as e:
+        engine.vivify(lits, off, **bad)
+    assert e.value.status == 1                                  # GPAP_ERR_ARG
+
+
+@pytest.mark.parametrize("rule", [8, 1, -1])
+def test_vivify_stats_count_what_the_flags_show(rule):
+    """Proves the stats: every clause walked, `removed` the literals whose flag is 0,
+    `shortened` the clauses with one, tests run, the call complete, its time measured."""
+    rng = random.Random(9)
+    nv = 40
+    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    clauses = _implied_clauses(rng, formula, nv, 200)
+    lits, off = _flat(clauses)
+    keep, st = _run(engine, lits, off, rule)
+    assert st.clauses == len(clauses) and st.walked == len(clauses)
+    assert st.removed == int((~keep).sum()) > 0
+    assert st.shortened == sum(1 for i in range(len(clauses)) if not keep[off[i]:off[i + 1]].all())
+    assert st.tests > 0 and st.stop == 0 and st.seconds > 0             # GPAP_PROBE_COMPLETE
+
+
+def _longest_first(off):
+    lens = np.diff(off)
+    return sorted(range(len(lens)), key=lambda i: -lens[i])            # stable, as the call's
+
+
+@pytest.mark.parametrize("rule", ["clock", "between"])
+def test_vivify_budget_ends_with_the_clauses_that_finished(monkeypatch, rule):
+    """Proves the time budget: a call cut by it reports DEADLINE and walked < clauses, the
+    clauses it walked are the first ones longest first and carry the flags an uncut call gives
+    them, and every other clause keeps every literal. Under both stopping rules: a launch that
+    stops itself on the device clock, and one checked between launches ($GPAP_QUEUE_CLOCK=0).
+    Fails if a stopped launch's clauses are read past what it finished."""
+    rng = random.Random(10)
+    nv = 40
+    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    base = _implied_clauses(rng, formula, nv, 400)
+    clauses = [base[i % len(base)] for i in range(20000)]
+    lits, off = _flat(clauses)
+    want, full = engine.vivify(lits, off)
+    assert full.walked == len(clauses)
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1" if rule == "clock" else "0")
+    keep, st = engine.vivify(lits, off, seconds=1e-6)
+    assert st.stop == 2 and 0 < st.walked < len(clauses)               # GPAP_PROBE_DEADLINE
+    order = _longest_first(off)
+    for rank, i in enumerate(order):
+        got = keep[off[i]:off[i + 1]]
+        if rank < st.walked:
+            assert np.array_equal(got, want[off[i]:off[i + 1]]), (rank, i)
+        else:
+            assert got.all(), (rank, i)

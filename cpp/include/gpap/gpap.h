@@ -282,24 +282,50 @@ gpap_status gpap_check_sets(gpap_engine *e, const int32_t *lits, const int64_t *
  * GPAP_ERR_MEMORY rather than run a one-row batch. */
 int64_t gpap_check_chunk_size(gpap_engine *e, int64_t n_sets, int64_t max_lits);
 
-/* Batched vivification (the walk; cpp/kernels/bcp.py, _bcp_vivify_kernel): shorten each of `n`
- * clauses, each one IMPLIED by the formula (the caller's promise: a learned clause, say). Each
- * clause's literals are tested in the order given, on the clause as it stands after the
- * removals before. A literal l goes when "l true, every other literal still in the clause
- * false" propagates to a conflict. The clauses are flattened DIMACS literals `lits` with
- * (n+1,) `offsets`, as gpap_check_sets takes sets. keep_out (offsets[n],) int8: 1 = the
- * literal stays; a clause keeps at least one. The flags depend only on each clause, its order
- * and the formula, never on rows or blocks. `tests_out`, which may be NULL, receives the
- * propagations run. `window` > 0 shares a base propagation among each `window` consecutive
- * positions' tests (two rows a clause; where one row is all that fits, the walk runs); the flags
- * are the same. `window` < 0 runs the prefix rule instead (_bcp_vivify_prefix_kernel): one
- * propagation a clause, each literal read under the kept literals before it, false; a weaker
- * result than the walk's, also sound. Runs on the queue (gpap::QueuedCall) and leaves the engine
- * as a queued gpap_check_sets does. GPAP_ERR_MEMORY where the memory limit leaves no row, as
- * gpap_check_sets; GPAP_ERR_KERNEL where the queue cannot engage or the backend lacks the
- * kernel, named in the message. */
+/* ------------------------------------------------------------------ vivification
+ * Shorten clauses the formula implies (learned clauses, say): the walk tests each clause's
+ * literals in the order given, on the clause as it stands after the removals before, and a
+ * literal l goes when "l true, every other literal still in the clause false" propagates to a
+ * conflict (cpp/kernels/bcp.py, the vivify kernels; docs/ENGINE.md, "Vivification"). */
+
+/** How to vivify. Every field is optional and 0 is its default, so `{0}` and a NULL options
+ *  pointer are the same call: the walk, window 8, no budget. */
+typedef struct {
+    double  seconds;   /* wall-clock budget, 0 = none. A launch on a device with a clock stops
+                        * itself at it, elsewhere it is checked between launches; the call ends
+                        * with the clauses that finished (gpap_vivify_stats::walked), the longest
+                        * ones, and every other clause keeps every literal */
+    int32_t window;    /* the walk's tests share one base propagation among this many
+                        * consecutive positions, on two rows a clause; 1 = no sharing, one row a
+                        * clause; 0 = the default, 8. The flags are the same at every window */
+    int32_t prefix;    /* 1 = the prefix rule instead of the walk: one propagation a clause,
+                        * each literal read under the kept ones before it, false; a weaker
+                        * result, also sound. `window` is not read. 0 = the walk */
+} gpap_vivify_options;
+
+/** What a call did. */
+typedef struct {
+    int64_t clauses;   /* asked */
+    int64_t walked;    /* finished: all of them unless the budget cut the call */
+    int64_t tests;     /* propagations run */
+    int64_t removed;   /* literals removed, over the clauses walked */
+    int64_t shortened; /* clauses that lost a literal */
+    int32_t stop;      /* gpap_probe_stop: COMPLETE, or DEADLINE where the budget cut the call */
+    double  seconds;
+} gpap_vivify_stats;
+
+/** Vivify `n` clauses, flattened DIMACS literals `lits` with (n+1,) `offsets`, as
+ *  gpap_check_sets takes sets. keep_out (offsets[n],) int8: 1 = the literal stays; a clause
+ *  keeps at least one. The flags depend only on each clause, its order and the formula, never
+ *  on rows, blocks or the window. Clauses are handed out longest first: a clause's tests run one
+ *  after another on one row, so a launch ends no sooner than its longest clause. `stats_out`
+ *  may be NULL. Runs on the queue (gpap::QueuedCall) and leaves the engine as a queued
+ *  gpap_check_sets does. GPAP_ERR_ARG for options out of range; GPAP_ERR_MEMORY where the
+ *  memory limit leaves no row, as gpap_check_sets; GPAP_ERR_KERNEL where the queue cannot
+ *  engage or the backend lacks the kernel, named in the message. */
 gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t n,
-                        int32_t window, int8_t *keep_out, int64_t *tests_out);
+                        const gpap_vivify_options *opts, int8_t *keep_out,
+                        gpap_vivify_stats *stats_out);
 
 /* ------------------------------------------------------------------ probing
  * The combinatorial form of entry point 1 — "which k-subsets of this literal set conflict" —

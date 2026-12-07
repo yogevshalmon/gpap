@@ -5,6 +5,7 @@
 #include "gpap_internal.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <limits>
 #include <numeric>
 #include <string>
@@ -194,14 +195,31 @@ extern "C" gpap_status gpap_check_sets(gpap_engine *e, const int32_t *lits,
                            sat_out);
 }
 
+namespace {
+
+double steady_seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+/* What vivify_on_queue did: the clauses it walked (a prefix of the longest-first order), what
+ * that removed, and whether the budget cut the call. */
+struct VivifyRun {
+    int64_t walked = 0, tests = 0, removed = 0, shortened = 0;
+    bool cut = false;
+};
+
 /* gpap_vivify's one path: the clauses in blocks on the queue's rows (QueuedCall::launch_vivify),
  * longest first: a clause's tests run one after another on one row, so a launch ends no sooner
  * than its longest clause, and one that starts last would end last. Sorted, a block pads
  * little; every keep flag goes back to the clause's own literal. The order never changes a
- * flag: the walk on a clause depends on that clause alone. */
-static gpap_status vivify_on_queue(gpap_engine *e, gpap::QueuedCall &q, const int32_t *lits,
-                                   const int64_t *offsets, int64_t n, int32_t window,
-                                   int8_t *keep_out, int64_t *tests_out) {
+ * flag: the walk on a clause depends on that clause alone. `kwin` is launch_vivify's: > 0 the
+ * windowed walk, 0 the plain walk, < 0 the prefix rule. With a budget (`call_at` finite) a
+ * launch that stops ends the call with the clauses it finished, and so does the budget passing
+ * between launches; the clauses after them keep every literal (keep_out was filled with 1). */
+gpap_status vivify_on_queue(gpap_engine *e, gpap::QueuedCall &q, const int32_t *lits,
+                            const int64_t *offsets, int64_t n, int32_t kwin, double call_at,
+                            int8_t *keep_out, VivifyRun *run) {
     std::vector<int64_t> order(static_cast<size_t>(n));
     std::iota(order.begin(), order.end(), int64_t{0});
     std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) {
@@ -210,7 +228,12 @@ static gpap_status vivify_on_queue(gpap_engine *e, gpap::QueuedCall &q, const in
     std::vector<int32_t> jobs;
     std::vector<int8_t> keep;
     for (int64_t a = 0; a < n;) {
-        const int64_t block = q.next_block(std::numeric_limits<double>::infinity());
+        const double now = steady_seconds();
+        if (a > 0 && now >= call_at) {          /* the budget passed between launches */
+            run->cut = true;
+            break;
+        }
+        const int64_t block = q.next_block(call_at - now);
         int64_t b = a, L = 1;
         while (b < n && b - a < block) {
             const int64_t c = order[static_cast<size_t>(b)];
@@ -228,34 +251,55 @@ static gpap_status vivify_on_queue(gpap_engine *e, gpap::QueuedCall &q, const in
                     static_cast<int32_t>(lit_index_from_dimacs(lits[j], e->fs->num_vars));
         }
         keep.resize(jobs.size());
-        /* No deadline of the call's own: the launch runs every clause, in as many slices as a
-         * watchdog makes (QueuedCall::run_jobs). */
+        /* A launch finishes a prefix of its clauses (`done`): all of them unless the budget
+         * stopped it (QueuedCall::run_jobs resumes a watchdog's slices on its own). */
         int64_t done = 0;
         GPAP_TRY(q.launch_vivify(jobs.data(), b - a, static_cast<int32_t>(L), keep.data(),
-                                 tests_out, window, std::numeric_limits<double>::infinity(),
-                                 &done));
-        b = a + done;
-        for (int64_t i = a; i < b; ++i) {
+                                 &run->tests, kwin, call_at - steady_seconds(), &done));
+        for (int64_t i = a; i < a + done; ++i) {
             const int64_t c = order[static_cast<size_t>(i)];
-            for (int64_t j = offsets[c]; j < offsets[c + 1]; ++j)
-                keep_out[j] = keep[static_cast<size_t>(i - a) * static_cast<size_t>(L) +
-                                   static_cast<size_t>(j - offsets[c])];
+            int64_t gone = 0;
+            for (int64_t j = offsets[c]; j < offsets[c + 1]; ++j) {
+                const int8_t k = keep[static_cast<size_t>(i - a) * static_cast<size_t>(L) +
+                                      static_cast<size_t>(j - offsets[c])];
+                keep_out[j] = k;
+                gone += k == 0;
+            }
+            run->removed += gone;
+            run->shortened += gone > 0;
         }
-        a = b;
+        run->walked += done;
+        if (done < b - a) {                     /* the budget stopped the launch */
+            run->cut = true;
+            break;
+        }
+        a += done;
     }
     return GPAP_OK;
 }
 
+}  // namespace
+
 /* Batched vivification: validate everything first, as gpap_check_sets does, then run on the
  * queue, the one path (vivify_on_queue). */
 extern "C" gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets,
-                                   int64_t n, int32_t window, int8_t *keep_out,
-                                   int64_t *tests_out) {
+                                   int64_t n, const gpap_vivify_options *opts, int8_t *keep_out,
+                                   gpap_vivify_stats *stats_out) {
+    const double t0 = steady_seconds();
+    gpap_vivify_options o{};                    /* {0} and NULL are the same call */
+    if (opts) o = *opts;
+    if (stats_out) *stats_out = gpap_vivify_stats{};
     if (!e || n < 0) {
         set_error("gpap_vivify: %s", !e ? "engine must not be NULL" : "n must be >= 0");
         return GPAP_ERR_ARG;
     }
-    if (tests_out) *tests_out = 0;
+    if (!(o.seconds >= 0.0) || o.window < 0 || (o.prefix != 0 && o.prefix != 1)) {
+        set_error("gpap_vivify: %s", !(o.seconds >= 0.0) ? "seconds must be >= 0"
+                                     : o.window < 0    ? "window must be >= 0"
+                                                       : "prefix must be 0 or 1");
+        return GPAP_ERR_ARG;
+    }
+    if (stats_out) stats_out->clauses = n;
     if (n == 0) return GPAP_OK;
     if (!offsets || !keep_out) {
         set_error("gpap_vivify: %s must not be NULL", !offsets ? "offsets" : "keep_out");
@@ -294,14 +338,17 @@ extern "C" gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const in
         }
     std::fill(keep_out, keep_out + total, static_cast<int8_t>(1));
 
+    /* launch_vivify's window: the prefix rule (< 0), the plain walk (0: a window of 1), or the
+     * windowed walk, two rows a clause, its work and base rows. */
+    const int32_t window = o.window ? o.window : 8;
+    const int32_t kwin = o.prefix ? -1 : window >= 2 ? window : 0;
     /* The keep flags of one launch have the shape of its job matrix: at most kQueueMaxLits,
      * or one clause alone. Counted by begin, beside the matrix (queue_call_bytes). The rows
-     * a clause takes at most (`requested`: two for the windowed kernel, its work and base
-     * rows), and one test a literal at most (`n_sets`, at least one more than the rows, so a
-     * call of a few clauses still engages). */
+     * a clause takes at most (`requested`), and one test a literal at most (`n_sets`, at least
+     * one more than the rows, so a call of a few clauses still engages). */
     const int64_t keep_bytes =
         std::min<int64_t>(n * width, std::max<int64_t>(gpap::kQueueMaxLits, width));
-    const int64_t rows = std::min<int64_t>(n * (window > 0 ? 2 : 1),
+    const int64_t rows = std::min<int64_t>(n * (kwin > 0 ? 2 : 1),
                                            std::numeric_limits<int32_t>::max() - 1);
     gpap::QueuedCall q(e);
     GPAP_TRY(q.begin(static_cast<int32_t>(rows), std::max<int64_t>(total, rows + 1), width, 4096, 0,
@@ -320,5 +367,17 @@ extern "C" gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const in
         set_error("kernel 'vivify' is not part of the %s backend", e->gpu->backend());
         return GPAP_ERR_KERNEL;
     }
-    return vivify_on_queue(e, q, lits, offsets, n, window, keep_out, tests_out);
+    const double call_at = o.seconds > 0.0 ? t0 + o.seconds
+                                           : std::numeric_limits<double>::infinity();
+    VivifyRun run;
+    GPAP_TRY(vivify_on_queue(e, q, lits, offsets, n, kwin, call_at, keep_out, &run));
+    if (stats_out) {
+        stats_out->walked = run.walked;
+        stats_out->tests = run.tests;
+        stats_out->removed = run.removed;
+        stats_out->shortened = run.shortened;
+        stats_out->stop = run.cut ? GPAP_PROBE_DEADLINE : GPAP_PROBE_COMPLETE;
+        stats_out->seconds = steady_seconds() - t0;
+    }
+    return GPAP_OK;
 }
