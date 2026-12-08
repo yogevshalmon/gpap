@@ -16,6 +16,7 @@ again before relying on it, or before calling the direction closed.
 
 | topic | file |
 |---|---|
+| vivification on the GPU: where its time goes, its speed against one core, how much it shortens (2026-12-07) | [VIVIFY_FINDINGS.md](VIVIFY_FINDINGS.md) |
 | the width-1 failed-literal fixpoint in the core: folds, the chase, marks and kept states (2026-11-27) | [FIXPOINT_FINDINGS.md](FIXPOINT_FINDINGS.md) |
 | the WAVE kernel's relaxed atomics, and the dispatch threshold re-measured (2026-11-26) | [KERNEL_AB_FINDINGS.md](KERNEL_AB_FINDINGS.md) |
 | what the default batch takes of a GPU (2026-11-25) | [MEMORY_FINDINGS.md](MEMORY_FINDINGS.md) |
@@ -167,6 +168,17 @@ again before relying on it, or before calling the direction closed.
   `occ[lit]` is decremented twice. Gated by a regression test.
 
 ## Sampler, mining and uniformity
+
+- **Vivification on an A100 against one core (2026-12-07):** the walk gives the one-core tool's
+  clauses on 33 formulas, 24.5 times as fast at 32,000 clauses a call (4.4 to 94; 7.8 at 2,000),
+  and removes a median 24% of the literals; the prefix rule, 32 times as fast, removes a third
+  of what the walk does in an eighth of its time. Long clauses are the cheapest per literal
+  removed. [VIVIFY](VIVIFY_FINDINGS.md), §5
+
+- **Vivification: the prefix rule before the walk buys nothing (2026-12-07):** it removes the
+  literals whose tests conflict at once, which cost the walk little; the walk's time is in the
+  tests that keep their literal. Same literals removed, 5% slower than the walk alone.
+  [VIVIFY](VIVIFY_FINDINGS.md), §4
 
 - **The width-1 fixpoint chases its folds (2026-11-26):** probing a fold's neighbourhood first
   (ring 0, then back along binary implications) follows chains of failed literals in two or
