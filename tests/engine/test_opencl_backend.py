@@ -479,7 +479,8 @@ def test_mining_circuits_is_backend_invariant(circuit_cnfs, name):
 @opencl
 def test_vivify_agrees_across_backends(circuit_cnfs, shift, mode):
     """`gpap_vivify` keeps the same literals on both backends under each rule, with either
-    propagate kernel: the walk, the windowed walk (a base row and a work row a clause) and the
+    propagate kernel: the walk, the windowed walk (a base row and a work row a clause) at
+    windows 8 and 2 (where nearly every clause has a base, and many bases conflict) and the
     prefix rule, on an unrolled circuit, where tests/engine/test_vivify.py's pure-Python
     reference would be slow. The clauses are implied with literals to spare: formula clauses
     padded with four other literals, and the negations of six-literal sets the CUDA engine
@@ -507,11 +508,13 @@ def test_vivify_agrees_across_backends(circuit_cnfs, shift, mode):
     out = {}
     for backend in ("cuda", "opencl"):
         eng = cuda if backend == "cuda" else _engine(backend, f, force_shift=shift, mode=mode)
-        out[backend] = [eng.vivify(lits, off, window=1)[0], eng.vivify(lits, off, window=8)[0],
-                        eng.vivify(lits, off, prefix=True)[0]]
+        out[backend] = [eng.vivify(lits, off, window=w)[0] for w in (1, 8, 2)] + \
+                       [eng.vivify(lits, off, prefix=True)[0]]
         assert eng.queue_mode() == mode, (backend, eng.queue_mode())
-    for rule, a, b in zip(("walk", "window", "prefix"), out["cuda"], out["opencl"]):
-        np.testing.assert_array_equal(a, b, err_msg=rule)
+    rules = ("walk", "window 8", "window 2", "prefix")
+    differ = [r for r, a, b in zip(rules, out["cuda"], out["opencl"]) if not np.array_equal(a, b)]
+    assert not differ, f"the backends differ under {differ}"
+    for rule, a in zip(rules, out["cuda"]):
         assert 0 < int((~a).sum()) < len(a), rule
 
 

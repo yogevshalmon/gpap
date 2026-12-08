@@ -300,14 +300,17 @@ typedef struct {
                         * clause; 0 = the default, 8. The flags are the same at every window */
     int32_t prefix;    /* 1 = the prefix rule instead of the walk: one propagation a clause,
                         * each literal read under the kept ones before it, false; a weaker
-                        * result, also sound. `window` is not read. 0 = the walk */
+                        * result, also sound. `window` is not used then, but must still be
+                        * >= 0. 0 = the walk */
 } gpap_vivify_options;
 
 /** What a call did. */
 typedef struct {
     int64_t clauses;   /* asked */
     int64_t walked;    /* finished: all of them unless the budget cut the call */
-    int64_t tests;     /* propagations run */
+    int64_t tests;     /* the walk's tests, one per literal tested, the same at every window
+                        * (a window's shared base is not one); the prefix rule's, one per
+                        * literal it sets false and propagates */
     int64_t removed;   /* literals removed, over the clauses walked */
     int64_t shortened; /* clauses that lost a literal */
     int32_t stop;      /* gpap_probe_stop: COMPLETE, or DEADLINE where the budget cut the call */
@@ -317,8 +320,8 @@ typedef struct {
 /** Vivify `n` clauses, flattened DIMACS literals `lits` with (n+1,) `offsets`, as
  *  gpap_check_sets takes sets. keep_out (offsets[n],) int8: 1 = the literal stays; a clause
  *  keeps at least one. The flags depend only on each clause, its order and the formula, never
- *  on rows, blocks or the window. Clauses are handed out longest first: a clause's tests run one
- *  after another on one row, so a launch ends no sooner than its longest clause. `stats_out`
+ *  on rows, blocks or the window. Clauses are handed out longest first, ties in input order: a
+ *  clause's tests run one after another on one row, so a launch ends no sooner than its longest clause. `stats_out`
  *  may be NULL. Runs on the queue (gpap::QueuedCall) and leaves the engine as a queued
  *  gpap_check_sets does. GPAP_ERR_ARG for options out of range; GPAP_ERR_MEMORY where the
  *  memory limit leaves no row, as gpap_check_sets; GPAP_ERR_KERNEL where the queue cannot
