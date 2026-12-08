@@ -27,6 +27,7 @@ Built into `build/` by the library's CMake:
 ./build/gpap_sample formula.cnf [n] [seed] [out.txt]   # C++, gpap::Sampler
 ./build/gpap_assumptions [formula.cnf]                 # C++, gpap::AssumptionChecker
 ./build/gpap_probe formula.cnf [width]                  # C++, gpap::Prober
+./build/gpap_vivify formula.cnf clauses.cnf [--prefix] # C++, gpap::Engine::vivify
 ./build/gpap_c_api [formula.cnf]                       # plain C, the raw ABI
 ```
 

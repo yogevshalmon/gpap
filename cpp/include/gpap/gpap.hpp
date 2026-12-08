@@ -138,6 +138,32 @@ class Formula {
 };
 
 class CheckResults;
+class VivifyResults;
+
+/** How Engine::vivify shortens clauses: gpap_vivify_options, field for field. Every field's
+ *  zero is its default, as on the C struct, so a default `VivifyOptions` is the C ABI's `{0}`:
+ *  the walk, the core's default window, no budget. */
+struct VivifyOptions {
+    /** Wall-clock budget in seconds, 0 = none. A call the budget cuts ends with the clauses it
+     *  finished, the longest ones, and every other clause keeps every literal
+     *  (VivifyResults::stop says which; gpap.h says how late a cut call can end). */
+    double seconds = 0.0;
+    /** The walk's tests share one base propagation among this many consecutive positions of a
+     *  clause; 1 = no sharing, 0 = the core's default (gpap.h gives it). The flags are the same
+     *  at every window. */
+    std::int32_t window = 0;
+    /** The prefix rule in place of the walk: one propagation a clause, a weaker result, also
+     *  sound. `window` is not used then, but must still be >= 0. */
+    bool prefix = false;
+
+    gpap_vivify_options raw() const {
+        gpap_vivify_options o{};        /* value-initialized: a field this struct lacks is 0 */
+        o.seconds = seconds;
+        o.window = window;
+        o.prefix = prefix ? 1 : 0;
+        return o;
+    }
+};
 
 /** The K-parallel packed BCP engine. Not thread-safe: use one engine per thread. */
 class Engine {
@@ -251,6 +277,25 @@ class Engine {
                             const std::vector<std::int64_t> &offsets,
                             bool assignments = false, bool sat_count = false,
                             std::int32_t chunk = 0);
+
+    /** Shorten clauses the formula implies, learned clauses say (gpap_vivify, cpp/src/check.cpp,
+     *  the one loop every face shares). `n_clauses` clauses as DIMACS literals, flat as
+     *  check_sets takes sets: clause i is lits[offsets[i] .. offsets[i+1]), so `offsets` holds
+     *  n_clauses + 1 entries. The result holds one keep flag a literal, in input order, and
+     *  what the call did. A literal's flag is 0 when "it true, every other literal still in
+     *  the clause false" propagates to a conflict (the walk, in the order given; gpap.h states
+     *  it, and what each option changes), so a clause less the literals whose flag is 0 is
+     *  still implied, and it keeps at least one. The core validates the literals and the
+     *  options. The flags depend on each clause, its order and the formula alone. Runs on the
+     *  queue, and leaves the engine as a queued check_sets does; where the queue cannot engage
+     *  ($GPAP_QUEUE=0, $GPAP_CLEAN=0, a formula whose own units conflict) the core refuses the
+     *  call, with GPAP_ERR_KERNEL. Defined after VivifyResults. */
+    VivifyResults vivify(const std::int32_t *lits, std::size_t num_lits,
+                         const std::int64_t *offsets, std::size_t n_clauses,
+                         const VivifyOptions &opts = VivifyOptions());
+    VivifyResults vivify(const std::vector<std::int32_t> &lits,
+                         const std::vector<std::int64_t> &offsets,
+                         const VivifyOptions &opts = VivifyOptions());
 
     /** Entry point 2: the whole randomized decide+propagate trajectory per row, one launch.
      *  `order` is decision priority (0-based variables, support first) and `n_support` where
@@ -808,6 +853,64 @@ inline CheckResults Engine::check_sets(const std::vector<std::int32_t> &lits,
                                        bool assignments, bool sat_count, std::int32_t chunk) {
     return check_sets(lits.data(), lits.size(), offsets.data(),
                       offsets.empty() ? 0 : offsets.size() - 1, assignments, sat_count, chunk);
+}
+
+/** What Engine::vivify made of the clauses: which literals stay, and what the call did. */
+class VivifyResults {
+  public:
+    /** Literals asked, over every clause: one keep flag each, in the flat input's order. */
+    std::size_t size() const noexcept { return keep_.size(); }
+    /** True when literal `i` of the flat input stays in its clause. */
+    bool keep(std::size_t i) const { return keep_[i] != 0; }
+    /** The flags as gpap_vivify wrote them, 1 = the literal stays. */
+    const std::vector<std::int8_t> &flags() const noexcept { return keep_; }
+    /** Clauses asked and walked, tests, literals removed, clauses shortened, seconds
+     *  (gpap_vivify_stats). `walked` is below `clauses` only where the budget cut the call. */
+    const gpap_vivify_stats &stats() const noexcept { return stats_; }
+    /** GPAP_PROBE_COMPLETE, or GPAP_PROBE_DEADLINE where the budget cut the call: the clauses
+     *  not walked then keep every literal. */
+    gpap_probe_stop stop() const noexcept { return static_cast<gpap_probe_stop>(stats_.stop); }
+
+  private:
+    friend class Engine;
+    std::vector<std::int8_t> keep_;
+    gpap_vivify_stats stats_{};
+};
+
+inline VivifyResults Engine::vivify(const std::int32_t *lits, std::size_t num_lits,
+                                    const std::int64_t *offsets, std::size_t n_clauses,
+                                    const VivifyOptions &opts) {
+    VivifyResults r;
+    if (n_clauses > 0) {
+        /* As in check_sets: the core checks the literals and the offsets' shape, but how far
+         * `lits` reaches only the caller's side knows, and an end past it would be read
+         * unchecked. */
+        if (!offsets) throw Error::own(GPAP_ERR_ARG, "Engine::vivify: offsets is null");
+        if (offsets[n_clauses] > 0 && static_cast<std::size_t>(offsets[n_clauses]) > num_lits)
+            throw Error::own(GPAP_ERR_ARG, "Engine::vivify: the last clause ends at " +
+                                               std::to_string(offsets[n_clauses]) + ", past the " +
+                                               std::to_string(num_lits) + " literals given");
+        /* One flag a literal, up to the last clause's end. The core writes them only once it
+         * has checked that the offsets start at 0 and never decrease, so none passes that end. */
+        if (offsets[n_clauses] > 0)
+            r.keep_.assign(static_cast<std::size_t>(offsets[n_clauses]), 1);
+    }
+    /* The core runs with no clause too: it still checks the options and fills the stats. It
+     * takes no NULL flag buffer, and a vector with no flag (clauses that are all empty) has
+     * no storage to point at: it then gets this byte, which it never writes. */
+    std::int8_t none = 1;
+    const gpap_vivify_options raw = opts.raw();
+    check(gpap_vivify(h_, lits, offsets, static_cast<std::int64_t>(n_clauses), &raw,
+                      r.keep_.empty() ? &none : r.keep_.data(), &r.stats_),
+          "gpap_vivify");
+    return r;
+}
+
+inline VivifyResults Engine::vivify(const std::vector<std::int32_t> &lits,
+                                    const std::vector<std::int64_t> &offsets,
+                                    const VivifyOptions &opts) {
+    return vivify(lits.data(), lits.size(), offsets.data(),
+                  offsets.empty() ? 0 : offsets.size() - 1, opts);
 }
 
 /** Tests many assumption sets against one formula in a single kernel launch — the engine's core

@@ -152,7 +152,11 @@ a.sat_count(0, 4);                       // surviving literals of clause index 4
 The first call, which asks for flags and counts only, runs on the engine's queue when it has
 more sets than the queue has rows: a few rows, each taking set after set
 ([`docs/ENGINE.md`](../docs/ENGINE.md) §6b). The second reads each set's row afterwards, so it
-runs one row per set. Probing (`gpap::Prober`) runs on the queue too.
+runs one row per set. Probing (`gpap::Prober`) runs on the queue too, and so does
+`engine.vivify(lits, offsets)` (C `gpap_vivify`), which takes clauses the formula implies in the
+same flat shape and returns which literals each can lose: [`examples/vivify.cpp`](examples/vivify.cpp),
+and [`docs/findings/VIVIFY_FINDINGS.md`](../docs/findings/VIVIFY_FINDINGS.md) §9 for which rule to
+choose.
 
 `prober.add_clauses(found)` (over `engine.add_clauses`, C `gpap_engine_add_clauses`) adds clauses
 a sweep proved to the formula in place, instead of building a new engine: later sweeps see what a

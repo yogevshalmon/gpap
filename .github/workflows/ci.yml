@@ -70,6 +70,7 @@ jobs:
           test -x build/gpap_sample
           test -x build/gpap_assumptions
           test -x build/gpap_probe
+          test -x build/gpap_vivify
           test -x build/gpap_test_size_rows       # the drivers tests skip without
           test -x build/gpap_test_queue_blocks
           if readelf -d build/libgpap.so | grep -qi libcuda; then   # opened at run time instead
