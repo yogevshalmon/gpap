@@ -1,7 +1,10 @@
-"""The C++ tier-1 API (`gpap::Sampler`, `gpap::AssumptionChecker`, `gpap::Prober`) and the raw
-C ABI, tested by running the built example binaries and checking their output against the
-reference BCP. Skipped unless the examples are built (scripts/build_core.sh).
+"""The C++ tier-1 API (`gpap::Sampler`, `gpap::AssumptionChecker`, `gpap::Prober`), the
+tier-2 `gpap::Engine` calls that have an example (`check_sets`, `vivify`) and the raw C ABI,
+tested by running the built example binaries and checking their output against the reference
+BCP. Skipped unless the examples are built (scripts/build_core.sh).
 """
+import os
+import random
 import re
 import subprocess
 from pathlib import Path
@@ -9,12 +12,15 @@ from pathlib import Path
 import pytest
 
 from tests.reference.bcp import lit_idx, ref_bcp
-from tests.support import (DEV, SAMPLE_BIN, example_binary, need_binary, parse_dimacs,
+from tests.reference.vivify import ref_prefix, ref_walk
+from tests.support import (DEV, SAMPLE_BIN, example_binary, implied_clauses,
+                           long_implied_clauses, need_binary, parse_dimacs, random_cnf,
                            run_sample_example)
 
 ASSUME_BIN = example_binary("gpap_assumptions")
 PROBE_BIN = example_binary("gpap_probe")
 C_API_BIN = example_binary("gpap_c_api")
+VIVIFY_BIN = example_binary("gpap_vivify")
 
 pytestmark = pytest.mark.gpu
 
@@ -445,3 +451,259 @@ def test_the_cpp_engine_reports_the_clock_python_reports(tmp_path):
     lines = out.stdout.splitlines()
     assert f"build {_core.build_id()}" in lines, "the program ran another libgpap than Python"
     assert f"clock {eng.clock_hz:.0f}" in lines, (lines, eng.clock_hz)
+
+
+# ------------------------------------------------------- vivification on the C++ Engine
+
+def _write_cnf(path, nv, clauses):
+    path.write_text("p cnf %d %d\n" % (nv, len(clauses))
+                    + "".join(" ".join(map(str, c)) + " 0\n" for c in clauses))
+    return path
+
+
+def _vivify(formula_cnf, clauses_cnf, *options, env=None):
+    """Run `gpap_vivify` (cpp/examples/vivify.cpp, over `gpap::Engine::vivify`)."""
+    need_binary(VIVIFY_BIN)
+    return subprocess.run([str(VIVIFY_BIN), str(formula_cnf), str(clauses_cnf), *options],
+                          capture_output=True, text=True, timeout=300, env=env)
+
+
+_VIVIFY_STATS = re.compile(r"^c walked (\d+) of (\d+) clauses on (\d+) rows: (\d+) tests, "
+                           r"(\d+) literals removed, (\d+) clauses shortened, [\d.]+s(.*)$", re.M)
+
+
+def _vivified(stdout):
+    """`gpap_vivify`'s output -> (the shortened clauses, in the order given; its stats)."""
+    clauses = [[int(t) for t in ln.split()[:-1]] for ln in stdout.splitlines()
+               if ln and ln[0] not in "cp"]
+    m = _VIVIFY_STATS.search(stdout)
+    assert m, f"no stats line:\n{stdout[:400]}"
+    walked, asked, rows, tests, removed, shortened = map(int, m.groups()[:6])
+    return clauses, dict(walked=walked, clauses=asked, rows=rows, tests=tests, removed=removed,
+                         shortened=shortened, cut="cut by the budget" in m.group(7))
+
+
+@pytest.fixture(scope="module")
+def vivify_case(tmp_path_factory):
+    """A sparse formula and clauses it implies, as the two files `gpap_vivify` reads, with both
+    references on them: 8 clauses of 20 to 60 literals that mostly stay, and 40 formula clauses
+    padded with literals to lose. Built once for the options below."""
+    need_binary(VIVIFY_BIN)                     # before the references, which take a second
+    rng = random.Random(21)
+    nv = 500
+    formula = random_cnf(rng, nv, 300, kmin=3, kmax=4)
+    clauses = long_implied_clauses(rng, formula, nv, 8) + implied_clauses(rng, formula, nv, 40)
+    rng.shuffle(clauses)
+    d = tmp_path_factory.mktemp("vivify")
+    return dict(nv=nv, clauses=clauses,
+                formula=_write_cnf(d / "formula.cnf", nv, formula),
+                file=_write_cnf(d / "clauses.cnf", nv, clauses),
+                walk=[ref_walk(formula, c) for c in clauses],
+                prefix=[ref_prefix(formula, c) for c in clauses])
+
+
+@pytest.mark.parametrize("options", [
+    (),                                            # a default gpap::VivifyOptions
+    ("--window", "0"), ("--window", "1"), ("--window", "4"),
+    ("--seconds", "600"),                          # a budget the call does not reach
+    ("--prefix",),
+    ("--prefix", "--window", "4", "--seconds", "600"),
+], ids=lambda o: " ".join(o) or "defaults")
+def test_the_cpp_engine_vivifies_as_the_reference(vivify_case, options):
+    """`gpap::Engine::vivify`, through the example that reads its clauses from files: for every
+    option `gpap::VivifyOptions` has, the kept literals and the stats are the reference's. The
+    walk's with no option (the options struct as it default-constructs), at windows 0, 1 and 4
+    and under a budget the call does not reach; the prefix rule's with `--prefix`, alone and
+    with the other two set. The two rules differ on these clauses, so `--prefix` shows."""
+    case = vivify_case
+    rule = "prefix" if "--prefix" in options else "walk"
+    want = [w for w, _ in case[rule]]
+    assert [w for w, _ in case["walk"]] != [w for w, _ in case["prefix"]]
+    r = _vivify(case["formula"], case["file"], *options)
+    assert r.returncode == 0, f"gpap_vivify failed:\n{r.stdout[:400]}\n{r.stderr}"
+    got, stats = _vivified(r.stdout)
+    assert got == want
+    n = len(case["clauses"])
+    assert stats["walked"] == stats["clauses"] == n and not stats["cut"], stats
+    assert stats["tests"] == sum(t for _, t in case[rule]), stats
+    assert stats["removed"] == sum(len(c) - len(w) for c, w in zip(case["clauses"], want)) > 0
+    assert stats["shortened"] == sum(len(w) < len(c) for c, w in zip(case["clauses"], want))
+    window = options[options.index("--window") + 1] if "--window" in options else "0"
+    said = ("c rule: the prefix rule" if rule == "prefix" else
+            "c rule: the walk, the default window" if window == "0" else
+            f"c rule: the walk, window {window}")
+    assert said in r.stdout.splitlines() and f"p cnf {case['nv']} {n}" in r.stdout.splitlines()
+
+
+def test_each_cpp_vivify_option_reaches_the_core(tmp_path):
+    """Each field of `gpap::VivifyOptions` reaches `gpap_vivify`, shown where the kept literals
+    cannot show it (they are the same at every window). The rows a call ran on, `Engine::k()`
+    after it, are two a clause with a shared window (the default, and `--window 4`) and one a
+    clause with `--window 1` and under the prefix rule. And a value out of range is refused by
+    the core, with the core's message: a negative window, a negative budget. So is a literal the
+    formula has no variable for. The example itself refuses a formula whose units conflict."""
+    formula = [[1, 2, 3], [-1, 2], [-2, 3], [3, 4], [-4, 5, 6]]
+    clauses = [[1, 2, 3], [2, 3], [4, 3, 5, 6]]
+    cnf = _write_cnf(tmp_path / "f.cnf", 6, formula)
+    file = _write_cnf(tmp_path / "c.cnf", 6, clauses)
+    want = [ref_walk(formula, c)[0] for c in clauses]
+    for options, rows in (((), 6), (("--window", "4"), 6), (("--window", "1"), 3)):
+        r = _vivify(cnf, file, *options)
+        assert r.returncode == 0, r.stderr
+        got, stats = _vivified(r.stdout)
+        assert (got, stats["rows"]) == (want, rows), options
+    r = _vivify(cnf, file, "--prefix")
+    assert r.returncode == 0, r.stderr
+    got, stats = _vivified(r.stdout)
+    assert (got, stats["rows"]) == ([ref_prefix(formula, c)[0] for c in clauses], 3)
+    for options, message in ((("--window", "-1"), "window must be >= 0"),
+                             (("--seconds", "-1"), "seconds must be >= 0"),
+                             (("--prefix", "--window", "-1"), "window must be >= 0")):
+        r = _vivify(cnf, file, *options)
+        assert r.returncode == 1 and f"gpap_vivify: {message}" in r.stderr, (options, r.stderr)
+    r = _vivify(cnf, _write_cnf(tmp_path / "far.cnf", 7, [[1, 7]]))
+    assert r.returncode == 1 and "literal 7 out of range" in r.stderr, r.stderr
+    r = _vivify(_write_cnf(tmp_path / "unsat.cnf", 6, formula + [[5], [-5]]), file)
+    assert r.returncode == 1 and "UNSAT on its own units" in r.stderr, r.stderr
+
+
+def test_the_cpp_vivify_budget_cuts_the_call_and_says_so(tmp_path):
+    """`VivifyOptions::seconds` through the C++ face: a budget too small for 20,000 clauses
+    cuts the call, `VivifyResults::stop()` reads GPAP_PROBE_DEADLINE (the example's "cut by the
+    budget") and fewer clauses are walked than asked. The clauses walked are the first ones,
+    longest first, and carry the reference's literals; every other clause keeps every literal.
+    $GPAP_QUEUE_CLOCK=1 holds the launch to stopping on the device clock, which every CUDA
+    device has: without one the call is refused, never run to its end, and the test skips where
+    the device need not have one (test_queue's _must_stop: not CUDA, not NVIDIA's own OpenCL
+    driver, whose device names say CUDA and not PoCL)."""
+    rng = random.Random(22)
+    nv = 40
+    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    base = implied_clauses(rng, formula, nv, 400)
+    ref = [ref_walk(formula, c)[0] for c in base]
+    clauses = [base[i % len(base)] for i in range(20000)]
+    r = _vivify(_write_cnf(tmp_path / "f.cnf", nv, formula),
+                _write_cnf(tmp_path / "c.cnf", nv, clauses), "--seconds", "0.000001",
+                env=dict(os.environ, GPAP_QUEUE_CLOCK="1"))
+    if r.returncode != 0 and "GPAP_QUEUE_CLOCK" in r.stderr:
+        must = os.environ.get("GPAP_BACKEND") != "opencl" or ("CUDA" in r.stderr and "PoCL" not in r.stderr)
+        if not must:
+            pytest.skip("this OpenCL device has no clock a queued launch can stop at")
+    assert r.returncode == 0, r.stderr
+    got, stats = _vivified(r.stdout)
+    assert stats["cut"] and 0 < stats["walked"] < stats["clauses"] == len(clauses), stats
+    order = sorted(range(len(clauses)), key=lambda i: -len(clauses[i]))     # stable, as the call's
+    for rank, i in enumerate(order):
+        assert got[i] == (ref[i % len(base)] if rank < stats["walked"] else clauses[i]), (rank, i)
+    assert stats["removed"] == sum(len(c) - len(g) for c, g in zip(clauses, got))
+
+
+_VIVIFY_LITS = [1, 2, 3, 2, 3, 4, 3, 5, 6]
+_VIVIFY_OFFSETS = [0, 3, 5, 9]
+
+# Built by the test against the header as it stands, as _FLAT_SRC is.
+_VIVIFY_SRC = r"""
+#include <gpap/gpap.hpp>
+#include <cstdio>
+static void dump(const char *what, const gpap::VivifyResults &r) {
+    std::printf("%s flags=", what);
+    for (std::size_t i = 0; i < r.size(); ++i) std::printf("%d", r.keep(i) ? 1 : 0);
+    bool same = r.flags().size() == r.size();
+    for (std::size_t i = 0; same && i < r.size(); ++i) same = (r.flags()[i] != 0) == r.keep(i);
+    const gpap_vivify_stats &s = r.stats();
+    std::printf(" clauses=%lld walked=%lld tests=%lld removed=%lld shortened=%lld complete=%d "
+                "flags()=%s\n", (long long)s.clauses, (long long)s.walked, (long long)s.tests,
+                (long long)s.removed, (long long)s.shortened,
+                r.stop() == GPAP_PROBE_COMPLETE ? 1 : 0, same ? "keep" : "DIFFER");
+}
+int main(int, char **argv) {
+    const gpap::Formula f = gpap::Formula::from_dimacs(argv[1]);
+    gpap::Engine e(f);
+    const std::vector<std::int32_t> lits = {LITS};
+    const std::vector<std::int64_t> offsets = {OFFSETS};
+    const std::size_t n = offsets.size() - 1;
+    dump("vector", e.vivify(lits, offsets));                    // every default
+    dump("pointer", e.vivify(lits.data(), lits.size(), offsets.data(), n));
+    dump("braces", e.vivify(lits, offsets, {}));                // a default VivifyOptions
+    gpap::VivifyOptions one;
+    one.window = 1;
+    dump("window1", e.vivify(lits.data(), lits.size(), offsets.data(), n, one));
+    gpap::VivifyOptions prefix;
+    prefix.prefix = true;
+    dump("prefix", e.vivify(lits, offsets, prefix));
+    const std::vector<std::int32_t> zero{1, 0};  // the core refuses literal 0 and keeps its message
+    try { e.vivify(zero, {0, 2}); } catch (const gpap::Error &) { std::printf("zero refused\n"); }
+    try {                               // the last clause reaches one literal past what was given
+        e.vivify(lits.data(), lits.size() - 1, offsets.data(), n);
+        std::printf("short lits accepted\n");
+    } catch (const gpap::Error &x) { std::printf("short lits rejected: %s|\n", x.what()); }
+    try {
+        e.vivify(lits.data(), lits.size(), nullptr, n);
+        std::printf("null offsets accepted\n");
+    } catch (const gpap::Error &x) { std::printf("null offsets rejected: %s|\n", x.what()); }
+    dump("none", e.vivify(nullptr, 0, nullptr, 0));             // no clause: nothing is read
+    dump("no vectors", e.vivify({}, {}));
+    gpap::VivifyOptions bad;
+    bad.window = -1;                    // the core checks the options with no clause too
+    try { e.vivify(nullptr, 0, nullptr, 0, bad); std::printf("bad window accepted\n"); }
+    catch (const gpap::Error &x) { std::printf("bad window rejected: %s|\n", x.what()); }
+    const std::int64_t empty[] = {0, 0, 0};                     // two clauses, no literal at all
+    dump("empty clauses", e.vivify(nullptr, 0, empty, 2));
+    std::printf("build %s\n", gpap::build_id().c_str());
+}
+"""
+
+
+def test_the_cpp_vivify_wrapper_checks_what_only_it_can(tmp_path):
+    """`Engine::vivify` in both its shapes, pointers with sizes and vectors, built here against
+    the header as it stands: each gives the flags and stats Python's binding gives, with the
+    options left out, default-constructed or set, and `flags()` agrees with `keep(i)`. The
+    wrapper refuses what only it can see, offsets that reach past the literals given or are
+    null, with its own message and not the core's last one. No clause at all is no error, but
+    the core still checks the options; and clauses with no literal run, as they do from Python,
+    though the wrapper then has no flag storage to hand the core."""
+    import numpy as np
+
+    from gpap.engine import _core
+
+    src = _VIVIFY_SRC.replace("LITS", ", ".join(map(str, _VIVIFY_LITS))) \
+                     .replace("OFFSETS", ", ".join(map(str, _VIVIFY_OFFSETS)))
+    exe = _build_program(tmp_path, "vivify", src)
+    cnf = tmp_path / "f.cnf"
+    cnf.write_text("p cnf 6 5\n1 2 3 0\n-1 2 0\n-2 3 0\n3 4 0\n-4 5 6 0\n")
+    out = subprocess.run([str(exe), str(cnf)], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    lines = out.stdout.splitlines()
+    assert f"build {_core.build_id()}" in lines, "the program ran another libgpap than Python"
+
+    nv, clauses, _ = parse_dimacs(cnf)
+    eng = _core.Engine(_core.Formula.from_clauses(nv, clauses))
+    lits = np.array(_VIVIFY_LITS, dtype=np.int32)
+    offsets = np.array(_VIVIFY_OFFSETS, dtype=np.int64)
+
+    def line(what, keep, st):
+        return (f"{what} flags={''.join(str(int(k)) for k in keep)} clauses={st.clauses} "
+                f"walked={st.walked} tests={st.tests} removed={st.removed} "
+                f"shortened={st.shortened} complete={int(st.stop == 0)} flags()=keep")
+
+    walk = eng.vivify(lits, offsets)
+    assert not walk[0].all() and walk[0].any(), "the clauses must lose some literals, not all"
+    for what in ("vector", "pointer", "braces"):
+        assert line(what, *walk) in lines, (what, lines)
+    assert line("window1", *eng.vivify(lits, offsets, window=1)) in lines, lines
+    prefix = eng.vivify(lits, offsets, prefix=True)
+    assert not np.array_equal(prefix[0], walk[0]), "the clauses must tell the two rules apart"
+    assert line("prefix", *prefix) in lines, lines
+    none = eng.vivify(lits[:0], offsets[:1])
+    for what in ("none", "no vectors"):
+        assert line(what, *none) in lines, (what, lines)
+    empty = eng.vivify(lits[:0], np.zeros(3, dtype=np.int64))
+    assert (empty[1].clauses, empty[1].walked) == (2, 2)
+    assert line("empty clauses", *empty) in lines, lines
+    # the wrapper's own refusals, after a core error, carry none of the core's stale message
+    assert "zero refused" in lines
+    assert "short lits rejected: Engine::vivify: the last clause ends at 9, past the 8 literals " \
+           "given|" in lines, lines
+    assert "null offsets rejected: Engine::vivify: offsets is null|" in lines, lines
+    bad = next(ln for ln in lines if ln.startswith("bad window "))
+    assert bad.startswith("bad window rejected: ") and "window must be >= 0" in bad, bad
