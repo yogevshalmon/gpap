@@ -1,16 +1,20 @@
 # Vivification on the GPU
 
 > **Reader:** contributors and researchers — where `gpap_vivify`'s time goes, what made it
-> faster, what did not, how much it shortens and how fast it is against one CPU core. A dated
-> research log, not a user guide.
+> faster, what did not, how much it shortens, how fast it is against one CPU core, and which
+> rule and formula to choose (§9). A dated research log, not a user guide.
 >
-> **Status:** built on CUDA and OpenCL (GitHub issue 106); measured on CUDA. Measured on clauses
-> alone, never with a solver: how a solver gains from the shortened clauses is outside this file.
+> **Status:** built on CUDA and OpenCL (GitHub issue 106), measured on both. Measured on clauses
+> alone, never with a solver: how a solver gains from the shortened clauses is outside this
+> file, and issue 109 lists what else is not measured.
 > **Measured:** 2026-12-07 on a laptop's RTX 4080 (12 GB, WSL2) and an Athena A100 (40 GB), on
-> branch `gpu-viv` over main `d25979b`. Inputs: 14 formulas (§1 to §4) and 33 (§5), each with the
-> clauses one CaDiCaL run learned, recorded per epoch; the formula is the CNF, the units learned
-> before the base epoch and the clauses of at most 8 literals learned before it; the clauses to
-> shorten are the next ones of 2 to 60 literals, in the order learned.
+> branch `gpu-viv` over main `d25979b` (§5 at `9792408`); §6 to §9 on 2026-12-08, an Athena A100
+> (NVIDIA's driver 595.71.05) and one core of its AMD EPYC 7742, at `gpu-viv` `9b00512`. Inputs:
+> 14 formulas (§1 to §4) and 33 (§5 on), each with the clauses one CaDiCaL run learned, recorded
+> per epoch; the formula is the CNF, the units learned before the base epoch and the clauses of
+> at most 8 literals learned before it; the clauses to shorten are the next ones of 2 to 60
+> literals, in the order learned. The base epoch is the recording's second on all 33: the
+> start of a run (§8 follows each recording to its end).
 > **Rule lives in:** `cpp/include/gpap/gpap.h` (`gpap_vivify`), `cpp/src/check.cpp`
 > (`vivify_on_queue`: the order, the budget), `cpp/src/engine.cpp` (`QueuedCall::launch_vivify`),
 > `cpp/kernels/bcp.py` (`_bcp_vivify_kernel`, `_bcp_vivify_win_kernel`,
@@ -68,7 +72,10 @@ the tests that keep their literal.
 
 ## 5. Against one core, how much it shortens, and what testing buys (2026-12-07)
 
-Athena, profile `final`: an A100 and 15 cores of an AMD EPYC 7742 node to itself. 33 formulas
+*2026-12-08: the core here runs our own tool, which is twice as slow as CaDiCaL's own
+vivification (§7); §8 and §9 measure against CaDiCaL.*
+
+Athena, profile `final`: an A100 and 15 cores of an AMD EPYC 7742 node. 33 formulas
 (4.5k to 1.55M clauses), up to 32,000 clauses each. The one-core tool, `vivcpu` (watched
 literals, `$GPAP_RESULTS/viv_20261128/scripts/vivcpu.cpp`), ran on one core of the same node on
 the same formula and clauses: its `dc` mode (divide and conquer, its fastest) gives the walk's
@@ -84,9 +91,8 @@ formula's loading excluded on both. Geometric means unless said; tables by formu
 | the walk (window 8) | 7.8x | 17.2x | 24.5x (4.4x to 94x) |
 | the prefix rule | | 27x | 32x |
 
-The lowest are formulas whose literals occur in many clauses (20002310, 62 occurrence entries
-a literal set: 4.4x; 0062dc10 6.0x): the GPU's counters visit every clause that holds the
-literal, the core's watches two literals a clause.
+The lowest are the formulas with the most occurrence entries a literal set (20002310, 62:
+4.4x; 0062dc10 6.0x).
 
 **How much it shortens** (medians over the 33): the walk removes 23.8% of the literals (2.5% to
 52%) and shortens 77% of the clauses; the prefix rule 9.4% and 55%.
@@ -98,7 +104,117 @@ literal, the core's watches two literals a clause.
   the cheapest per literal removed.
 - Under a budget, longest first: half the full time removes 66% of what the full walk removes
   (29% of the clauses walked), a quarter 39%, a tenth 25%. A tenth takes a third of the full
-  time: the call's fixed costs and its first launch.
+  time: a row finishes the clause it holds, so a cut call ends after its first round, the
+  longest clauses (2,160 to 2,700 walked on 25 of the 27 formulas whose walk takes over 50 ms),
+  and never before
+  its start-up (5 to 12 ms); issue 108.
 - A walk stopped after the first T positions of each clause removes in proportion to its tests
   (exact, from the flags: 8 positions, 44% of the tests and 39% of the removals; 16, 70% and
   66%). No position holds the removals.
+
+## 6. OpenCL against Triton (2026-12-08)
+
+Athena, profile `final`: the 33 formulas of §5, each in one cell on one A100, both backends,
+alternating which runs first (NVIDIA's OpenCL 3.0 driver). Data: `$GPAP_RESULTS/vivk_20261207/ocl/`.
+
+- **Same clauses.** OpenCL's shortened clauses are Triton's on all 33, for the walk and the
+  prefix rule.
+- **Speed.** OpenCL's time over Triton's, geometric mean: 1.07 at 2,000 clauses a call, 1.10 at
+  8,000, 1.14 at 32,000 (0.88 to 1.35); the prefix rule 1.01. Which ran first changed nothing.
+  OpenCL ran 4,096 rows, Triton 6,912 (6,369 on the largest formula). Against §5's core, 21.6x
+  at 32,000 (Triton 24.7x here, its times 0.99 of §5's in geometric mean).
+- **The builds that stop.** NVIDIA's driver gives the plug its clock (1 GHz), so the vivify
+  kernels' stopping builds ran for the first time, and every vivify test passed, none skipped.
+  Under a tenth of the full time a call took 27% of it (median), Triton's 32%.
+
+## 7. Against CaDiCaL's own vivification, 32,000 clauses a call (2026-12-08)
+
+CaDiCaL 3.0.1's vivify routine on one EPYC 7742 core, on §5's formulas and clauses: the clauses
+added as learned clauses of tier three, one call with no effort limit and no schedule cap, tiers
+one and two and the formula's own clauses switched off, the rest at its defaults. It tried every
+clause it vivifies (all but binary ones, a median 221 of 32,000). So CaDiCaL propagates over the
+formula and the 32,000 clauses, as it does in a solver; there its defaults also cap vivification
+at 50 per mille of the search's effort, a tenth of it for tier three, and at 5,000 clauses a tier
+a round. Data: `$GPAP_RESULTS/vivk_20261207/cadviv/` (`xtab/` compares clause by clause).
+
+- **Speed.** CaDiCaL's seconds over the walk's, the walk on §5's formula: 12.6x (1.6x to 93x);
+  over the prefix rule's, 104x. With the 32,000 clauses in the walk's formula too: 2.0x (median
+  1.6x; CaDiCaL faster on 9 of 33; 1.4x without the four formulas where CaDiCaL propagates
+  deepest). §5's one-core tool is 2.0 times as slow as CaDiCaL: §5's ratios are against the
+  weaker tool.
+- **What each returns.** CaDiCaL deletes a median 30.7% of the clauses: 13.5% another clause
+  subsumes, 10.8% the rest implies. gpap deletes none, and with the clauses in its formula a
+  fifth of its results are copies of another. On the clauses CaDiCaL keeps, CaDiCaL leaves 75.0%
+  of the literals and that walk 65.0% (fewer on 33 of 33). After one cleanup of both outputs (a
+  result that contains another result or a formula clause is dropped) that walk leaves 44.7% of
+  all the literals, CaDiCaL 49.3% (the walk fewer on 28 of 33).
+- **Sizes decide the second ratio.** The clauses have 9.6 to 37.5 literals (median 17.1), the
+  formulas' own 2.1 to 4.1, so loading them multiplies the formula's literal total by 1.1 to 35
+  (median 3.7) and the walk's time by 6.3 (correlation of the two logarithms 0.84; over twice
+  the growth on 10 formulas). Where the total grows under 1.5 times (8 formulas, median 436,000
+  clauses) the ratio is 6.4x; from 1.5 to 5 times (12), 1.5x; over 5 times (13, median 16,500
+  clauses), 1.3x.
+- **Timing.** The walk's time is its best of 3 calls on a loaded engine, CaDiCaL's one run: with
+  the walk's first call and its rows' allocation 12.6x is 11.0x. CaDiCaL's call includes its
+  pass over the whole formula, 1% to 7% of its time on the five formulas where that is largest
+  (a laptop core). Loading the clauses into the engine is in neither ratio.
+
+## 8. Rounds of 8,000 clauses, as a run goes on (2026-12-08)
+
+Each of the 33 recordings cut into rounds of 8,000 clauses (185 rounds, 1 to 10 a formula). A
+round's formula is §5's plus the earlier rounds' clauses of at most 8 literals, as learned: a
+median 1,937 such clauses in the first round, 12,789 in the last. The walk, then CaDiCaL as in
+§7, on the same files. The recordings end at 50,000 to 90,000 learned clauses; later is not
+measured. Data: `$GPAP_RESULTS/vivk_20261207/prog/`.
+
+- **Speed.** CaDiCaL's seconds over the walk's: 6.9x in the first round, 4.6x in the last, 5.5x
+  over all (CaDiCaL faster in 4 of 185). From first to last the formula's literal total grows
+  1.37x, CaDiCaL's time 1.37x, the walk's 1.9x. Where the kept clauses grow the total by over a
+  half (12 formulas, median 14,000 clauses) the ratio goes from 10.7x to 5.2x; by under a tenth
+  (12, median 339,000 clauses), from 4.3x to 4.0x. With the round in the walk's formula: 2.7x.
+- **Call size.** The same first 8,000 clauses give 6.8x here and 12.6x in §7's call of 32,000:
+  the walk costs 10.4 microseconds a clause against 7.7, CaDiCaL 70 against 97.
+- **Strength.** On the clauses CaDiCaL keeps the walk leaves 66.0% of the literals, CaDiCaL
+  76.3% (the walk fewer in 166 of 185 rounds).
+- **A caller that drops contained clauses first** (12.5% of a round, median) saves both sides
+  about the same (the walk's time 0.83x, CaDiCaL's 0.87x; 5.8x). CaDiCaL then still deletes
+  18.6% of the clauses as implied, and of the round's literals the walk leaves 52.6%, CaDiCaL
+  54.9% (58.1% against 53.7% in the first round).
+
+## 9. Which rule, which formula, which call (2026-12-08)
+
+The first and the last round of §8 (65 rounds), every setting timed 3 times (medians; the flags
+equal over the repeats in all 2,701 timed settings, and the walk's equal to §8's in all 65
+rounds). "Left" is the share of the round's literals left after §7's cleanup: the cleanup alone
+leaves 87.8%, CaDiCaL 53.8%. "Twice" is the prefix rule called again on its own result, each
+clause's literals reversed. Data: `$GPAP_RESULTS/vivk_20261207/opts/` (`report.md`).
+
+| on §8's formula | microseconds a clause | CaDiCaL's time over its | left |
+|---|---|---|---|
+| the prefix rule | 1.7 | 51x | 76.1% |
+| the prefix rule twice | 3.3 | 27x | 69.8% |
+| the walk | 15.4 | 5.7x | 56.9% |
+
+- **The formula's learned clauses, by length** (the walk, last round; time against "at most
+  8"): none 0.43 and 58.9% left; at most 2 literals (a median 348 clauses) 0.46 and 56.8%; 4
+  (3,053) 0.57 and 52.0%; 8 (12,789) 1.00 and 50.1%; 16 (24,962) 1.98 and 48.5%; all, to 60
+  (36,677), 4.32 and 48.3%. In the first round, when few exist: 62.3% to 58.7%, 0.88 to 1.70.
+- **The round's own clauses in the formula.** Those of at most 8 literals: the walk's time
+  1.07x, 50.9% left (CaDiCaL's time over its 5.3x); the whole round: 2.04x, 45.3% (2.8x). The
+  prefix rule twice: 66.7% and 65.2%.
+- **Call size** (first round; microseconds a clause at 2,000, 8,000 and 32,000 clauses): the
+  walk 24.2, 11.1, 7.8 (CaDiCaL's time over its 3.3x, 7.1x, 12.5x); the prefix rule 2.4, 1.3,
+  1.0 (33x, 61x, 95x); twice 4.9, 2.5, 2.1.
+- **Clause length** (up to 2,000 clauses a call; microseconds a clause and literals removed):
+  2 to 8 literals, the walk 7.6 and 13.8%, the prefix rule 1.9 and 4.9%, twice 3.7 and 5.1%;
+  17 to 60, 39.2 and 36.9%, 2.9 and 12.4%, 5.8 and 17.0%; over 60 (median 78), 238.8 and
+  55.4%, 11.0 and 20.1%, 22.4 and 27.5%.
+- **Formula size.** CaDiCaL's time over the walk's: 7.4x under 50,000 clauses, 5.3x to 300,000,
+  3.9x over; over the prefix rule's: 57x, 51x, 44x.
+- **Window.** 4 costs 1.08 times the default 8, and 1 costs 1.62 times; same flags.
+- **What the prefix rule lacks** (a one-core model, `prefana/`, whose plain rule gives the
+  kernel's count on all 33 formulas): on the clauses CaDiCaL keeps the prefix rule leaves 89.4%
+  of the literals, with CaDiCaL's conflict analysis added 87.7%, twice 85.0%; CaDiCaL 77.4%,
+  the walk 70.1%. Analysis is not what it lacks.
+
+Not measured: issue 109.

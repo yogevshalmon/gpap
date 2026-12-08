@@ -110,6 +110,16 @@ change does not.
   mining's counter reads can no longer raise past its handler (issue 67).
 - Python's `Engine.num_clauses`, `num_long` and `num_vars` read the engine, not the formula it
   was built from.
+- `gpap_vivify` shortens clauses the formula implies, a solver's learned clauses for one (issue
+  106). The walk tests each literal of a clause ("it true, the rest false" reaches a conflict:
+  the literal goes), `window` tests sharing one propagation; the prefix rule (`prefix`) makes
+  one pass a clause, faster and weaker; a `seconds` budget ends a call with the clauses that
+  finished. It runs on the job queue, on CUDA and on OpenCL with the same clauses, and has no
+  chunked path: `GPAP_QUEUE=0` and `GPAP_CLEAN=0` refuse it. C++ `Engine::vivify`, Python
+  `BCPEngine.vivify`, and an example, `gpap_vivify`. Which rule to choose and what the formula
+  should hold, measured against CaDiCaL's own vivification on one core:
+  [docs/findings/VIVIFY_FINDINGS.md](docs/findings/VIVIFY_FINDINGS.md) §9. An addition to the
+  ABI, same soname.
 
 ### Memory
 - A memory limit: the most GPU memory GPAP's engines hold on a device, summed over engines

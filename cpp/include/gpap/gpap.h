@@ -286,15 +286,18 @@ int64_t gpap_check_chunk_size(gpap_engine *e, int64_t n_sets, int64_t max_lits);
  * Shorten clauses the formula implies (learned clauses, say): the walk tests each clause's
  * literals in the order given, on the clause as it stands after the removals before, and a
  * literal l goes when "l true, every other literal still in the clause false" propagates to a
- * conflict (cpp/kernels/bcp.py, the vivify kernels; docs/ENGINE.md, "Vivification"). */
+ * conflict (cpp/kernels/bcp.py, the vivify kernels; docs/ENGINE.md §6b, the queue it runs
+ * on; docs/findings/VIVIFY_FINDINGS.md §9, which rule and formula to choose). */
 
 /** How to vivify. Every field is optional and 0 is its default, so `{0}` and a NULL options
  *  pointer are the same call: the walk, window 8, no budget. */
 typedef struct {
     double  seconds;   /* wall-clock budget, 0 = none. A launch on a device with a clock stops
-                        * itself at it, elsewhere it is checked between launches; the call ends
-                        * with the clauses that finished (gpap_vivify_stats::walked), the longest
-                        * ones, and every other clause keeps every literal */
+                        * itself at it, elsewhere it is checked between launches. A row finishes
+                        * the clause it holds, so a call can end later than the budget, by its
+                        * start-up and one clause on each row that runs (issue 108). The call
+                        * ends with the clauses that finished (gpap_vivify_stats::walked), the
+                        * longest ones, and every other clause keeps every literal */
     int32_t window;    /* the walk's tests share one base propagation among this many
                         * consecutive positions, on two rows a clause; 1 = no sharing, one row a
                         * clause; 0 = the default, 8. The flags are the same at every window */
@@ -324,8 +327,10 @@ typedef struct {
  *  clause's tests run one after another on one row, so a launch ends no sooner than its longest clause. `stats_out`
  *  may be NULL. Runs on the queue (gpap::QueuedCall) and leaves the engine as a queued
  *  gpap_check_sets does. GPAP_ERR_ARG for options out of range; GPAP_ERR_MEMORY where the
- *  memory limit leaves no row, as gpap_check_sets; GPAP_ERR_KERNEL where the queue cannot
- *  engage or the backend lacks the kernel, named in the message. */
+ *  memory limit leaves no row, as gpap_check_sets; GPAP_ERR_KERNEL, the cause named in the
+ *  message, where the backend lacks the kernel or the queue does not engage: the call has no
+ *  chunked path, so it is refused under $GPAP_QUEUE=0 or $GPAP_CLEAN=0 and where the formula's
+ *  own units conflict. */
 gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t n,
                         const gpap_vivify_options *opts, int8_t *keep_out,
                         gpap_vivify_stats *stats_out);
