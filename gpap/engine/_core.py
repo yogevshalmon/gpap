@@ -120,8 +120,10 @@ class VivifyOptions(ctypes.Structure):
 
 
 class VivifyStats(ctypes.Structure):
-    """What a vivify call did (`gpap_vivify_stats`): clauses asked and walked, tests (propagations)
-    run, literals removed, clauses shortened, why it stopped (0 complete, 2 the budget), seconds."""
+    """What a vivify call did (`gpap_vivify_stats`): clauses asked and walked, tests (the walk's:
+    one per literal tested, the same at every window; the prefix rule's: one per literal it
+    propagates), literals removed, clauses shortened, why it stopped (0 complete, 2 the budget),
+    seconds."""
     _fields_ = [("clauses", c_int64), ("walked", c_int64), ("tests", c_int64), ("removed", c_int64),
                 ("shortened", c_int64), ("stop", c_int32), ("seconds", ctypes.c_double)]
 
