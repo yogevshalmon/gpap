@@ -21,7 +21,7 @@ gpap.sample(path, n)                       tier 0 — one call, samples out
 │                                                a formula already entails
 │
 ├── gpap.engine.BCPEngine / CnfFormula     tier 2 — the engine primitive (torch)
-│     reset(K) / apply_and_propagate / check_sets / run_trajectory + selection readout
+│     reset(K) / apply_and_propagate / check_sets / vivify / run_trajectory + selection readout
 │
 └── gpap.engine._core                      tier 3 — private ctypes binding (numpy)
       └── libgpap (cpp/) — the ONE implementation; C++ callers enter at <gpap/gpap.hpp>
@@ -63,7 +63,9 @@ mirrored by the C++ tiers in [`cpp/include/gpap/gpap.hpp`](../cpp/include/gpap/g
 
 1. **Batched assumption checking** — `reset(K)` + `apply_and_propagate(...)`, or the packaged
    `check_sets(flat_lits, offsets)` whose chunk loop runs in the core (`cpp/src/check.cpp`) so
-   every face validates, chunks and pads identically.
+   every face validates, chunks and pads identically. `vivify(flat_lits, offsets)` takes clauses
+   the formula implies in the same shape and returns which literals each can lose;
+   [findings/VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §9 says which rule to choose.
 2. **Fused trajectory sampling** — `run_trajectory(...)`: the whole randomized
    decide+propagate loop in one launch per chunk.
 

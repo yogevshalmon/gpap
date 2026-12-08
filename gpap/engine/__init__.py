@@ -21,10 +21,11 @@ int64 literal-index tensor with -1 padding, one launch to fixpoint, read back th
 / `assignment`; `check_sets(flat, offsets)` is the batched form the core chunks itself, and two
 one-call faces sit over it, `AssumptionChecker` ("propagate THESE sets") and `LiteralProbe`
 ("propagate every k-SUBSET of this pool, within this budget"), which also owns the incremental
-flow `assume()` = reset(1) + apply_and_propagate(units) + recache_flush(). Fused trajectory
-sampling is the second: `reset(K)` then `run_trajectory(order, n_support, B, seed, soft=...)`
-runs the whole randomized decide+propagate loop in one launch per chunk, and fully-assigned
-active rows are models.
+flow `assume()` = reset(1) + apply_and_propagate(units) + recache_flush(). `BCPEngine.vivify`
+points the same primitive at clauses the formula implies: it returns which literals each can
+lose, and a `VivifyStats`. Fused trajectory sampling is the second: `reset(K)` then
+`run_trajectory(order, n_support, B, seed, soft=...)` runs the whole randomized decide+propagate
+loop in one launch per chunk, and fully-assigned active rows are models.
 
 Everything else on BCPEngine is an accessor; do not reach into the private `_core` handle.
 Correctness: BCP fixpoints are confluent, the kernels are validated against a pure-Python
@@ -44,6 +45,7 @@ from gpap.engine.bcp_engine import (
     make_assumption_tensor,
     packed_envelope,
 )
+from gpap.engine._core import VivifyStats
 from gpap.engine.checker import AssumptionChecker
 from gpap.engine.probe import FixpointResult, LiteralProbe, ProbeBudget, ProbeResult
 from gpap.engine._triton import kernel_available
@@ -55,6 +57,7 @@ from gpap.memory import memory, reset_peak, set_mem_limit, set_mem_reserve
 __all__ = [
     "CnfFormula", "read_dimacs", "BCPEngine", "make_assumption_tensor", "core_available",
     "AssumptionChecker", "LiteralProbe", "ProbeBudget", "ProbeResult", "FixpointResult",
+    "VivifyStats",
     "kernel_available", "set_mem_limit", "set_mem_reserve", "memory", "reset_peak",
     "packed_envelope", "clauses_envelope",
     "ext_lit_to_lit_index", "lit_index_to_ext_lit", "lit_index_negation",
