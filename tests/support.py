@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from tests.conftest import REPO_ROOT
-from tests.reference.bcp import lit_idx
+from tests.reference.bcp import lit_idx, ref_bcp
 
 #: Every engine test runs on the GPU; `gpu`-marked tests are skipped without one (conftest.py).
 DEV = torch.device("cuda")
@@ -116,6 +116,102 @@ def deep_fold(rng):
         clauses.append([-a, b, c if rng.random() < 0.5 else -c])
     clauses += planted_clauses(rng, 199, 200, [3], model)
     return 199, clauses
+
+
+def implied_clauses(rng, formula, nv, n):
+    """Clauses the formula implies, with literals to spare: a formula clause padded with other
+    literals (a superset of an implied clause is implied), and the negation of an assumption set
+    that propagates to a conflict."""
+    out = []
+    while len(out) < n:
+        if rng.random() < 0.5:
+            base = list(rng.choice(formula))
+            pad = [v if rng.random() < 0.5 else -v for v in rng.sample(range(1, nv + 1), 4)
+                   if v not in {abs(x) for x in base}]
+            c = base + pad
+            rng.shuffle(c)
+            out.append(c)
+        else:
+            s = [v if rng.random() < 0.5 else -v for v in rng.sample(range(1, nv + 1), 6)]
+            conflict, _ = ref_bcp(formula, [lit_idx(l) for l in s])
+            if conflict:
+                out.append([-l for l in s])
+    return out
+
+
+def chain_resolvent(rng, formula, size):
+    """The resolvent of a chain of `formula`'s clauses, grown to `size` literals or more: start
+    from one clause, then again and again take a literal l of the resolvent and a clause that
+    holds -l and whose other variables are new to the chain, and put that clause's other
+    literals in l's place. Resolution is sound, so the formula implies the resolvent.
+
+    Why vivification mostly keeps it: the clauses used form a tree, joined at the resolved
+    literals, and every literal of the resolvent sits in exactly one of them. With one literal
+    of the resolvent true and the others false, each clause of the tree but the one holding the
+    true literal is left with the one literal that leads toward it, and forces it: nothing is
+    falsified. So a test of the walk conflicts only through the formula's other clauses, which a
+    sparse formula makes rare. With every literal false no clause is left to absorb the forcing,
+    and unit propagation reaches a conflict.
+
+    Returns (resolvent, leaf pivots, the chain's variables), or None where the chain cannot
+    grow that far. A leaf pivot is a resolved literal l whose clause's other literals all
+    reached the resolvent: with l put back in the clause, those literals false force l false."""
+    by_lit = {}
+    for ci, c in enumerate(formula):
+        if len({abs(x) for x in c}) == len(c):          # a variable twice: not a chain link
+            for l in c:
+                by_lit.setdefault(l, []).append(ci)
+    start = rng.choice(sorted({ci for cis in by_lit.values() for ci in cis}))
+    res = list(formula[start])
+    seen = {abs(l) for l in res}
+    used = {start}
+    steps = []                                          # (resolved literal, literals put in)
+    while len(res) < size:
+        links = [(l, ci) for l in res for ci in by_lit.get(-l, ())
+                 if ci not in used and not ({abs(x) for x in formula[ci]} - {abs(l)}) & seen]
+        if not links:
+            return None
+        l, ci = rng.choice(links)
+        added = [x for x in formula[ci] if x != -l]
+        res.remove(l)
+        res += added
+        seen |= {abs(x) for x in added}
+        used.add(ci)
+        steps.append((l, added))
+    return res, [l for l, added in steps if all(x in res for x in added)], seen
+
+
+def long_implied_clauses(rng, formula, nv, n, lo=20, hi=60, pads=2, back=2):
+    """`n` clauses of lo..hi literals that `formula` implies and that keep most of their
+    literals under vivification, with a few to lose: the resolvent of a chain of the formula's
+    clauses (chain_resolvent, which says why it stays), `pads` literals over variables outside
+    the chain, and `back` of the chain's leaf pivots, shuffled. A superset of an implied
+    clause is implied.
+
+    What the extra literals are for, by the chain alone: the walk removes a pad (the resolvent
+    false is a conflict), and a leaf pivot either goes or stays in place of its clause's
+    literals, as their order has it; the prefix rule drops a leaf pivot that comes after its
+    clause's literals, and ends the clause at the resolvent's last literal, which the others
+    force true. The formula's other clauses, and two extra literals together, can change any
+    one of these: a test takes its answer from the reference, and asserts only how often
+    literals stay. `formula` must be sparse and wide enough for chains this long."""
+    out = []
+    for _ in range(1000 * n):
+        if len(out) == n:
+            break
+        got = chain_resolvent(rng, formula, rng.randint(lo, hi) - pads - back)
+        if got is None:
+            continue
+        res, leaf_pivots, chain_vars = got
+        if len(leaf_pivots) < back or not lo <= len(res) + pads + back <= hi:
+            continue
+        outside = [v for v in range(1, nv + 1) if v not in chain_vars]
+        c = res + [v if rng.random() < 0.5 else -v for v in rng.sample(outside, pads)]
+        c += rng.sample(leaf_pivots, back)
+        rng.shuffle(c)
+        out.append(c)
+    assert len(out) == n, "the formula has no chains this long: make it wider or less sparse"
+    return out
 
 
 def decision_matrix(sets):
