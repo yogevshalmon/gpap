@@ -249,7 +249,8 @@ on the trail or to the negation of one, and a literal shares its word with its n
 
 What runs on it: the probe sweeps (`gpap_probe_*`, so mining too), `gpap_check_sets` when it
 returns flags and counts only, and `gpap_vivify` (a clause a set, issue 106; the rule is in
-`gpap.h`, the measurements in [findings/VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md)). A
+`gpap.h`, which rule and formula to choose in
+[findings/VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §9). A
 call that reads a row after its set, for assignments or sat counts, stays in chunks: a queued
 row is back at the baseline by then. The answers are the chunked sweep's, in the same order,
 because a set starts from the baseline whichever row runs it and BCP is confluent.
@@ -333,8 +334,9 @@ The sizes:
 
 `GPAP_QUEUE=0` runs every sweep in chunks, as before the queue, and `gpap_engine_queue_stats`
 says which path ran. So does `GPAP_CLEAN=0`: a queued row restores itself with CLEAN mode's
-restore, and that switch is the escape hatch from it. The OpenCL backend has the same kernel
-([OPENCL.md](OPENCL.md)).
+restore, and that switch is the escape hatch from it. `gpap_vivify` has no chunked path: under
+either switch, or where the formula's own units conflict, it is refused. The OpenCL backend has
+the same kernel ([OPENCL.md](OPENCL.md)).
 Measurements: [findings/PROBE_QUEUE_FINDINGS.md](findings/PROBE_QUEUE_FINDINGS.md).
 
 ## 7. Batch size

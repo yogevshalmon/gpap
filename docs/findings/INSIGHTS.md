@@ -16,7 +16,7 @@ again before relying on it, or before calling the direction closed.
 
 | topic | file |
 |---|---|
-| vivification on the GPU: where its time goes, its speed against one core, how much it shortens (2026-12-07) | [VIVIFY_FINDINGS.md](VIVIFY_FINDINGS.md) |
+| vivification on the GPU: where its time goes, which rule and formula to choose, its speed against one core and CaDiCaL, on OpenCL (2026-12-08) | [VIVIFY_FINDINGS.md](VIVIFY_FINDINGS.md) |
 | the width-1 failed-literal fixpoint in the core: folds, the chase, marks and kept states (2026-11-27) | [FIXPOINT_FINDINGS.md](FIXPOINT_FINDINGS.md) |
 | the WAVE kernel's relaxed atomics, and the dispatch threshold re-measured (2026-11-26) | [KERNEL_AB_FINDINGS.md](KERNEL_AB_FINDINGS.md) |
 | what the default batch takes of a GPU (2026-11-25) | [MEMORY_FINDINGS.md](MEMORY_FINDINGS.md) |
@@ -169,11 +169,26 @@ again before relying on it, or before calling the direction closed.
 
 ## Sampler, mining and uniformity
 
+- **Vivification, which rule and formula (2026-12-08):** at 8,000 clauses a call the prefix rule
+  takes 1.7 microseconds a clause (51 times CaDiCaL's speed on one core) and leaves 76% of the
+  literals, the walk 15.4 (5.7 times) and 57%, CaDiCaL 54%. The round's own clauses of at most 8
+  literals in the formula take the walk to 51% for 7% more time; learned clauses over 8 literals
+  there cost up to 4 times the time for under 2 points. [VIVIFY](VIVIFY_FINDINGS.md), §9
+
+- **Vivification against CaDiCaL's own (2026-12-08):** CaDiCaL 3.0.1 on one core takes 12.6 times
+  the A100 walk's time at 32,000 clauses a call, 6.9 at 8,000 and 4.6 later in a run, and 2.0
+  with the 32,000 clauses in the walk's formula too. CaDiCaL deletes 31% of the clauses, gpap
+  none; on the clauses CaDiCaL keeps the walk leaves fewer literals. [VIVIFY](VIVIFY_FINDINGS.md), §7, §8
+
+- **Vivification on OpenCL (2026-12-08):** NVIDIA's OpenCL gives Triton's clauses on all 33
+  formulas in 1.14 times its time at 32,000 clauses a call (1.07 at 2,000), and its builds that
+  stop at a deadline pass. [VIVIFY](VIVIFY_FINDINGS.md), §6
+
 - **Vivification on an A100 against one core (2026-12-07):** the walk gives the one-core tool's
   clauses on 33 formulas, 24.5 times as fast at 32,000 clauses a call (4.4 to 94; 7.8 at 2,000),
   and removes a median 24% of the literals; the prefix rule, 32 times as fast, removes a third
   of what the walk does in an eighth of its time. Long clauses are the cheapest per literal
-  removed. [VIVIFY](VIVIFY_FINDINGS.md), §5
+  removed. The core runs our own tool, twice as slow as CaDiCaL's (§7). [VIVIFY](VIVIFY_FINDINGS.md), §5
 
 - **Vivification: the prefix rule before the walk buys nothing (2026-12-07):** it removes the
   literals whose tests conflict at once, which cost the walk little; the walk's time is in the
