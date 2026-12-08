@@ -19,7 +19,8 @@ What the tests prove:
   stay, and on one of 300 literals whose result is known by construction;
 * and where the clauses to shorten are also clauses of the engine's formula, as a solver's
   learned clauses are;
-* the call is refused, by name, where the queue cannot engage.
+* the call is refused, by name, where the queue cannot engage;
+* the public Python face, `BCPEngine.vivify`, gives the same clauses with the core's defaults.
 Every test runs on the backend the suite runs on (`engine`), so `GPAP_BACKEND=opencl` holds the
 OpenCL kernels (`cpp/kernels/bcp.cl`) to the same reference.
 """
@@ -30,8 +31,9 @@ import random
 
 import numpy as np
 import pytest
+import torch
 
-from gpap.engine import _core
+from gpap.engine import BCPEngine, CnfFormula, VivifyStats, _core
 from tests.reference.vivify import ref_prefix, ref_walk
 from tests.support import implied_clauses, long_implied_clauses, random_cnf
 
@@ -632,3 +634,86 @@ def test_vivify_is_refused_where_the_queue_cannot_engage(monkeypatch, cause):
     assert "gpap_vivify: the queue did not engage" in str(e.value) and named in str(e.value)
     conflict = engine.check_sets(lits, off)[0]
     assert conflict.tolist() == [cause == "units"] * 2
+
+
+# ------------------------------------------------- the public Python face
+
+def _public_engine(nv, clauses, mode=None):
+    """A `BCPEngine`, the public Python face, on the backend the suite runs on: its formula's
+    torch device is CUDA on the cuda backend and the CPU on opencl, which takes host arrays
+    (tests/conftest.py tells the backends apart the same way)."""
+    device = torch.device("cpu" if os.environ.get("GPAP_BACKEND") == "opencl" else "cuda")
+    formula = CnfFormula(device)
+    formula.init_formula(nv, clauses)
+    return BCPEngine(formula, mode=mode)
+
+
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_the_public_engine_vivifies_as_the_reference(mode):
+    """Proves `BCPEngine.vivify`, the public Python face of gpap_vivify, through what
+    `gpap.engine` exports and nothing private: for each option it takes, the kept literals are
+    the reference's (the walk's with no option, at windows 0, 1 and 4, and under a budget the
+    call does not reach; the prefix rule's with `prefix=True`), on the long clauses that mostly
+    stay. Its second result is a `VivifyStats`: the counts are the reference's, and `stopped`
+    is empty for a call that walked every clause."""
+    nv, formula, clauses, walk, prefix = _long_case(0)
+    engine = _public_engine(nv, formula, mode)
+    lits, off = _flat(clauses)
+    counts = (len(clauses), len(clauses), sum(t for _, t in walk),
+              sum(len(c) - len(w) for c, (w, _) in zip(clauses, walk)),
+              sum(len(w) < len(c) for c, (w, _) in zip(clauses, walk)), "")
+    for options in ({}, dict(window=0), dict(window=1), dict(window=4), dict(seconds=1000.0)):
+        keep, st = engine.vivify(lits, off, **options)
+        assert keep.dtype == bool and keep.shape == lits.shape, options
+        assert _kept(lits, off, keep) == [w for w, _ in walk], options
+        assert isinstance(st, VivifyStats) and st.seconds > 0, options
+        assert (st.clauses, st.walked, st.tests, st.removed, st.shortened,
+                st.stopped) == counts, options
+    keep, st = engine.vivify(lits, off, prefix=True)
+    assert _kept(lits, off, keep) == [w for w, _ in prefix]
+    assert (st.walked, st.tests, st.stopped) == (len(clauses), sum(t for _, t in prefix), "")
+    assert engine.mode == mode
+
+
+def test_the_public_engine_passes_the_cores_defaults():
+    """Proves a `BCPEngine.vivify` call with no option is the core's default call: the walk and
+    not the prefix rule (their clauses differ on these inputs); with a shared window, which
+    takes two rows a clause where `window=1` and the prefix rule take one (`K` is the rows the
+    call ran on); and with no budget, every clause walked. A face with a default of its own
+    would show in one of the three. tests/cli/test_cli_contracts.py holds the signatures."""
+    nv, formula, clauses, walk, prefix = _long_case(0)
+    pick = [i for i in range(len(clauses)) if walk[i][0] != prefix[i][0]][:3]
+    assert len(pick) == 3, "the inputs must tell the two rules apart"
+    lits, off = _flat([clauses[i] for i in pick])
+    engine = _public_engine(nv, formula)
+    keep, st = engine.vivify(lits, off)
+    assert _kept(lits, off, keep) == [walk[i][0] for i in pick]
+    assert engine.K == 6 and (st.walked, st.stopped) == (3, "")
+    keep, _ = engine.vivify(lits, off, window=1)
+    assert _kept(lits, off, keep) == [walk[i][0] for i in pick] and engine.K == 3
+    keep, _ = engine.vivify(lits, off, prefix=True)
+    assert _kept(lits, off, keep) == [prefix[i][0] for i in pick] and engine.K == 3
+
+
+def test_the_public_engines_budget_cuts_the_call_and_says_so():
+    """Proves `seconds` reaches the core through `BCPEngine.vivify`: a budget too small for
+    20,000 clauses cuts the call, on a device whose launches stop at a clock and on one where
+    the budget is checked between launches alike. `stopped` then reads "deadline", fewer
+    clauses are walked than asked, and the result is sound: a literal goes only where the
+    uncut call removes it, and `removed` counts the flags cleared."""
+    if os.environ.get("OCLGRIND_LOG"):
+        pytest.skip("20,000 clauses are past what Oclgrind simulates in a laptop's memory; the "
+                    "budget's stops are checked on every other device")
+    rng = random.Random(13)
+    nv = 40
+    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    base = implied_clauses(rng, formula, nv, 400)
+    clauses = [base[i % len(base)] for i in range(20000)]
+    lits, off = _flat(clauses)
+    engine = _public_engine(nv, formula)
+    full, whole = engine.vivify(lits, off)
+    assert (whole.walked, whole.stopped) == (len(clauses), "") and whole.removed > 0
+    keep, st = engine.vivify(lits, off, seconds=1e-6)
+    assert st.stopped == "deadline" and 0 < st.walked < st.clauses == len(clauses)
+    assert not (full & ~keep).any(), "a cut call removed a literal the whole call keeps"
+    assert st.removed == int((~keep).sum())

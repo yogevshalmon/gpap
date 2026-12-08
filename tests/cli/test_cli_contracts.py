@@ -507,6 +507,49 @@ def test_the_checker_faces_agree_on_their_defaults():
                 assert str(sig.parameters[name].default).lower() == default, (cpp_name, name)
 
 
+def test_the_vivify_faces_agree_on_their_options():
+    """Every face of gpap_vivify takes the C struct's options, under the struct's names, and
+    leaves each at its zero unless the caller sets it. gpap.h makes `{0}` and a NULL pointer the
+    same call (the walk, the core's window, no budget), so a face with a default of its own
+    would run another call than the C ABI's for the same arguments. Held on the C++
+    `gpap::VivifyOptions`, whose `raw()` must copy every field, on the public
+    `BCPEngine.vivify`, and on the binding under it, whose struct must list the C fields in
+    order. The headers are read as text: no build needed, and it is what C++ callers compile."""
+    import inspect
+    import re
+    from pathlib import Path
+
+    from gpap.engine import _core
+    from gpap.engine.bcp_engine import BCPEngine
+
+    # The comments go first, so that no wording of theirs can end the struct or count as a field.
+    h = re.sub(r"/\*.*?\*/", "", (Path(REPO_ROOT) / "cpp/include/gpap/gpap.h").read_text(),
+               flags=re.S)
+    m = re.search(r"typedef struct \{([^{}]*)\}\s*gpap_vivify_options;", h)
+    assert m, "gpap_vivify_options not found in gpap.h — did it move?"
+    fields = re.findall(r"\b(?:double|int32_t)\s+(\w+)\s*;", m.group(1))
+    assert fields and len(fields) == m.group(1).count(";"), ("a field the pattern missed", m[1])
+
+    hpp = (Path(REPO_ROOT) / "cpp/include/gpap/gpap.hpp").read_text()
+    m = re.search(r"struct VivifyOptions \{(.*?)gpap_vivify_options raw\(\) const \{(.*?)return o;",
+                  hpp, re.S)
+    assert m, "gpap::VivifyOptions and its raw() not found in gpap.hpp — did they move?"
+    cpp = dict(re.findall(r"^\s*(?:double|std::int32_t|bool)\s+(\w+)\s*=\s*([^;]+?)\s*;",
+                          m.group(1), re.M))
+    assert list(cpp) == fields, "gpap::VivifyOptions does not list the C struct's fields"
+    assert set(cpp.values()) <= {"0", "0.0", "false"}, ("a C++ default that is not zero", cpp)
+    for name in fields:
+        assert re.search(rf"\bo\.{name}\s*=\s*{name}\b", m.group(2)), f"raw() drops {name}"
+
+    assert [name for name, _ in _core.VivifyOptions._fields_] == fields
+    for face in (BCPEngine.vivify, _core.Engine.vivify):
+        options = {name: p.default for name, p in inspect.signature(face).parameters.items()
+                   if p.kind is inspect.Parameter.KEYWORD_ONLY}
+        assert sorted(options) == sorted(fields), face.__qualname__
+        for name, default in options.items():
+            assert default is not None and not default, (face.__qualname__, name, default)
+
+
 def test_no_face_turns_on_the_soft_polarity_by_itself():
     """The Barbarik-rejected soft polarity is opt-in on every face. `--allow-soft` is covered by
     test_sampler.py::test_soft_is_not_in_any_default_portfolio; this checks the C++
