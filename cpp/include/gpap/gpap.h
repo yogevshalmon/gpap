@@ -325,13 +325,16 @@ typedef struct {
  *  gpap_check_sets takes sets. keep_out (offsets[n],) int8: 1 = the literal stays; a clause
  *  keeps at least one. The flags depend only on each clause, its order and the formula, never
  *  on rows, blocks or the window. Clauses are handed out longest first, ties in input order: a
- *  clause's tests run one after another on one row, so a launch ends no sooner than its longest clause. `stats_out`
- *  may be NULL. Runs on the queue (gpap::QueuedCall) and leaves the engine as a queued
- *  gpap_check_sets does. GPAP_ERR_ARG for options out of range; GPAP_ERR_MEMORY where the
- *  memory limit leaves no row, as gpap_check_sets; GPAP_ERR_KERNEL, the one cause named in the
- *  message, where the backend lacks the kernel or the queue does not engage: the call has no
- *  chunked path, so it is refused under $GPAP_QUEUE=0 or $GPAP_CLEAN=0, and where the formula's
- *  own units conflict or it has an empty clause. */
+ *  clause's tests run one after another on one row, so a launch ends no sooner than its longest
+ *  clause, and a row cannot stop inside a clause. The walk's time on one clause grows with the
+ *  square of its length (the prefix rule's with the length), so on a GPU whose watchdog kills
+ *  long kernels one very long clause can outlast it: filter such clauses, or give them the
+ *  prefix rule (issue 108). `stats_out` may be NULL. Runs on the queue (gpap::QueuedCall) and
+ *  leaves the engine as a queued gpap_check_sets does. GPAP_ERR_ARG for options out of range;
+ *  GPAP_ERR_MEMORY where the memory limit leaves no row, as gpap_check_sets; GPAP_ERR_KERNEL,
+ *  the one cause named in the message, where the backend lacks the kernel or the queue does
+ *  not engage: the call has no chunked path, so it is refused under $GPAP_QUEUE=0 or
+ *  $GPAP_CLEAN=0, and where the formula's own units conflict or it has an empty clause. */
 gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t n,
                         const gpap_vivify_options *opts, int8_t *keep_out,
                         gpap_vivify_stats *stats_out);

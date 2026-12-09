@@ -212,6 +212,12 @@ clause's literals reversed. Data: `$GPAP_RESULTS/vivk_20261207/opts/` (`report.m
 - **Formula size.** CaDiCaL's time over the walk's: 7.4x under 50,000 clauses, 5.3x to 300,000,
   3.9x over; over the prefix rule's: 57x, 51x, 44x.
 - **Window.** 4 costs 1.08 times the default 8, and 1 costs 1.62 times; same flags.
+- **One long clause** (2026-12-09, the laptop's RTX 4080; one clause on a chain formula, whose
+  tests all propagate the whole chain without a conflict, the worst case for a row): the walk
+  took 55 ms at 330 literals, 207 at 630, 457 at 930 and 921 at 1,230, a time that grows with
+  the square of the length; the prefix rule 1 to 2.5 ms. A row cannot stop inside a clause, so
+  a GPU watchdog that kills long kernels can end a call on such a clause (issue 108). Data:
+  `$GPAP_RESULTS/vivk_20261207/longclause/`.
 - **What the prefix rule lacks** (a one-core model, `prefana/`, whose plain rule gives the
   kernel's count on all 33 formulas): on the clauses CaDiCaL keeps the prefix rule leaves 89.4%
   of the literals, with CaDiCaL's conflict analysis added 87.7%, twice 85.0%; CaDiCaL 77.4%,

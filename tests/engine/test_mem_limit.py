@@ -783,8 +783,8 @@ def test_vivify_runs_under_a_limit_that_holds_only_what_its_call_takes():
     byte a literal): under a limit of the device plus a few rows plus exactly those, 40,000
     clauses of 40 literals vivify, with the flags of an unlimited call, and GPAP's peak never
     passes the limit. Sized as if every literal were a job (16 MiB of matrix here), the call is
-    refused; and its keep flags (1.6 MB) are past the limit's slack, so leaving them out of the
-    sizing lets the rows take their room and the peak pass the limit."""
+    refused; and its keep flags (1.6 MB) are past the limit's slack, so a sizing that leaves them
+    out fails the call when it allocates them."""
     f = _formula(nv=400, nc=1200, seed=9)
     e = _core.Engine(f)
     nv = f.info.num_vars
