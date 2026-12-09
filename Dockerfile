@@ -40,7 +40,7 @@ ENV GPAP_HOME=/opt/gpap-home \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
 # ABC first, from the only files its build reads, so an edit elsewhere does not rebuild it.
-COPY gpap/__init__.py gpap/paths.py /opt/gpap/gpap/
+COPY gpap/__init__.py gpap/paths.py gpap/memory.py /opt/gpap/gpap/
 COPY scripts/build_abc.sh /opt/gpap/scripts/
 RUN /opt/gpap/scripts/build_abc.sh
 
