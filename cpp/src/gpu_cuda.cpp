@@ -118,12 +118,33 @@ int device_cc(CUdevice dev) {
     return major * 10 + minor;
 }
 
+/* Whether a watchdog kills `dev`'s long kernels; true if the driver cannot say. */
+bool kernel_timeout_of(CUdevice dev) {
+    int on = 1;
+    if (g_cu.cuDeviceGetAttribute(&on, CU_DEVICE_ATTRIBUTE_KERNEL_EXEC_TIMEOUT, dev) !=
+        CUDA_SUCCESS)
+        return true;
+    return on != 0;
+}
+
+/* Warps `dev` keeps resident: SMs x (threads per SM / 32); 0 if the driver cannot say. */
+int32_t resident_warps_of(CUdevice dev) {
+    int sms = 0, threads_per_sm = 0;
+    g_cu.cuDeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev);
+    g_cu.cuDeviceGetAttribute(&threads_per_sm, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR,
+                              dev);
+    return sms * (threads_per_sm / 32);
+}
+
 class CudaGpu final : public Gpu {
   public:
     CudaGpu(CUdevice device, CUcontext ctx) : device_(device), ctx_(ctx) {
         char name[128] = "";
         if (g_cu.cuDeviceGetName(name, sizeof(name), device_) == CUDA_SUCCESS) name_ = name;
     }
+
+    int32_t resident_warps() const override { return resident_warps_of(device_); }
+    bool kernel_timeout() const override { return kernel_timeout_of(device_); }
 
     ~CudaGpu() override {
         g_cu.cuCtxSetCurrent(ctx_);
@@ -330,11 +351,7 @@ int32_t cuda_resident_warps(int device) {
     CUdevice dev;
     if (load_cuda() != GPAP_OK || g_cu.cuInit(0) != CUDA_SUCCESS) return 0;
     if (g_cu.cuDeviceGet(&dev, device) != CUDA_SUCCESS) return 0;
-    int sms = 0, threads_per_sm = 0;
-    g_cu.cuDeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev);
-    g_cu.cuDeviceGetAttribute(&threads_per_sm, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR,
-                              dev);
-    return sms * (threads_per_sm / 32);
+    return resident_warps_of(dev);
 }
 
 /* A device that cannot be asked counts as having a watchdog (gpu_api.hpp). */
@@ -342,11 +359,7 @@ bool cuda_kernel_timeout(int device) {
     CUdevice dev;
     if (load_cuda() != GPAP_OK || g_cu.cuInit(0) != CUDA_SUCCESS) return true;
     if (g_cu.cuDeviceGet(&dev, device) != CUDA_SUCCESS) return true;
-    int on = 1;
-    if (g_cu.cuDeviceGetAttribute(&on, CU_DEVICE_ATTRIBUTE_KERNEL_EXEC_TIMEOUT, dev) !=
-        CUDA_SUCCESS)
-        return true;
-    return on != 0;
+    return kernel_timeout_of(dev);
 }
 
 }  // namespace

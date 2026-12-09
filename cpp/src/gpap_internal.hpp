@@ -12,14 +12,13 @@
 #include <vector>
 
 #include "gpap/gpap.h"
-#include "gpu_api.hpp"
+#include "gpu_driver.hpp"
 #include "memory.hpp"
 #include "queue_blocks.hpp"
 
 namespace gpap {
 
-void set_error(const char *fmt, ...);
-const char *get_error();
+const char *get_error();          /* set_error is public: gpap/gpu_api.hpp */
 
 /* The share of the default budget on a device that reports only its total memory, not its free
  * memory: the OpenCL plug (mem_budget's `share`, which engine_batch and gpap_mem_available pass
@@ -113,12 +112,17 @@ int64_t mem_budget_cap();
 /* Rows of `per_row` bytes that fit `bytes`, at most `cap` (<= 0: no cap), at least one. */
 int32_t rows_fitting(int64_t bytes, int64_t per_row, int32_t cap);
 /* gpap_default_k_cap's rule for one GPU library: rows per resident warp, or the fixed cap where
- * the library cannot count them. An engine passes its own library. */
+ * the library cannot count them. */
 int32_t default_k_cap(const GpuDriver *driver, int device);
+/* The same rule for an engine: it asks the engine's own device, which may be a host's plug. */
+int32_t default_k_cap(const Gpu &gpu);
 /* gpap_dispatch_wave's rule for one GPU library. An engine passes the library it was created
  * on, never $GPAP_BACKEND, which may have changed since. */
 int32_t dispatch_wave(const GpuDriver *driver, int32_t num_clauses, int32_t batch, int device);
-/* THE automatic kernel choice of an engine for K rows: dispatch_wave on its own library, and
+/* The same rule for an engine: it asks the engine's own device (gpu.resident_warps()), which may
+ * be a host's plug opened through no library of ours. */
+int32_t dispatch_wave(const Gpu &gpu, int32_t num_clauses, int32_t batch);
+/* THE automatic kernel choice of an engine for K rows: dispatch_wave on its own device, and
  * SCALAR on a device that cannot run WAVE. Every per-engine choice calls this. */
 gpap_mode dispatch_mode(gpap_engine *e, int32_t K);
 /* GPAP_ERR_KERNEL, naming the backend, if the engine's plug has no trajectory kernel: a

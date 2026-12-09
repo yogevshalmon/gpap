@@ -7,13 +7,19 @@
  * runs over a WORK EXTENT (n0, n1): rows, or rows x columns. Its arguments are listed in the
  * order of the Triton signature. How an extent becomes a launch grid, and how the arguments
  * reach the kernel, is the plug's business: the CUDA plug passes them as they are, the OpenCL
- * plug packs the scalars into a parameter buffer. Both run the same engine code. */
+ * plug packs the scalars into a parameter buffer. Both run the same engine code.
+ *
+ * The header is public so that a HOST can bring its own plug: implement Gpu over the host's GPU
+ * layer and hand it to gpap::engine_create_on (below). A host plug runs the OpenCL kernels,
+ * cpp/kernels/bcp.cl, by the launch rules in gpap/opencl_launch.hpp; cpp/examples/host_plug.cpp
+ * is a plug that forwards to GPAP's own, and checks this contract. */
 #ifndef GPAP_GPU_API_HPP
 #define GPAP_GPU_API_HPP
 
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 
 #include "gpap/gpap.h"
 
@@ -52,7 +58,7 @@ struct GpuMemory {
         DEVICE = 1,
         /* A host's own count of what it still lets GPAP allocate, its other GPU work and its
          * own transients already deducted: exact, so GPAP keeps no margin under it. Like
-         * DEVICE, it excludes what this engine already holds. */
+         * DEVICE, it excludes what this engine already holds. What a host plug reports. */
         GRANT = 2,
     };
     int64_t total = 0;          /* device bytes; 0 = unknown */
@@ -64,13 +70,21 @@ struct GpuMemory {
     int32_t max_pieces = 0;
 };
 
-/* One open device. Not thread-safe, like the engine that owns it. Every call that can fail
- * returns a gpap_status and leaves the message in gpap_last_error(). */
+/* One open device. The contract a plug keeps, GPAP's own and a host's alike:
+ *   * Calls come one at a time, from the thread that uses the engine owning the plug: a plug
+ *     needs no locking of its own, unless it shares state with other plugs.
+ *   * No method throws: they run under the extern "C" entry points. A call that can fail
+ *     returns a gpap_status and sets the message with gpap::set_error (below), which
+ *     gpap_last_error() then returns.
+ *   * Every operation takes effect in call order (run, below), whatever the host's queue does.
+ * The engine owns its plug and destroys it after freeing every buffer it allocated. */
 class Gpu {
   public:
     virtual ~Gpu() = default;
 
-    virtual const char *backend() const = 0;        /* "cuda" | "opencl" */
+    /* The engine reports it (gpap_engine_backend). GPAP's own plugs: "cuda", "opencl"; a host
+     * plug may use any name. */
+    virtual const char *backend() const = 0;
     virtual const char *device_name() const = 0;
     /* Make this device the calling thread's target; every public entry point calls it first. */
     virtual gpap_status make_current() = 0;
@@ -84,12 +98,15 @@ class Gpu {
      * row's piece (the OpenCL plug and bcp.cl). A transfer on one (zero, upload, download, copy)
      * stays inside one piece, so the engine moves its bytes a row at a time: the OpenCL plug
      * refuses a range across two pieces. Only a kernel argument written for a row buffer may
-     * take a split one. */
+     * take a split one. A plug that keeps this default holds every row buffer in one buffer. */
     virtual gpap_status alloc_rows(size_t rows, size_t row_bytes, GpuMem *out) {
         return alloc(rows * row_bytes, out);
     }
+    /* May come while launches that use `m` are still queued: the plug keeps the memory alive
+     * until they are done (OpenCL's reference counting does). */
     virtual void free(GpuMem m) = 0;
     virtual gpap_status zero(GpuMem m, size_t bytes) = 0;
+    /* Has read all of `src` when it returns: the engine uploads from temporaries. */
     virtual gpap_status upload(GpuMem dst, const void *src, size_t bytes) = 0;
     virtual gpap_status download(void *dst, GpuMem src, size_t offset, size_t bytes) = 0;
     virtual gpap_status copy(GpuMem dst, GpuMem src, size_t bytes) = 0;
@@ -98,7 +115,10 @@ class Gpu {
 
     /* Can this device run the kernel? False for a key the plug does not ship, and for a WAVE
      * kernel on a device that cannot form its work group (the engine then dispatches scalar).
-     * Running a missing key is GPAP_ERR_KERNEL with a message naming the plug. */
+     * Running a missing key is GPAP_ERR_KERNEL with a message naming the plug. A host plug
+     * running bcp.cl answers by opencl_launch.hpp (kernel_available). The engine takes an
+     * older path where a plug lacks a queue, probe or rebase kernel; sampling needs the
+     * trajectory, which only the CUDA plug has. */
     virtual bool has_kernel(const char *key) const = 0;
     /* Run kernel `key` over the extent (n0, n1); an empty extent is a no-op. Asynchronous.
      * Every operation of a Gpu takes effect in call order: a run sees every earlier upload,
@@ -112,48 +132,44 @@ class Gpu {
      * is none, since the measurement's error would carry into every deadline (issue 100). A
      * plug with a clock ships the "clock" kernel and the queued kernels built to stop
      * (queue_stop, probe_stop) beside the plain ones. The core checks that the clock counts at
-     * this rate (device_clock_hz) before it trusts it. */
+     * this rate before it trusts it. */
     virtual double stated_clock_hz() const { return 0.0; }
-};
 
-/* One GPU library: what can be asked of it without an engine. */
-struct GpuDriver {
-    const char *name;
-    gpap_status (*open)(int device, Gpu **out);
-    /* Gpu::memory for a device no engine holds (gpap_mem_available). */
-    gpap_status (*memory)(int device, GpuMemory *out);
-    /* Warps the device keeps resident (the WAVE dispatch's small-batch term); 0 = unknown. */
-    int32_t (*resident_warps)(int device);
+    /* Warps the device keeps resident: the WAVE dispatch's small-batch term (dispatch_wave) and
+     * the default batch cap. 0 = unknown, which keeps formulas under the WAVE clause threshold
+     * on the scalar kernel. */
+    virtual int32_t resident_warps() const { return 0; }
     /* Whether a watchdog kills the device's long kernels (a display GPU, WSL), so a queued call
-     * stops its launches after a slice, or keeps them short where they cannot stop
-     * (queue_blocks.hpp). A GPU the plug cannot ask counts as having one: the safe answer,
-     * since a launch its watchdog kills loses the device. */
-    bool (*kernel_timeout)(int device);
+     * stops its launches after a slice, or keeps them short where they cannot stop. A plug that
+     * cannot tell keeps the default, the safe answer: a launch its watchdog kills loses the
+     * device. */
+    virtual bool kernel_timeout() const { return true; }
 };
 
-/* The plug new engines get: $GPAP_BACKEND = cuda (the default) or opencl, read on every call
- * so one process can open engines on both. NULL, with the error set, for any other value. */
-const GpuDriver *gpu_driver();
+/* An engine on a device the CALLER opened: gpap_engine_create with `gpu` in place of the plug
+ * $GPAP_BACKEND would open (opts->device is ignored). The engine owns `gpu` from here on, and
+ * frees it on any failure too, setting *out to NULL. A NULL f, gpu or out is GPAP_ERR_ARG. Its
+ * memory is the host's to count: a memory limit (gpap_set_mem_limit) does not apply to it, and
+ * the engine sizes its batches by what gpu->memory() reports, a GRANT for a host that budgets
+ * GPAP. The C++ wrapper (gpap.hpp) cannot hold such an engine: use the C API on it. */
+gpap_status engine_create_on(const gpap_formula *f, const gpap_engine_options *opts,
+                             std::unique_ptr<Gpu> gpu, gpap_engine **out);
 
-/* `g`'s stated clock rate (Gpu::stated_clock_hz) if its clock counts at that rate, else 0,
- * from stamps of its "clock" kernel (runtime.cpp). The device reads its clock between the
- * host's time before a stamp's launch and after its download, and a window is two stamps: the
- * clock passes if it counts the time between the window's reads, which the host bounds however
- * long a launch waited; a window whose bounds are too far apart for that is tried again with a
- * longer gap, up to six. 0 means the device has no clock to stop a launch at, which is safe: a
- * clock that does not count where it should would let a launch a watchdog kills run on.
- * Leaves the last error as it found it. */
-double check_clock_hz(Gpu *g);
+/* GPAP's own plug for `backend` ("cuda" or "opencl"; NULL or "" = $GPAP_BACKEND, as
+ * gpap_engine_create) on device ordinal `device`: for a host that wraps it, or hands it to
+ * engine_create_on. GPAP_ERR_ARG, with the message set, for a backend this libgpap does not
+ * have (a build without CUDA has opencl only). */
+gpap_status open_gpu(const char *backend, int device, std::unique_ptr<Gpu> *out);
 
-/* The clock of device `device` of `driver`, as check_clock_hz finds it on `g`, a plug just
- * opened there by gpap_engine_create: checked once per backend, device and process, so only
- * the first engine on the device pays the check, before it holds a buffer, and never inside a
- * call, where the time would count against the call's deadline. One answer for every engine
- * on the device, whatever opened it later. */
-double device_clock_hz(const GpuDriver *driver, int device, Gpu *g);
+#if defined(__GNUC__) || defined(__clang__)
+#define GPAP_PRINTF_LIKE(fmt, first) __attribute__((format(printf, fmt, first)))
+#else
+#define GPAP_PRINTF_LIKE(fmt, first)
+#endif
 
-extern const GpuDriver kCudaDriver;      /* gpu_cuda.cpp */
-extern const GpuDriver kOpenClDriver;    /* gpu_opencl.cpp */
+/* Set the message gpap_last_error() returns on the calling thread (printf format): how a plug
+ * that returns a failed status says why. */
+void set_error(const char *fmt, ...) GPAP_PRINTF_LIKE(1, 2);
 
 }  // namespace gpap
 

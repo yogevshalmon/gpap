@@ -145,33 +145,45 @@ static gpap_status build_flush_cache(gpap_engine *e, const gpap_formula *f) {
     return GPAP_OK;
 }
 
-extern "C" gpap_status gpap_engine_create(const gpap_formula *f, const gpap_engine_options *opts,
-                                          gpap_engine **out) {
-    if (!f || !out) return GPAP_ERR_ARG;
-    *out = nullptr;
-    /* All-zero, exactly what `gpap_engine_options o = {0}` gets: the header calls both
-     * spellings "the defaults" and they must not differ. */
+/* All-zero, exactly what `gpap_engine_options o = {0}` gets: the header calls both
+ * spellings "the defaults" and they must not differ. */
+static gpap_engine_options options_or_defaults(const gpap_engine_options *opts) {
     const gpap_engine_options defaults = {0, GPAP_MODE_AUTO, 0, 0};
-    const gpap_engine_options o = opts ? *opts : defaults;
-    const int device = o.device;
-    const gpap::GpuDriver *driver = gpap::gpu_driver();     /* $GPAP_BACKEND */
-    if (!driver) return GPAP_ERR_ARG;
-    gpap::Gpu *g = nullptr;
-    GPAP_TRY(driver->open(device, &g));
-    /* Before the engine holds a buffer: the check's own goes round the ledger. */
-    const double clock_hz = gpap::device_clock_hz(driver, device, g);
+    return opts ? *opts : defaults;
+}
+
+/* An engine on device `g`, before it holds a buffer: one plug per engine. `driver` is the GPU
+ * library `g` came from, or NULL for a host's plug (gpap::engine_create_on), which has no ledger
+ * account (its host counts that memory) and is asked about its device itself. */
+static gpap_engine *engine_on(std::unique_ptr<gpap::Gpu> g, const gpap::GpuDriver *driver,
+                              int device) {
+    gpap::Gpu *raw = g.get();
+    /* Before the engine holds a buffer: the check's own goes round the ledger. A host's plug is
+     * checked per engine, and only when it states a clock, on its own device. */
+    double clock_hz = 0.0;
+    if (driver)
+        clock_hz = gpap::device_clock_hz(driver, device, raw);
+    else if (raw->stated_clock_hz() > 0.0 && raw->make_current() == GPAP_OK)
+        clock_hz = gpap::check_clock_hz(raw);
     gpap_engine *e = new gpap_engine();
-    /* A device of its own: one plug per engine. */
     e->dev = std::make_shared<gpap::Device>();
-    e->dev->gpu.reset(g);
+    e->dev->gpu = std::move(g);
     e->dev->driver = driver;
     e->dev->ordinal = device;
-    e->dev->kernel_watchdog = driver->kernel_timeout(device);
+    e->dev->kernel_watchdog = driver ? driver->kernel_timeout(device) : raw->kernel_timeout();
     e->dev->clock_hz = clock_hz;
-    e->dev->account = gpap::mem_account(driver, device);
-    e->gpu = g;
-    e->mem.gpu = g;
+    e->dev->account = driver ? gpap::mem_account(driver, device) : nullptr;
+    e->gpu = raw;
+    e->mem.gpu = raw;
     e->mem.account = e->dev->account;
+    return e;
+}
+
+/* Everything an engine needs once its device is open: the formula's state on it. Shared by the
+ * two ways in, gpap_engine_create and gpap::engine_create_on. */
+static gpap_status engine_init(gpap_engine *e, const gpap_formula *f,
+                               const gpap_engine_options &o) {
+    gpap::Gpu *g = e->gpu;
     gpap_status st = GPAP_OK;
     do {
         /* The device's total first: a limit given as a share of it applies from the first
@@ -240,13 +252,39 @@ extern "C" gpap_status gpap_engine_create(const gpap_formula *f, const gpap_engi
         if (st != GPAP_OK) break;
         st = build_flush_cache(e, f);
     } while (0);
+    return st;
+}
 
+/* engine_init, then hand the engine out; on failure free it, and with it the device. */
+static gpap_status engine_finish(gpap_engine *e, const gpap_formula *f,
+                                 const gpap_engine_options &o, gpap_engine **out) {
+    const gpap_status st = engine_init(e, f, o);
     if (st != GPAP_OK) {
         gpap_engine_free(e);
         return st;
     }
     *out = e;
     return GPAP_OK;
+}
+
+extern "C" gpap_status gpap_engine_create(const gpap_formula *f, const gpap_engine_options *opts,
+                                          gpap_engine **out) {
+    if (!f || !out) return GPAP_ERR_ARG;
+    *out = nullptr;
+    const gpap_engine_options o = options_or_defaults(opts);
+    const gpap::GpuDriver *driver = gpap::gpu_driver();     /* $GPAP_BACKEND */
+    if (!driver) return GPAP_ERR_ARG;
+    gpap::Gpu *g = nullptr;
+    GPAP_TRY(driver->open(o.device, &g));
+    return engine_finish(engine_on(std::unique_ptr<gpap::Gpu>(g), driver, o.device), f, o, out);
+}
+
+gpap_status gpap::engine_create_on(const gpap_formula *f, const gpap_engine_options *opts,
+                                   std::unique_ptr<gpap::Gpu> gpu, gpap_engine **out) {
+    if (out) *out = nullptr;
+    if (!f || !gpu || !out) return GPAP_ERR_ARG;    /* `gpu`, if any, goes with this scope */
+    const gpap_engine_options o = options_or_defaults(opts);
+    return engine_finish(engine_on(std::move(gpu), nullptr, o.device), f, o, out);
 }
 
 extern "C" void gpap_engine_free(gpap_engine *e) {
@@ -911,7 +949,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
                                               : "the formula's own units conflict";
         return GPAP_OK;
     }
-    int32_t resident = e->dev->driver->resident_warps(e->dev->ordinal);
+    int32_t resident = e->gpu->resident_warps();
     if (resident <= 0) resident = kQueueRowsUnknown;
     /* The rows that fit with this call's launch buffers taken out of the budget. In bytes, not
      * rows: the batch is capped by gpap_default_k_cap, so rows taken off it say nothing of
@@ -1454,8 +1492,7 @@ gpap_mode dispatch_mode(gpap_engine *e, int32_t K) {
     /* A device that cannot form a WAVE work group runs SCALAR; a pin is honoured instead, and
      * fails at the launch with a message that says so. */
     if (!e->gpu->has_kernel(fixpoint_key("fixpoint", e->fs->shift, 1).c_str())) return GPAP_MODE_SCALAR;
-    return dispatch_wave(e->dev->driver, e->fs->num_clauses, K, e->dev->ordinal) ? GPAP_MODE_WAVE
-                                                                          : GPAP_MODE_SCALAR;
+    return dispatch_wave(*e->gpu, e->fs->num_clauses, K) ? GPAP_MODE_WAVE : GPAP_MODE_SCALAR;
 }
 
 gpap_status engine_require_trajectory(gpap_engine *e) {
@@ -1570,7 +1607,7 @@ int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
     r.per_row = gpap_row_bytes(e->fs->num_long, e->fs->num_vars, e->trail_cap) + extra_row_bytes +
                 later.per_row();
     r.fixed = reserve_bytes + later.once();
-    r.cap = cap == 0 ? default_k_cap(e->dev->driver, e->dev->ordinal) : cap;
+    r.cap = cap == 0 ? default_k_cap(*e->gpu) : cap;
     r.max_buffer = m.max_buffer;
     /* Each per-row buffer holds the batch's rows, so the widest one meets the device's
      * one-buffer limit first. The packed words and the trail (ensure_state's row buffers) may

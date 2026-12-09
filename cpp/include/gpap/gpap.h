@@ -170,15 +170,16 @@ gpap_status gpap_engine_trim(gpap_engine *e);
 gpap_status gpap_engine_add_clauses(gpap_engine *e, const int32_t *flat_lits,
                                     const int32_t *clause_lens, int32_t n);
 
-/* The GPU backend. The engine reaches the device through one internal interface with a plug per
- * GPU library: "cuda" (the default, the reference and the fast path) and "opencl" (the fixpoint
- * kernels and the support kernels in OpenCL C: no trajectory, so no sampling, and no `_dev`
- * pointers — docs/OPENCL.md). $GPAP_BACKEND chooses when an engine is created, so one
+/* The GPU backend. The engine reaches the device through one interface (gpap/gpu_api.hpp) with
+ * a plug per GPU library: "cuda" (the default, the reference and the fast path) and "opencl"
+ * (the fixpoint kernels and the support kernels in OpenCL C: no trajectory, so no sampling, and
+ * no `_dev` pointers — docs/OPENCL.md). $GPAP_BACKEND chooses when an engine is created, so one
  * process can hold engines on both. Under "opencl" the `device` option indexes the OpenCL
  * devices, GPUs first. */
 const char *gpap_backend(void);    /* what a new engine would get; NULL (and an error) if
                                     * $GPAP_BACKEND names no backend */
-const char *gpap_engine_backend(const gpap_engine *e);
+const char *gpap_engine_backend(const gpap_engine *e);   /* or a host plug's own name
+                                                         * (gpap::engine_create_on) */
 const char *gpap_engine_device_name(const gpap_engine *e);
 /* Ticks a second of the device clock this engine's queued launches read to stop at a deadline
  * (docs/ENGINE.md §6b): 1e9 where the device has one, on CUDA and NVIDIA's OpenCL driver, whose
