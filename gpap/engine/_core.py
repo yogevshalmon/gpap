@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import ctypes
 import os
-from ctypes import (POINTER, byref, c_char_p, c_int, c_int8, c_int32, c_int64, c_size_t,
+from ctypes import (POINTER, byref, c_char_p, c_int, c_int8, c_int32, c_int64,
                     c_void_p)
 from pathlib import Path
 
@@ -257,14 +257,14 @@ def _declare(lib: ctypes.CDLL) -> None:
         ("gpap_engine_clock_hz", [c_void_p], ctypes.c_double),
         ("gpap_engine_reset", [c_void_p, c_int32], c_int),
         ("gpap_engine_apply", [c_void_p, _I32P, c_int32], c_int),
-        ("gpap_engine_apply_dev", [c_void_p, c_size_t, c_int32], c_int),
+        ("gpap_engine_apply_dev", [c_void_p, c_void_p, c_int32], c_int),
         ("gpap_engine_apply_clean", [c_void_p, _I32P, c_int32], c_int),
         ("gpap_engine_reset_stats", [c_void_p, POINTER(c_int64), POINTER(c_int64)], None),
         ("gpap_engine_queue_stats", [c_void_p, POINTER(c_int64), POINTER(c_int64),
                                      POINTER(c_int)], None),
         ("gpap_engine_trajectory", [c_void_p, _I32P, c_int32, c_int32, c_int32, c_int64, c_int,
                                     _I32P], c_int),
-        ("gpap_engine_trajectory_dev", [c_void_p, c_size_t, c_int32, c_int32, c_int32, c_int64,
+        ("gpap_engine_trajectory_dev", [c_void_p, c_void_p, c_int32, c_int32, c_int32, c_int64,
                                         c_int, _I32P], c_int),
         ("gpap_engine_recache_flush", [c_void_p], c_int),
         ("gpap_engine_flush_conflict", [c_void_p], c_int),

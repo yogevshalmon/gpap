@@ -678,10 +678,11 @@ static gpap_status apply_common(gpap_engine *e, gpap::GpuMem decisions, int32_t 
     return GPAP_OK;
 }
 
-extern "C" gpap_status gpap_engine_apply_dev(gpap_engine *e, uintptr_t decisions_dev, int32_t L) {
+extern "C" gpap_status gpap_engine_apply_dev(gpap_engine *e, const int32_t *decisions_dev,
+                                             int32_t L) {
     if (!e || L < 0 || (L > 0 && !decisions_dev)) return GPAP_ERR_ARG;
     gpap::GpuMem dec = 0;
-    if (L > 0) GPAP_TRY(e->gpu->adopt(decisions_dev, &dec));
+    if (L > 0) GPAP_TRY(e->gpu->adopt(reinterpret_cast<uintptr_t>(decisions_dev), &dec));
     return apply_common(e, dec, L, 0);
 }
 
@@ -767,12 +768,13 @@ static gpap_status trajectory_common(gpap_engine *e, gpap::GpuMem order, int32_t
     return GPAP_OK;
 }
 
-extern "C" gpap_status gpap_engine_trajectory_dev(gpap_engine *e, uintptr_t order_dev, int32_t P,
-                                                  int32_t n_support, int32_t B, int64_t seed,
-                                                  int soft, int32_t *max_rounds_out) {
+extern "C" gpap_status gpap_engine_trajectory_dev(gpap_engine *e, const int32_t *order_dev,
+                                                  int32_t P, int32_t n_support, int32_t B,
+                                                  int64_t seed, int soft,
+                                                  int32_t *max_rounds_out) {
     if (!e || P < 0 || B <= 0 || (P > 0 && !order_dev)) return GPAP_ERR_ARG;
     gpap::GpuMem order = 0;
-    if (P > 0) GPAP_TRY(e->gpu->adopt(order_dev, &order));
+    if (P > 0) GPAP_TRY(e->gpu->adopt(reinterpret_cast<uintptr_t>(order_dev), &order));
     return trajectory_common(e, order, P, n_support, B, seed, soft, max_rounds_out);
 }
 

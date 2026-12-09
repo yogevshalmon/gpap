@@ -199,11 +199,11 @@ gpap_status gpap_engine_reset(gpap_engine *e, int32_t K);
  * PRECONDITION, unchecked and the caller's: every entry is -1 or in [0, 2N). An index past the
  * row's bitmap writes into a LATER row's assignment, the call returns GPAP_OK, and no readout
  * can tell. gpap_check_sets and gpap_probe_* validate before any launch — prefer them.
- * The `_dev` variants take a DEVICE pointer to the same int32 data, 16-byte aligned (the AOT
- * cubins carry a tt.divisibility(16) attribute on it); cuMemAlloc and framework allocators
- * satisfy it. */
+ * The `_dev` variants take a DEVICE pointer to the same int32 data, typed so that a caller's
+ * int64 matrix fails to compile; 16-byte aligned (the AOT cubins carry a tt.divisibility(16)
+ * attribute on it), which cuMemAlloc and framework allocators satisfy and a view may not. */
 gpap_status gpap_engine_apply(gpap_engine *e, const int32_t *decisions_host, int32_t L);
-gpap_status gpap_engine_apply_dev(gpap_engine *e, uintptr_t decisions_dev, int32_t L);
+gpap_status gpap_engine_apply_dev(gpap_engine *e, const int32_t *decisions_dev, int32_t L);
 
 /* CLEAN-mode apply: the same fixpoint launch — identical conflict flags and (K,) counters —
  * that also restores its own packed rows to the post-flush baseline on exit, so the next reset
@@ -225,7 +225,7 @@ gpap_status gpap_engine_apply_clean(gpap_engine *e, const int32_t *decisions_hos
 gpap_status gpap_engine_trajectory(gpap_engine *e, const int32_t *order_host, int32_t P,
                                    int32_t n_support, int32_t B, int64_t seed, int soft,
                                    int32_t *max_rounds_out);
-gpap_status gpap_engine_trajectory_dev(gpap_engine *e, uintptr_t order_dev, int32_t P,
+gpap_status gpap_engine_trajectory_dev(gpap_engine *e, const int32_t *order_dev, int32_t P,
                                        int32_t n_support, int32_t B, int64_t seed, int soft,
                                        int32_t *max_rounds_out);
 
