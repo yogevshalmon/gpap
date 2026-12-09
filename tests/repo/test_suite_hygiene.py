@@ -10,7 +10,8 @@ stops testing rather than failing):
   * every internal import resolves;
   * every shell ask for a path is guarded against an empty answer;
   * the no-git file walk sees what git sees;
-  * the default pytest run covers every test directory except tests/experiments.
+  * the default pytest run covers every test directory except tests/experiments;
+  * nothing but the compared samplers' check imports torch.
 
 A test whose assertions hold for the wrong reason is not caught here. Host-only: this reads
 sources and runs nothing.
@@ -315,6 +316,30 @@ def test_every_internal_import_resolves():
                 broken.append(f"{rel}: {mod}")
     assert not broken, ("an internal import names a module that does not exist:\n  "
                         + "\n  ".join(sorted(set(broken))))
+
+
+#: The one place torch may be imported: rivals_setup.sh's `check` reports the compared samplers'
+#: torch, their dependency, which gpap does not have (GitHub issue 107).
+TORCH_ALLOWED = {"eval/rivals/rivals_setup.sh"}
+
+
+def test_nothing_but_the_rivals_check_imports_torch():
+    """gpap, its tests, eval/, the examples and the scripts never import torch, in a Python file
+    or in Python a shell script runs (GitHub issue 107): the Python face speaks numpy, and the
+    compared samplers that use torch run in their own processes. Parsed, so a string naming a
+    rival's `src/pytorch/run.py` is not an import."""
+    found = []
+    for rel in _tracked(".py"):
+        for node in ast.walk(ast.parse((REPO / rel).read_text())):
+            names = ([a.name for a in node.names] if isinstance(node, ast.Import) else
+                     [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+            found += [f"{rel}:{node.lineno}" for n in names if n.split(".")[0] == "torch"]
+    imports_torch = re.compile(r"^\s*(?:from\s+torch\b|import\s+(?:[\w.]+\s*,\s*)*torch\b)")
+    for rel in _tracked(".sh"):
+        if rel not in TORCH_ALLOWED:
+            found += [f"{rel}:{i}" for i, line in enumerate((REPO / rel).read_text().splitlines(), 1)
+                      if imports_torch.match(line)]
+    assert not found, "torch is imported here:\n  " + "\n  ".join(found)
 
 
 def test_every_shell_ask_for_a_path_is_guarded():

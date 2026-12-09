@@ -284,9 +284,8 @@ def main():
               f"cells (measured on {grants.get('gpu')}); pinned where recorded")
     if not os.path.isdir(os.path.join(args.demotic, "src")):
         sys.exit(f"no DEMOTIC checkout at {args.demotic} (see module docstring)")
-    import torch
     from gpap.circuits.simulate import sim_baseline
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = 0                                 # GPAP's; the rival picks its own in its process
     bench_dir = args.bench_dir or (BENCH_COMB if (args.mode == "native" and
                                                  args.circuit_type == "comb") else BENCH_SEQ)
     steps, steps_src = resolve_steps("demotic", args.steps)

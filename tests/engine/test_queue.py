@@ -912,9 +912,9 @@ def test_the_device_is_asked_for_its_watchdog_once(tmp_path, monkeypatch):
 
 
 def test_the_python_checker_leaves_the_queue_rows_to_the_core(monkeypatch):
-    """A flags-only `AssumptionChecker.check_assumptions` pins no rows, as the C++ face's call
-    does not, so the core sizes the queue's rows; a call that reads row state still runs the
-    chunks the face sized. The face's chunk size is shrunk to 4 here, so a pin would show."""
+    """`AssumptionChecker.check_assumptions` pins no rows, as the C++ face's call does not: the
+    core sizes the queue's rows for a flags-only call and the chunks for one that reads row
+    state. The face's chunk size is shrunk to 4 here, so a pin from the face would show."""
     from gpap.engine.checker import AssumptionChecker
 
     monkeypatch.setenv("GPAP_QUEUE", "1")
@@ -931,7 +931,7 @@ def test_the_python_checker_leaves_the_queue_rows_to_the_core(monkeypatch):
     assert core.queue_stats()[1] == len(sets), "precondition: the call ran on the queue"
     assert core.K == (_core.resident_warps() or 4096)
     ck.check_assumptions(sets[:10], assignments=True)
-    assert core.K == 2      # chunks of 4, 4 and 2: the face's chunk size
+    assert core.K == 10     # one chunk the core sized; the face's 4 would end on a chunk of 2
 
 
 # ---------------------------------------------------------------- launches that stop themselves

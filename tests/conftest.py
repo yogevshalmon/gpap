@@ -3,10 +3,10 @@
 Circuit CNFs are generated at test time from the bundled `.bench` sources
 (benchmarks/circuits/bench/), never from a user-local benchmark tree.
 """
+import contextlib
 import os
 
 import pytest
-import torch
 
 #: Paths into the checkout are anchored here, not on the working directory, so the suite runs
 #: from any directory. Test modules import these names.
@@ -22,22 +22,13 @@ TEST_DATA_DIR = os.path.join(REPO_ROOT, "tests", "test_data")
 _OPENCL_BROKEN = None
 
 
-def _opencl_available() -> bool:
-    """Can libgpap open an OpenCL device? Asked the only reliable way: by building an engine on
-    that backend (which loads the OpenCL library, finds a device and compiles bcp.cl). A missing
-    library, driver or device (GPAP_ERR_CUDA) means "no OpenCL here"; anything else — above all
-    a compile failure (GPAP_ERR_KERNEL) — is a broken backend, recorded in _OPENCL_BROKEN."""
-    global _OPENCL_BROKEN
-    from gpap.engine import _core
+@contextlib.contextmanager
+def _backend(name):
+    """libgpap calls in the block ask backend `name`, whatever the suite runs on."""
     saved = os.environ.get("GPAP_BACKEND")
-    os.environ["GPAP_BACKEND"] = "opencl"
+    os.environ["GPAP_BACKEND"] = name
     try:
-        _core.Engine(_core.Formula.from_clauses(2, [[1, 2]]))
-        return True
-    except _core.GpapError as e:
-        if e.status != 2:
-            _OPENCL_BROKEN = str(e)
-        return False
+        yield
     finally:
         if saved is None:
             del os.environ["GPAP_BACKEND"]
@@ -45,9 +36,32 @@ def _opencl_available() -> bool:
             os.environ["GPAP_BACKEND"] = saved
 
 
+def _cuda_available() -> bool:
+    """Does libgpap see a CUDA device? Asked of its cuda backend, without building an engine."""
+    from gpap.engine import _core
+    with _backend("cuda"):
+        return _core.device_count() > 0
+
+
+def _opencl_available() -> bool:
+    """Can libgpap open an OpenCL device? Asked the only reliable way: by building an engine on
+    that backend (which loads the OpenCL library, finds a device and compiles bcp.cl). A missing
+    library, driver or device (GPAP_ERR_CUDA) means "no OpenCL here"; anything else — above all
+    a compile failure (GPAP_ERR_KERNEL) — is a broken backend, recorded in _OPENCL_BROKEN."""
+    global _OPENCL_BROKEN
+    from gpap.engine import _core
+    with _backend("opencl"):
+        try:
+            _core.Engine(_core.Formula.from_clauses(2, [[1, 2]]))
+            return True
+        except _core.GpapError as e:
+            if e.status != 2:
+                _OPENCL_BROKEN = str(e)
+            return False
+
+
 def pytest_collection_modifyitems(config, items):
-    """`gpu` marks a test that needs CUDA: a CUDA device for its torch tensors and a built
-    libgpap. `engine` marks one that needs an engine on the backend the suite runs on
+    """`gpu` marks a test that needs CUDA: a built libgpap that sees a CUDA device. `engine` marks one that needs an engine on the backend the suite runs on
     (`$GPAP_BACKEND`) and nothing else, so under `GPAP_BACKEND=opencl` it runs on any OpenCL
     device, a CPU included. `core` marks one that needs only the library (the parser, the formula
     build, the sizing arithmetic). `opencl` marks one that runs the OpenCL backend whatever the
@@ -57,7 +71,7 @@ def pytest_collection_modifyitems(config, items):
     under `GPAP_BACKEND=opencl`."""
     from gpap.engine import core_available
     have_core = core_available()
-    have_gpu = have_core and torch.cuda.is_available()
+    have_gpu = have_core and _cuda_available()
     on_opencl = os.environ.get("GPAP_BACKEND") == "opencl"
     want_opencl = any(item.get_closest_marker("opencl")
                       or (on_opencl and item.get_closest_marker("engine")) for item in items)

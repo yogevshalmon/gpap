@@ -22,9 +22,7 @@ The command line front for layer 2 is `gpap mine` (see `gpap mine --help`).
 import sys
 from pathlib import Path
 
-import torch
-
-from gpap.engine import read_dimacs
+from gpap.engine import device_count, read_dimacs
 from gpap.engine.probe import LiteralProbe, ProbeBudget
 from gpap.mining import mine_entailed
 
@@ -32,10 +30,11 @@ DEFAULT = Path(__file__).resolve().parent.parent / "benchmarks" / "sampling" / "
 
 
 def main(path: str) -> int:
-    if not torch.cuda.is_available():
-        print("this example needs a CUDA GPU (there is no CPU execution path)")
+    if not device_count():
+        print("this example needs a GPU (there is no CPU execution path): a CUDA one, or an "
+              "OpenCL device under GPAP_BACKEND=opencl")
         return 1
-    device = torch.device("cuda")
+    device = 0                                         # the first device of the backend
     nv, clauses, _sup = read_dimacs(path)
     print(f"{Path(path).name}: {nv:,} variables, {len(clauses):,} clauses\n")
 
@@ -72,8 +71,7 @@ def main(path: str) -> int:
     for row in pairs.conflicting[:3]:
         a, b = int(row[0]), int(row[1])
         print(f"  assuming ({a:+d}, {b:+d}) conflicts  =>  ({-a:+d} | {-b:+d}) is entailed")
-    del probe
-    torch.cuda.empty_cache()
+    del probe                                          # its device memory goes back here
 
     # ---------------------------------------------------------------- 2. the strategy
     print("\nmine_entailed(): several widths, a fixpoint at width 1, subsumption filtering")

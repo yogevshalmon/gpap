@@ -189,8 +189,8 @@ def gpap_cache_key(sampled_file: str, task: dict) -> str:
     # the grown-K inflation the cap exists to prevent, wearing the cap's own label.
     env["vram_cap_mib"] = int(_vram_cap_mib())
     try:
-        import torch
-        env["gpu"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+        from gpap.engine import _core
+        env["gpu"] = _core.device_info(0).name if _core.device_count() else "cpu"
     except Exception:                       # noqa: BLE001
         env["gpu"] = "unknown"
     return hashlib.sha1(_canonical(env).encode()).hexdigest()
@@ -261,8 +261,8 @@ def cached_gpap(cache_dir, sampled_file, task, compute):
 def _vram_cap_mib() -> int:
     """The GPAP_VRAM_BUDGET_MIB ceiling in MiB, 0 for none — for RECORDING it in a row and in the
     cache key. The clamp itself is the core's, inside gpap_mem_available. Imported lazily because
-    the table generators import this module for `space_from_distinct` and must stay free of torch
-    and the engine (docs/findings/ARTIFACT_FINDINGS.md §7); every caller of this one is a rival
+    the table generators import this module for `space_from_distinct` and must stay free of
+    the engine (docs/findings/ARTIFACT_FINDINGS.md §7); every caller of this one is a rival
     harness, which has libgpap loaded anyway."""
     from gpap.engine.calibrate import vram_budget_cap_mib
     return vram_budget_cap_mib()
@@ -289,7 +289,7 @@ MAX_UNROLLED_GATES = 4_000_000
 # The SECOND term is the box's own RAM, because the first is a fixed number and the machines are
 # not: an OOM kill has no exception to catch and no row to show for it. Peak RSS of one arm is
 # linear in unrolled gates to ~15% (docs/findings/RIVAL_FAIRNESS_FINDINGS.md). Refuse at 60% of
-# AVAILABLE memory, not total: our torch process and the rival's are resident together.
+# AVAILABLE memory, not total: our process and the rival's are resident together.
 PEAK_GIB_FIXED = 1.4
 PEAK_GIB_PER_MGATE = 3.3
 HOST_MEM_FRACTION = 0.60
@@ -364,11 +364,9 @@ def rival_vram_budget(fraction: float = None) -> int:
     if fraction is None:
         fraction = float(os.environ.get("GPAP_RIVAL_VRAM_FRACTION", RIVAL_VRAM_FRACTION))
     try:
-        import torch
-
-        from gpap.engine.calibrate import gpu_mem_available
-        if torch.cuda.is_available():
-            return gpu_mem_available(torch.device("cuda", 0), fraction)
+        from gpap.engine import _core, calibrate
+        if _core.device_count():
+            return calibrate.gpu_mem_available(0, fraction)
     except Exception:                                   # noqa: BLE001 — sizing must never be fatal
         pass
     # No core call carried the ceiling — no card to measure, OR a card and no built library (an
@@ -381,7 +379,7 @@ def rival_vram_budget(fraction: float = None) -> int:
     # (tests/experiments/test_rival_budget.py::test_rival_budget_is_capped_when_the_core_cannot_load).
     try:
         cap = _vram_cap_mib() << 20
-    except Exception:                                   # noqa: BLE001 — no torch at all
+    except Exception:                                   # noqa: BLE001 — never fatal
         cap = 0
     return min(RIVAL_VRAM_FALLBACK, cap) if cap else RIVAL_VRAM_FALLBACK
 

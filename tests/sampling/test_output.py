@@ -56,6 +56,23 @@ def test_bits_simplify_forced_and_dontcare():
 
 
 @pytest.mark.gpu
+def test_dont_care_bits_come_from_the_seeds_host_generator():
+    """A support variable in no clause is a don't-care: its column draws from a host generator
+    seeded from the run's seed (`_delivery_rng`, numpy's), so a seed gives the same bits on every
+    device and backend (GitHub issue 107). Before, they came from torch's generator on the
+    formula's device, whose CPU and CUDA streams differ for one seed."""
+    from gpap.sampling.sampler import _delivery_rng
+    clauses, sup0 = [[1, 2], [-1, 3]], [0, 1, 2, 3, 4, 5]       # x4, x5, x6 in no clause
+    smp = GPUSampler.from_clauses(6, clauses, DEV, k_cap=256, seed=7, support=sup0,
+                                  simplify=True)
+    M, cols = smp.sample_bits(300, config=(True, 8, False), max_chunks=20)
+    assert len(M) > 0
+    dc = [cols.index(v) for v in (4, 5, 6)]
+    want = _delivery_rng(7).integers(0, 2, size=(len(M), 3), dtype=np.uint8)
+    np.testing.assert_array_equal(M[:, dc], want)
+
+
+@pytest.mark.gpu
 def test_bits_els_equivalent_columns_equal():
     import random
     rng = random.Random(5)

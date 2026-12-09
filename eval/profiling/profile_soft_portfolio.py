@@ -69,8 +69,6 @@ def main(argv=None):
     ap.add_argument("--out", default=None, help="results JSON")
     args = ap.parse_args(argv)
 
-    import torch
-
     from gpap.circuits.bench import convert_one
     from gpap.sampling.pipeline import portfolio, sample_file
 
@@ -117,7 +115,7 @@ def main(argv=None):
             order = list(arms) if rep % 2 == 0 else list(arms)[::-1]
             for arm in order:
                 try:
-                    info = sample_file(tmp, torch.device("cuda"), n_time=args.n_time, n_cov=0,
+                    info = sample_file(tmp, 0, n_time=args.n_time, n_cov=0,
                                        configs=arms[arm], time_limit=args.time_limit,
                                        seed=args.seed)
                     per[arm].append({"sps": info["samples_per_s"], "e2e": info["sps_e2e_total"],
@@ -125,7 +123,6 @@ def main(argv=None):
                                      "B": info["tuned_b"], "la": str(info["tuned_la"])})
                 except Exception as e:  # noqa: BLE001
                     per[arm].append({"error": f"{type(e).__name__}: {e}"})
-                torch.cuda.empty_cache()
         for arm, runs in per.items():
             ok = [r for r in runs if "error" not in r]
             row[arm] = (max(ok, key=lambda r: r["sps"]) if ok

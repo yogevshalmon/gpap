@@ -8,10 +8,10 @@ keeps a chunk inside VRAM), and it must not depend on free memory, which is not 
 import os
 
 import pytest
-import torch
 
-from gpap.engine.calibrate import K_CAP, default_k_cap, resolve_k_cap
+from gpap.engine.calibrate import default_k_cap, resolve_k_cap
 from tests.conftest import REPO_ROOT
+from tests.support import cuda_alloc
 
 # Spelled out, not imported, so an edit to either fails here. Changing one changes every run's
 # batch, so recorded sweeps stop being comparable.
@@ -26,15 +26,6 @@ def _no_vram_cap(monkeypatch):
     monkeypatch.delenv("GPAP_VRAM_BUDGET_MIB", raising=False)
 
 
-def test_the_cap_is_the_documented_constant():
-    assert K_CAP == EXPECTED_CAP
-
-
-def test_a_cpu_device_gets_the_fixed_cap_without_the_driver():
-    """A CPU device answers without touching the driver."""
-    assert default_k_cap(torch.device("cpu")) == EXPECTED_CAP
-
-
 @pytest.mark.gpu
 def test_the_cap_is_rows_per_resident_warp():
     """On CUDA the cap is 64 rows per resident warp; on OpenCL, which cannot count resident
@@ -45,16 +36,19 @@ def test_the_cap_is_rows_per_resident_warp():
     want = EXPECTED_ROWS_PER_WARP * warps if warps > 0 else EXPECTED_CAP
     if os.environ.get("GPAP_BACKEND", "cuda") != "opencl":
         assert warps > 0
-    assert default_k_cap(torch.device("cuda")) == _core.default_k_cap(0) == want
+    assert default_k_cap(0) == _core.default_k_cap(0) == want
 
 
 def test_resolve_passes_explicit_values_through_untouched():
-    """An int passes through unchanged and None stays None (GPUSampler's "no cap"); only
-    "auto" resolves to the default."""
-    dev = torch.device("cpu")
-    assert resolve_k_cap(1234, dev) == 1234
-    assert resolve_k_cap(None, dev) is None
-    assert resolve_k_cap("auto", dev) == default_k_cap(dev)
+    """An int passes through unchanged and None stays None (GPUSampler's "no cap"), without a
+    call into the core; only "auto" resolves, to the default."""
+    assert resolve_k_cap(1234) == 1234
+    assert resolve_k_cap(None) is None
+
+
+@pytest.mark.core
+def test_auto_resolves_to_the_default_cap():
+    assert resolve_k_cap("auto", 0) == default_k_cap(0)
 
 
 def test_gpusampler_defaults_to_auto():
@@ -68,25 +62,20 @@ def test_gpusampler_defaults_to_auto():
 @pytest.mark.core
 def test_core_and_python_caps_agree():
     """calibrate.py and cpp/src/calibrate.cpp give the same cap, so C++ and Python callers size
-    a formula the same way; where the core counts no resident warps it is Python's fixed cap."""
+    a formula the same way; where the core counts no resident warps it is the fixed cap."""
     from gpap.engine import _core
-    assert _core.default_k_cap(0) == default_k_cap(torch.device("cuda"))
+    assert _core.default_k_cap(0) == default_k_cap(0)
     if _core.resident_warps(0) <= 0:
-        assert _core.default_k_cap(0) == K_CAP
+        assert _core.default_k_cap(0) == EXPECTED_CAP
 
 
 @pytest.mark.gpu
 def test_auto_is_stable_across_calls():
     """The cap does not depend on free VRAM: allocating between calls does not move it."""
-    dev = torch.device("cuda")
-    before = default_k_cap(dev)
-    hog = torch.empty(int(3e8), dtype=torch.uint8, device=dev)   # ~300 MB of "something else"
-    try:
-        assert default_k_cap(dev) == before
-    finally:
-        del hog
-        torch.cuda.empty_cache()
-    assert default_k_cap(dev) == before
+    before = default_k_cap(0)
+    with cuda_alloc(int(3e8)):                                   # ~300 MB of "something else"
+        assert default_k_cap(0) == before
+    assert default_k_cap(0) == before
 
 
 # ---------------------------------------------------------------- the VRAM budget ceiling
@@ -108,14 +97,12 @@ def test_vram_budget_cap_is_a_ceiling_not_a_floor(monkeypatch):
 
 @pytest.mark.gpu
 def test_a_fraction_scales_the_capped_budget(monkeypatch):
-    """`fraction` scales the engine's own budget after GPAP_VRAM_BUDGET_MIB caps it, on the core
-    path as on the CPU placeholder's: 0.8 of a 64 MiB cap is 0.8 of 64 MiB. Before, the core
-    took the fraction first, so wherever the cap bound, 0.8 returned the whole cap (and the
-    checker's results could take all of the engine's budget)."""
+    """`fraction` scales the engine's own budget after GPAP_VRAM_BUDGET_MIB caps it: 0.8 of a
+    64 MiB cap is 0.8 of 64 MiB. Before, the core took the fraction first, so wherever the cap
+    bound, 0.8 returned the whole cap."""
     from gpap.engine.calibrate import gpu_mem_available
     monkeypatch.setenv("GPAP_VRAM_BUDGET_MIB", "64")
-    assert gpu_mem_available(torch.device("cuda", 0), 0.8) == int(0.8 * (64 << 20))
-    assert gpu_mem_available(torch.device("cpu"), 0.8) == int(0.8 * (64 << 20))
+    assert gpu_mem_available(0, 0.8) == int(0.8 * (64 << 20))
 
 
 @pytest.mark.gpu
@@ -199,28 +186,15 @@ def test_the_vram_cap_actually_moves_the_sampler_batch(monkeypatch):
         "K under a cap must be the memory model's own answer for exactly that budget"
 
 
-@pytest.mark.core
-def test_the_cpu_placeholder_budget_is_capped_too(monkeypatch):
-    """The no-CUDA placeholder budget is capped too, so both sides agree on CPU-only hosts.
-    The placeholder is the cuda backend's (on opencl a CPU device's engine is the OpenCL
-    device), and only libgpap says which backend runs: hence `core`, and the backend pinned."""
-    from gpap.engine.calibrate import gpu_mem_available
-    monkeypatch.setenv("GPAP_BACKEND", "cuda")
-    uncapped = gpu_mem_available(torch.device("cpu"))
-    monkeypatch.setenv("GPAP_VRAM_BUDGET_MIB", "1024")
-    assert gpu_mem_available(torch.device("cpu")) == 1024 << 20 < uncapped
-
-
 # ---------------------------------------------------------------- the batch-size API
 # `batch_size` is the batch a chunk runs and `pin_batch` the way to bound it (an unbounded one
 # can exhaust host RAM; see tests/sampling/test_circuits.py::_collecting_sampler). The per-row
 # model is the engine's exact allocation list (cpp/src/calibrate.cpp).
 
 def _tiny_sampler(k_cap):
-    import torch as _t
     from gpap.sampling.sampler import GPUSampler
     clauses = [[1, 2], [-1, 3], [-2, -3], [2, 3, 4], [-4, 1]]
-    return GPUSampler.from_clauses(5, clauses, _t.device("cuda"), k_cap=k_cap, seed=1)
+    return GPUSampler.from_clauses(5, clauses, 0, k_cap=k_cap, seed=1)
 
 
 @pytest.mark.gpu
@@ -332,7 +306,7 @@ def test_pipeline_reports_the_resolved_cap():
     """A row records the cap in force, so a small K can be traced to the cap or to a small
     GPU."""
     from gpap.sampling.pipeline import sample_clauses
-    dev = torch.device("cuda")
+    dev = 0
     clauses = [[1, 2], [-1, 3], [-2, -3], [2, 3, 4]]
     info = sample_clauses(4, clauses, None, dev, n_time=200, time_limit=5.0, mine=False)
     assert info["engine"]["k_cap"] == default_k_cap(dev)

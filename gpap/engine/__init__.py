@@ -17,7 +17,7 @@ flush's bitmap, the same fixpoints by confluence at a fraction of the per-row st
 
 Applications consume the engine through exactly two entry points. Batched assumption checking is
 K independent sets, one BCP fixpoint each — `reset(K)` then `apply_and_propagate(dec)`, a (K,L)
-int32 literal-index tensor with -1 padding, one launch to fixpoint, read back through `conflict`
+int32 literal-index matrix with -1 padding, one launch to fixpoint, read back through `conflict`
 / `assignment`; `check_sets(flat, offsets)` is the batched form the core chunks itself, and two
 one-call faces sit over it, `AssumptionChecker` ("propagate THESE sets") and `LiteralProbe`
 ("propagate every k-SUBSET of this pool, within this budget"), which also owns the incremental
@@ -27,7 +27,9 @@ lose, and a `VivifyStats`. Fused trajectory sampling is the second: `reset(K)` t
 `run_trajectory(order, n_support, B, seed, soft=...)` runs the whole randomized decide+propagate
 loop in one launch per chunk, and fully-assigned active rows are models.
 
-Everything else on BCPEngine is an accessor; do not reach into the private `_core` handle.
+Everything else on BCPEngine is an accessor, returning numpy arrays; do not reach into the
+private `_core` handle. A device is a number of the backend $GPAP_BACKEND names (`device_count`,
+`device_info`), as in the C ABI and the C++ face.
 Correctness: BCP fixpoints are confluent, the kernels are validated against a pure-Python
 reference BCP (tests/reference/bcp.py), and every emitted model is externally verifiable.
 """
@@ -42,11 +44,12 @@ from gpap.engine.bcp_engine import (
     BCPEngine,
     clauses_envelope,
     core_available,
-    make_assumption_tensor,
+    make_assumption_matrix,
     packed_envelope,
 )
 from gpap.engine._core import LibraryVersionError, VivifyStats
 from gpap.engine.checker import AssumptionChecker
+from gpap.engine.device import device_count, device_info
 from gpap.engine.probe import FixpointResult, LiteralProbe, ProbeBudget, ProbeResult
 from gpap.engine._triton import kernel_available
 from gpap.memory import memory, reset_peak, set_mem_limit, set_mem_reserve
@@ -55,7 +58,8 @@ from gpap.memory import memory, reset_peak, set_mem_limit, set_mem_reserve
 # deliberately not re-exported: batch sizing is the engine's job, and every entry point sizes
 # itself to the card. It stays available as `from gpap.engine.calibrate import compute_k_safe`.
 __all__ = [
-    "CnfFormula", "read_dimacs", "BCPEngine", "make_assumption_tensor", "core_available",
+    "CnfFormula", "read_dimacs", "BCPEngine", "make_assumption_matrix", "core_available",
+    "device_count", "device_info",
     "AssumptionChecker", "LiteralProbe", "ProbeBudget", "ProbeResult", "FixpointResult",
     "VivifyStats", "LibraryVersionError",
     "kernel_available", "set_mem_limit", "set_mem_reserve", "memory", "reset_peak",

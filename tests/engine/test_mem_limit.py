@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from gpap.engine import _core
-from tests.support import random_cnf
+from tests.support import cuda_alloc, random_cnf
 
 
 @pytest.fixture(autouse=True)
@@ -186,20 +186,18 @@ def test_the_default_budget_is_free_memory_less_the_reserve():
     cannot measure free memory, the budget is a share (80%) of the total less what GPAP holds
     there, and the reserve comes out before the share. Every face defaults to the engine's own
     budget (fraction 1)."""
-    import torch
-
     from gpap.engine.calibrate import gpu_mem_available
     opencl = os.environ.get("GPAP_BACKEND", "cuda") == "opencl"
     share, slack = (0.8, 1 << 10) if opencl else (1.0, 8 << 20)  # free memory moves a little
     _core.set_mem_reserve("none", 0)
     whole = _core.mem_available(0)
     if not opencl:
-        assert abs(whole - torch.cuda.mem_get_info(0)[0]) <= slack
+        assert abs(whole - _core.device_info(0).free_bytes) <= slack
     _core.set_mem_reserve("256M", 0)
     assert abs((whole - _core.mem_available(0)) - share * (256 << 20)) <= slack
     _core.set_mem_reserve(None, 0)
     assert abs((whole - _core.mem_available(0)) - share * (1 << 30)) <= slack
-    assert abs(gpu_mem_available(torch.device("cuda", 0)) - _core.mem_available(0, 1.0)) <= slack
+    assert abs(gpu_mem_available(0) - _core.mem_available(0, 1.0)) <= slack
 
 
 @pytest.mark.gpu
@@ -216,8 +214,7 @@ def test_an_allocation_that_would_leave_less_than_the_reserve_free_fails():
     f = _formula()
     e = _core.Engine(f)
     e.reset(256)
-    import torch
-    free = torch.cuda.mem_get_info(0)[0]                        # what the device has free now
+    free = _core.device_info(0).free_bytes                      # what the device has free now
     _core.set_mem_reserve(2 * (free - 1000 * _row_bytes(e)), 0)  # half of it: 1000 rows left
     with pytest.raises(MemoryError, match="reserve"):
         e.reset(2000)
@@ -236,20 +233,15 @@ def test_a_batch_the_sizing_fit_survives_a_little_drift_into_the_reserve():
     first launch loads, another process) does not fail a batch it fit: with the default budget
     cut to 64 MiB by the reserve, the sized batch is still allocated after 32 MiB more of the
     device was taken. Before, the guard refused at the reserve itself."""
-    import torch
     if os.environ.get("GPAP_BACKEND", "cuda") == "opencl":
         pytest.skip("OpenCL cannot measure free memory: its share of the total is the margin")
     f = _formula()
     e = _core.Engine(f)
-    free = torch.cuda.mem_get_info(0)[0]
+    free = _core.device_info(0).free_bytes
     _core.set_mem_reserve(free - (64 << 20), 0)
     k = e.check_chunk_size(10 ** 9, 2)
-    other = torch.empty(32 << 20, dtype=torch.uint8, device="cuda")
-    try:
+    with cuda_alloc(32 << 20):                                  # another program's 32 MiB
         e.reset(k)
-    finally:
-        del other
-        torch.cuda.empty_cache()
     assert e.K == k
 
 
@@ -662,21 +654,23 @@ def test_an_unknown_backend_reports_no_limit_and_no_reserve(monkeypatch):
             _core.mem_limit(0)
 
 
-@pytest.mark.gpu
-def test_the_checkers_results_leave_the_engine_a_fifth_of_the_budget(monkeypatch):
-    """On cuda the checker's result arrays may take four fifths of the engine's default budget,
-    not all of it: they are allocated before the engine sizes its rows, which need the rest.
-    Before, results that filled the budget passed the guard, took the memory, and then left the
-    engine no row (GitHub issue 75)."""
-    import torch
-
-    from gpap.engine import checker
-    if os.environ.get("GPAP_BACKEND", "cuda") == "opencl":
-        pytest.skip("on opencl the results live on torch's device, not the engine's")
-    monkeypatch.setattr(checker, "gpu_mem_available",
-                        lambda dev, fraction=1.0: int((100 << 20) * fraction))
-    ck = checker.AssumptionChecker(device=torch.device("cuda"))
-    assert ck._result_budget() == 80 << 20
+@pytest.mark.engine
+def test_the_checkers_results_take_no_device_memory():
+    """A checker's results are host arrays (GitHub issues 75 and 107): under a limit that holds
+    the formula and a few dozen rows, a call whose assignments and sat counts alone are past the
+    limit runs, returns them as numpy arrays, and GPAP's peak stays under the limit. Before,
+    they were device tensors outside the limit, beside the rows it bounds."""
+    from gpap.engine.checker import AssumptionChecker
+    f = _formula(nv=400, nc=1200, seed=9)
+    nv, n = f.info.num_vars, 3000
+    ck = AssumptionChecker.from_clauses(nv, f.clauses())
+    e = ck.engine._core                                          # the formula, and no rows yet
+    _core.set_mem_limit(_settled_held() + 40 * (_row_bytes(e) + 64) + 40 * nv + (1 << 16), 0)
+    _core.mem_reset_peak(0)
+    r = ck.check_assumptions(_sets(nv, n, 3), assignments=True, sat_count=True)
+    assert isinstance(r["assignment"], np.ndarray) and r["assignment"].shape == (n, 2 * nv)
+    assert r["assignment"].nbytes + r["sat_count"].nbytes > _core.mem_limit(0)
+    assert _core.mem_peak(0) <= _core.mem_limit(0)
 
 
 @pytest.mark.engine
@@ -1034,8 +1028,6 @@ def test_mining_adds_to_its_probe_under_a_limit():
     beside the old one; under a limit the rows of the last sweep fill it, so the add gives them
     back first (gpap_engine_add_clauses). The limited run mines what the unlimited one does,
     width 3 included, and stays under the limit."""
-    import torch
-
     from gpap.mining import mine_entailed
     nv, clauses, pool = _binary_rich_formula()
     runs = {}
@@ -1043,7 +1035,7 @@ def test_mining_adds_to_its_probe_under_a_limit():
         _core.set_mem_limit(limit, 0)
         _settled_held()
         _core.mem_reset_peak(0)
-        res = mine_entailed(nv, clauses, torch.device("cuda"), pool=pool, widths=(1, 2, 3),
+        res = mine_entailed(nv, clauses, 0, pool=pool, widths=(1, 2, 3),
                             max_tuples={1: 0, 2: 1_000_000, 3: 40_000}, seconds=60)
         runs[limit] = (dict(res.by_width), dict(res.skipped), _core.mem_peak(0))
     (free_by, _, _), (cap_by, cap_skipped, cap_peak) = runs[None], runs["16M"]
@@ -1059,18 +1051,16 @@ def test_mining_hands_back_every_byte_it_took():
     adds replaced included. A probe engine kept alive past the call (a reference cycle, a
     traceback) would hold its rows, and under a limit the next component would size against
     them."""
-    import torch
-
     from gpap.mining import mine_entailed
     nv, clauses, pool = _binary_rich_formula()
     before = _settled_held()
-    res = mine_entailed(nv, clauses, torch.device("cuda"), pool=pool, widths=(1, 2, 3),
+    res = mine_entailed(nv, clauses, 0, pool=pool, widths=(1, 2, 3),
                         max_tuples={1: 0, 2: 1_000_000, 3: 40_000}, seconds=60)
     assert res.by_width.get(2, 0) > 0, "precondition: width 2 found binaries, so mining added them"
     assert _core.mem_held(0) == before
     _core.set_mem_limit(before + (64 << 10), 0)          # below the formula's own buffers
     with pytest.raises(MemoryError):
-        mine_entailed(nv, clauses, torch.device("cuda"), pool=pool, widths=(1, 2),
+        mine_entailed(nv, clauses, 0, pool=pool, widths=(1, 2),
                       max_tuples={1: 0, 2: 1000}, seconds=10)
     assert _core.mem_held(0) == before
 

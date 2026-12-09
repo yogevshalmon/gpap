@@ -5,15 +5,6 @@ assignments, with fused trajectory kernels. The flagship application is `gpap.sa
 guaranteed-valid SAT solution sampling. `gpap.circuits` converts sequential and combinational
 circuits into unrolled projected-sampling CNFs.
 """
-import os
-
-# Expandable-segments allocation must be configured before torch initializes its CUDA
-# allocator: the sampler's hot loop churns variable-sized temporaries, which fragments the
-# default caching allocator badly and costs usable K. setdefault so an explicit user setting
-# wins; importing gpap before any CUDA use guarantees the ordering.
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-del os                     # not part of the package namespace (`__all__` is the contract)
-
 __version__ = "0.4.0"
 
 # THE tier-0 contract (docs/PYTHON_API.md: `__all__` is the supported API).
@@ -30,7 +21,7 @@ from gpap.memory import set_mem_limit, set_mem_reserve  # noqa: E402
 # a portfolio or a memory model — the pipeline sizes those to the GPU and the formula. `samples`
 # is a numpy (rows, S) uint8 matrix, one column per support variable (`info["cols"]` names them),
 # projected on the GPU so only those bits cross the bus. full_models=True returns full DIMACS
-# models instead.
+# models instead. `device` is a device number of the backend $GPAP_BACKEND names (None is 0).
 #: Default ceiling on rows returned, on both return shapes. Peak host RAM of the
 #: `full_models=True` path is bounded separately by the coverage run's own batch and chunk caps,
 #: since a chunk is never abandoned half-written.
@@ -48,8 +39,7 @@ def sample(path, n=50_000, *, device=None, seed=5, max_samples=MAX_SAMPLES,
     so `info["samples_per_s"]` is unaffected. `full_models=True` returns the coverage pass's full
     DIMACS models instead: more informative, considerably more expensive, same row bound."""
     from gpap.sampling.pipeline import sample_file
-    return _samples(sample_file, (path, _resolve_device(device)), n, seed, max_samples,
-                    full_models, kw)
+    return _samples(sample_file, (path, device), n, seed, max_samples, full_models, kw)
 
 
 def sample_clauses(num_vars, clauses, n=50_000, *, support=None, device=None, seed=5,
@@ -62,8 +52,8 @@ def sample_clauses(num_vars, clauses, n=50_000, *, support=None, device=None, se
                 f"support variables are 0-BASED indices in [0, {num_vars - 1}] "
                 f"(DIMACS var v is index v-1); out of range: {bad[:5]}")
     from gpap.sampling.pipeline import sample_clauses as _sc
-    return _samples(_sc, (num_vars, clauses, support, _resolve_device(device)), n, seed,
-                    max_samples, full_models, kw)
+    return _samples(_sc, (num_vars, clauses, support, device), n, seed, max_samples,
+                    full_models, kw)
 
 
 def sample_circuit(circuit_path, cycles=25, n=50_000, *, pin_outputs=None, seed=5,
@@ -109,10 +99,3 @@ def _samples(fn, args, n, seed, max_samples, full_models, kw):
         import numpy as np
         info["samples"] = s = np.zeros((0, len(cols) if cols else 0), dtype=np.uint8)
     return s, info
-
-
-def _resolve_device(device):
-    import torch
-    if device is None:
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    return torch.device(device)

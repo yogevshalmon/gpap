@@ -375,8 +375,8 @@ def main(argv=None):
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args(argv)
 
-    import torch
     from gpap.engine import _core
+    from gpap.engine.device import device_info
     arms = list(args.arms)
     settings = {k: v for k, v in vars(args).items() if k not in ("out", "resume", "only")}
     rows = {}
@@ -387,8 +387,8 @@ def main(argv=None):
                              f"({old.get('meta', {}).get('args')}); rows would mix")
         rows = old.get("rows", {})
         log(f"[resume] {len(rows)} rows")
-    meta = {"date": time.strftime("%F %T"), "gpu": torch.cuda.get_device_name(0),
-            "libgpap": _core.build_id(), "torch": torch.__version__, "arms": arms,
+    meta = {"date": time.strftime("%F %T"), "gpu": device_info(0)["name"],
+            "libgpap": _core.build_id(), "arms": arms,
             "args": settings}
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     tmp = paths.tmp_dir()

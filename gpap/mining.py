@@ -19,7 +19,6 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import numpy as np
-import torch
 
 from gpap.engine.checker import AssumptionChecker
 from gpap.engine.probe import LiteralProbe, ProbeBudget
@@ -141,12 +140,8 @@ def mine_entailed(num_vars: int, clauses: list, device, *, pool: list | None = N
         return True
 
     # Outside the try: an engine that cannot be built has proven nothing, so the caller hears
-    # why instead of receiving an empty result, after the device is handed back.
-    try:
-        probe = LiteralProbe(num_vars, clauses, device)
-    except BaseException:
-        _release(device)
-        raise
+    # why instead of receiving an empty result.
+    probe = LiteralProbe(num_vars, clauses, device)
     built = len(current)        # clauses of `current` the probe's engine already holds
     try:
         if on_plan is not None:
@@ -208,8 +203,8 @@ def mine_entailed(num_vars: int, clauses: list, device, *, pool: list | None = N
         _bank(res, probe, after_error=True)
     finally:
         # No device read here: one that raised would escape the handler above (GitHub issue 67).
+        # The engine's device memory goes back with it.
         del probe
-        _release(device)
 
     if drop == "derivable" and res.clauses:
         _drop_derivable(res, num_vars, clauses, device)
@@ -241,11 +236,10 @@ def _derivable_mask(clauses, base_clauses, num_vars: int, device) -> np.ndarray:
             sets.append([-int(x) for k, x in enumerate(cl) if k != j])
             tag.append((ci, int(want)))
     res = ck.check_assumptions(sets, assignments=True)
-    conflict = res["conflict"].cpu().numpy()
-    asg = res["assignment"]
-    cols = torch.as_tensor([2 * (abs(w) - 1) + (0 if w > 0 else 1) for _, w in tag],
-                           device=asg.device)
-    forced = asg[torch.arange(len(tag), device=asg.device), cols].bool().cpu().numpy()
+    conflict = res["conflict"]
+    cols = np.fromiter((2 * (abs(w) - 1) + (0 if w > 0 else 1) for _, w in tag),
+                       dtype=np.int64, count=len(tag))
+    forced = res["assignment"][np.arange(len(tag)), cols].astype(bool)
     hit = conflict | forced
     wide_pos = [i for i, c in enumerate(clauses) if len(c) > 1]
     owner = np.array([ci for ci, _ in tag], dtype=np.int64)
@@ -416,11 +410,3 @@ def _bank(res: MiningResult, probe, *, after_error: bool = False) -> None:
     res.resets_full += full
     res.resets_lite += lite
     res.implications += implications
-
-
-def _release(device) -> None:
-    """Hand the probe engine's VRAM back: reserved-but-free memory poisons the next component's
-    batch calibration, which reads FREE memory."""
-    if getattr(device, "type", None) == "cuda":
-        import torch
-        torch.cuda.empty_cache()

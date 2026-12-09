@@ -9,13 +9,12 @@ import random
 
 import numpy as np
 import pytest
-import torch
 
 from gpap.engine import _core
 from gpap.engine._core import check
 
 from tests.reference.bcp import assigned_set
-from tests.support import DEV, random_cnf
+from tests.support import on_cuda, random_cnf
 
 pytestmark = pytest.mark.engine
 
@@ -78,10 +77,10 @@ def test_trajectory_emits_only_real_models(mode, B):
     clauses = random_cnf(rng, nv, nc, kmin=3)
     core = _core.Engine(_core.Formula.from_clauses(nv, clauses), mode=mode)
 
-    order = torch.randperm(nv, generator=torch.Generator(device=DEV).manual_seed(9),
-                           device=DEV).to(torch.int32).contiguous()
+    order = np.random.default_rng(9).permutation(nv)
     core.reset(K)
-    core.trajectory_dev(order.data_ptr(), nv, nv, B, seed)
+    with on_cuda(order) as ptr:
+        core.trajectory_dev(ptr, nv, nv, B, seed)
     n = core.select_complete(core.pair_mask(None), 0)
     assert n > 0, "this formula should yield models at both B values"
     assert core.check_sound(0) == 0
@@ -106,9 +105,9 @@ def test_trajectory_counters_agree_with_the_assignment(mode):
     nv, nc, K = 40, 110, 256
     clauses = random_cnf(rng, nv, nc, kmin=3)
     core = _core.Engine(_core.Formula.from_clauses(nv, clauses), mode=mode)
-    order = torch.arange(nv, device=DEV, dtype=torch.int32).contiguous()
     core.reset(K)
-    core.trajectory_dev(order.data_ptr(), nv, nv, 4, 999)
+    with on_cuda(np.arange(nv)) as ptr:
+        core.trajectory_dev(ptr, nv, nv, 4, 999)
     c = core.counters()
     assert c.launches == 1
     assert c.props > c.decs > 0                            # some literals came from propagation
@@ -155,15 +154,15 @@ def test_circuit_models_are_sound(circuit_cnfs, name):
     nv, clauses, support = inst["nv"], inst["clauses"], inst["support"]
     core = _core.Engine(_core.Formula.from_clauses(nv, clauses))
 
-    gen = torch.Generator(device=DEV).manual_seed(5)
-    rank = torch.argsort(torch.randperm(nv, generator=gen, device=DEV))
-    smask = torch.zeros(nv, dtype=torch.bool, device=DEV)
-    smask[torch.tensor(support, dtype=torch.long, device=DEV)] = True
+    rank = np.argsort(np.random.default_rng(5).permutation(nv))
+    smask = np.zeros(nv, dtype=bool)
+    smask[np.asarray(support, dtype=np.int64)] = True
     in_sup = smask[rank]
-    order = torch.cat([rank[in_sup], rank[~in_sup]]).to(torch.int32).contiguous()
+    order = np.concatenate([rank[in_sup], rank[~in_sup]])
 
     core.reset(2048)
-    core.trajectory_dev(order.data_ptr(), order.numel(), int(in_sup.sum().item()), 8, 20260728)
+    with on_cuda(order) as ptr:
+        core.trajectory_dev(ptr, order.size, int(in_sup.sum()), 8, 20260728)
     n = core.select_complete(core.pair_mask(None), 0)
     assert core.check_sound(0) == 0
     if n:
@@ -171,6 +170,27 @@ def test_circuit_models_are_sound(circuit_cnfs, name):
         for row in bits[: min(n, 8)]:
             for c in clauses:
                 assert any((row[abs(lit) - 1] == 1) == (lit > 0) for lit in c)
+
+
+# ---------------------------------------------------------------- the devices
+
+def test_the_device_query_answers_without_an_engine():
+    """gpap_device_count and gpap_device_info_get list the devices of the backend the suite runs
+    on without building an engine: each has a name and its memory, CUDA ones a compute
+    capability and a free-memory reading, and an ordinal past the count is refused with the
+    count. `gpap info`, the benchmark rows and the test gates read them."""
+    from gpap.engine import device_count, device_info
+    n = device_count()
+    assert n >= 1
+    for d in range(n):
+        i = device_info(d)
+        assert i["device"] == d and i["name"] and i["total"] > 0 and i["compute_units"] > 0
+        if i["backend"] == "cuda":
+            assert i["capability"] and 0 < i["free"] <= i["total"]
+        else:
+            assert i["capability"] is None and i["free"] is None
+    with pytest.raises(_core.GpapError, match="does not exist"):
+        device_info(n)
 
 
 # ---------------------------------------------------------------- degenerate shapes
@@ -266,10 +286,10 @@ def test_wide_split_is_selected_and_sound():
     clauses = random_cnf(rng, nv, 60000, kmax=4, kmin=3)
     core = _core.Engine(_core.Formula.from_clauses(nv, clauses))
     assert core.shift == 8
-    order = torch.randperm(nv, generator=torch.Generator(device=DEV).manual_seed(2),
-                           device=DEV).to(torch.int32).contiguous()
+    order = np.random.default_rng(2).permutation(nv)
     core.reset(64)
-    core.trajectory_dev(order.data_ptr(), nv, nv, 8, 4242)
+    with on_cuda(order) as ptr:
+        core.trajectory_dev(ptr, nv, nv, 8, 4242)
     core.select_complete(core.pair_mask(None), 0)
     assert core.check_sound(0) == 0
 

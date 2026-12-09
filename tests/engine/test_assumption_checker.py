@@ -5,8 +5,8 @@ import random
 
 import numpy as np
 import pytest
-import torch
 
+from gpap.engine import checker
 from gpap.engine.checker import AssumptionChecker
 from tests.conftest import TEST_DATA_DIR
 from tests.support import random_assumptions, random_cnf
@@ -82,18 +82,23 @@ def test_chunked_matches_single_chunk_exactly(monkeypatch):
     Only `conflict` is compared on every row. A conflicted row's partial state depends on
     propagation order, and the chunk size can change the kernel (calibrate.dispatch_mode), so
     its other fields are compared only on surviving rows, whose fixpoint is unique."""
+    from gpap.engine.bcp_engine import BCPEngine
     ck = AssumptionChecker()
     _formula(ck)
     sets = random_assumptions(random.Random(0), 6, 5000, wmax=3)
     one = ck.check_assumptions(sets, assignments=True, sat_count=True)
     assert ck.chunk_size(len(sets), 3) >= len(sets), "precondition: this fits in one chunk"
-    monkeypatch.setattr(ck, "chunk_size", lambda n, max_lits=1: 97)   # 52 chunks, uneven
+    real = BCPEngine.check_sets                                       # 52 chunks, uneven
+    monkeypatch.setattr(BCPEngine, "check_sets",
+                        lambda self, lits, off, **kw: real(self, lits, off, **{**kw, "chunk": 97}))
     many = ck.check_assumptions(sets, assignments=True, sat_count=True)
-    assert torch.equal(one["conflict"], many["conflict"]), "conflict is specified for EVERY row"
+    np.testing.assert_array_equal(one["conflict"], many["conflict"],
+                                  "conflict is specified for EVERY row")
     live = ~one["conflict"]
     assert int(live.sum()) > 0, "precondition: some sets must survive"
     for key in one:
-        assert torch.equal(one[key][live], many[key][live]), f"{key} on surviving rows"
+        np.testing.assert_array_equal(one[key][live], many[key][live],
+                                      f"{key} on surviving rows")
 
 
 def test_more_sets_than_any_chunk(monkeypatch):
@@ -174,10 +179,10 @@ def test_empty_input():
 
 def test_oversized_result_is_refused_not_spilled():
     """`assignments` is (n, 2N) for the caller's n, which chunking cannot shrink. A request past
-    the device budget must raise rather than spill to host RAM.
+    what the host can hold must raise before any GPU work, not fail midway.
 
     n is derived from the live budget, which the guard compares against, so the request is too
-    big on any card (or host, where the results live on the CPU)."""
+    big on any host."""
     ck = AssumptionChecker()
     ck.formula.init_formula(200_000, [[1, 2]])       # 400 kB of assignment per set
     row_bytes = 2 * 200_000
@@ -200,11 +205,23 @@ def test_matches_the_reference_bcp():
         sets = random_assumptions(rng, nv, 300, wmin=1, wmax=3)
         ck.chunk_size = lambda n, max_lits=1: 41          # force several chunks
         r = ck.check_assumptions(sets, assignments=True)
-        got_conflict = r["conflict"].cpu().numpy()
-        got_assign = r["assignment"].cpu().numpy()
+        got_conflict = r["conflict"]
+        got_assign = r["assignment"]
         for i, s in enumerate(sets):
             exp_conflict, exp_assigned = ref_bcp(clauses, [lit_idx(x) for x in s])
             assert bool(got_conflict[i]) == exp_conflict, (trial, i, s)
             if not exp_conflict:
                 # confluence: a non-conflicted row's assigned-literal set is unique
                 assert set(np.nonzero(got_assign[i])[0].tolist()) == set(exp_assigned), (trial, i, s)
+
+
+@pytest.mark.core
+def test_the_result_guard_measures_host_memory(monkeypatch):
+    """A checker's results are host arrays on every backend (GitHub issue 107), so the guard asks
+    what the host can give, four fifths of it, whatever the device's size: no device memory, and
+    no device at all, enters it."""
+    monkeypatch.setattr(checker, "_host_available_bytes", lambda: 10 << 20)    # a 10 MiB host
+    ck = AssumptionChecker()
+    ck._check_result_fits(1000, 4096, assignments=True, sat_count=False)      # 4 MB fits in 8
+    with pytest.raises(MemoryError, match="host memory"):
+        ck._check_result_fits(1000, 9000, assignments=True, sat_count=False)  # 9 MB does not

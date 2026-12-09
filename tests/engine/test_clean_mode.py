@@ -374,7 +374,7 @@ def test_checker_flags_only_goes_lite(monkeypatch):
     before = ck.engine.reset_stats()[1]
     many, _, _, _ = ck.engine.check_sets(lits, offsets, chunk=17)
     gained = ck.engine.reset_stats()[1] - before
-    np.testing.assert_array_equal(one["conflict"].cpu().numpy(), many.astype(bool))
+    np.testing.assert_array_equal(one["conflict"], many.astype(bool))
     # Compare with the chunk count, not > 0: the first reset is lite anyway (left clean by the
     # previous call), so > 0 would pass without any chunking.
     n_chunks = -(-len(sets) // 17)

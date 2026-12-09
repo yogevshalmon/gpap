@@ -37,7 +37,7 @@ def set_mem_limit(spec, *, device=None) -> None:
 
 def set_mem_reserve(spec, *, device=None) -> None:
     """Set the device memory GPAP leaves free beside everything it holds, for what it cannot
-    count: other processes and the desktop, your own tensors on the device.
+    count: other processes and the desktop, your own allocations on the device.
 
     `spec` has `set_mem_limit`'s grammar ("1G", "512M", "5%" of the device, bytes as an int), or
     "none" for no reserve. Without one the library's default applies (`memory()["reserve"]`).

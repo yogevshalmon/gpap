@@ -114,7 +114,7 @@ def unit_closure(clauses, units):
 
 def equivalent_literal_substitution(clauses, edges, num_vars, *, rep_score=None, max_classes=None):
     """Equivalent-literal substitution (ELS): collapse mutually-implied literals, dropping
-    variables. `edges` is an (E, 2) tensor/list of (src_lit_idx, dst_lit_idx) implications. Two
+    variables. `edges` is an (E, 2) array/list of (src_lit_idx, dst_lit_idx) implications. Two
     literals are equivalent when each implies the other as a direct edge, so pass a
     transitively-closed edge set or, as simplify_cnf_els does, the direct binary-clause
     implications. Classes are merged with union-find and every member rewritten to one

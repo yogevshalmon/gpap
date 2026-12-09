@@ -1,21 +1,16 @@
 """Input validation on the public surface: cycle counts, truncated AIGER, `--k-cap`, 0-based
-`support`, the row count on the CUDA apply path, probe sizes, the strict DIMACS parser and
+`support`, the row count of a decision matrix, probe sizes, the strict DIMACS parser and
 `--seconds 0`. Each invalid input gets a clear error instead of a crash or a wrong result; so does
-`gpap info` on a machine without torch.
+`gpap info` on a machine without a built libgpap.
 """
-import os
-import subprocess
-import sys
-
+import numpy as np
 import pytest
-import torch
 
 from gpap.circuits.aig2cnf import build_cnf_aig
 from gpap.circuits.aiger import read_aiger
 from gpap.circuits.bench import build_cnf, parse_bench
 from gpap.cli import _k_cap_arg
 from gpap.engine import BCPEngine, CnfFormula, LiteralProbe
-from tests.conftest import REPO_ROOT
 
 
 TINY_BENCH = """\
@@ -80,31 +75,29 @@ def test_sample_clauses_support_is_validated_as_zero_based():
 # --------------------------------------------------------------------- engine (GPU)
 
 @pytest.mark.gpu
-def test_device_path_apply_validates_row_count():
-    """The CUDA-tensor path rejects a row-count mismatch like the host path: apply_dev reads K
-    rows from a raw pointer, so a short tensor would be an out-of-bounds device read."""
-    dev = torch.device("cuda")
-    f = CnfFormula(dev)
+def test_apply_validates_row_count():
+    """apply_and_propagate rejects a row-count mismatch: the core reads K rows from the
+    matrix's pointer, so a short matrix would be read past its end."""
+    f = CnfFormula()
     f.init_formula(6, [[1, 2], [-1, 3]])
     eng = BCPEngine(f)
     eng.reset(4)
-    short = torch.full((2, 1), -1, dtype=torch.int32, device=dev)
     with pytest.raises(ValueError, match="2 rows but the engine is sized for K=4"):
-        eng.apply_and_propagate(short)
+        eng.apply_and_propagate(np.full((2, 1), -1, dtype=np.int32))
     # and the matching shape still goes through
-    eng.apply_and_propagate(torch.full((4, 1), -1, dtype=torch.int32, device=dev))
+    eng.apply_and_propagate(np.full((4, 1), -1, dtype=np.int32))
 
 
 @pytest.mark.gpu
 def test_probe_size_validated_on_host():
-    pr = LiteralProbe(6, [[1, 2], [-1, 3]], torch.device("cuda"))
+    pr = LiteralProbe(6, [[1, 2], [-1, 3]])
     with pytest.raises(ValueError, match="probe size must be >= 1"):
         pr.probe(None, 0)
 
 
 @pytest.mark.gpu
 def test_probe_tuples_ragged_input_is_a_clear_error():
-    pr = LiteralProbe(6, [[1, 2], [-1, 3]], torch.device("cuda"))
+    pr = LiteralProbe(6, [[1, 2], [-1, 3]])
     with pytest.raises(ValueError, match="rectangular"):
         pr.probe_tuples([[1], [2, 3]])
 
@@ -168,19 +161,19 @@ def test_dimacs_keeps_structural_leniency(tmp_path, text):
 def test_mine_entailed_seconds_none_is_unbounded():
     """`seconds=None` (what `--seconds 0` maps to) sweeps with no deadline."""
     from gpap.mining import mine_entailed
-    res = mine_entailed(6, [[1, 2], [-1, 3], [-2, 3]], torch.device("cuda"),
-                        widths=(1,), seconds=None)
+    res = mine_entailed(6, [[1, 2], [-1, 3], [-2, 3]], 0, widths=(1,), seconds=None)
     assert res.probed.get(1, 0) > 0
     assert not res.skipped
 
 
-def test_info_without_torch_says_so_instead_of_a_traceback(tmp_path):
-    """`gpap info` on a machine without torch (the artifact VM, which only regenerates the
-    tables) says the engine cannot run, prints no traceback, and exits 0. A `sitecustomize`
-    makes `import torch` fail in the child."""
-    (tmp_path / "sitecustomize.py").write_text("import sys\nsys.modules['torch'] = None\n")
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), str(REPO_ROOT)])}
-    r = subprocess.run([sys.executable, "-m", "gpap.cli", "info"], env=env,
-                       capture_output=True, text=True)
-    assert r.returncode == 0 and "Traceback" not in r.stdout + r.stderr, r.stdout + r.stderr
-    assert "torch: not installed" in r.stdout
+def test_info_without_a_library_says_how_to_build_it(tmp_path, monkeypatch, capsys):
+    """`gpap info` on a machine without a built libgpap (the artifact VM, which only regenerates
+    the tables) says the engine cannot run and how to build it, and goes on: no traceback."""
+    import gpap.cli as cli
+    from gpap.engine import _core
+    monkeypatch.setattr(_core, "_LIB", None)
+    monkeypatch.setattr(_core, "_candidates", lambda: [tmp_path / "libgpap.so"])
+    cli.main(["info"])
+    out = capsys.readouterr().out
+    assert "engine core: NOT BUILT" in out and "build_core.sh" in out, out
+    assert "triton (BUILD only" in out, "the rest of the report must still follow"

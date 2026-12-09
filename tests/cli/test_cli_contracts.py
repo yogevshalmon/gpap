@@ -7,7 +7,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
 
 from gpap.cli import main as cli_main
 from tests.conftest import REPO_ROOT
@@ -47,9 +46,10 @@ def test_degenerate_numbers_are_refused_at_parse_time(tmp_path, argv):
 
 
 def test_missing_input_and_output_dir_fail_before_any_work(tmp_path, monkeypatch):
-    """A missing input or output directory is refused before the device check; CUDA is stubbed
-    away to pin that order."""
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    """A missing input or output directory is refused before the device check; the devices are
+    stubbed away to pin that order."""
+    from gpap.engine import _core
+    monkeypatch.setattr(_core, "device_count", lambda: 0)
     with pytest.raises(SystemExit) as e:
         cli_main(["sample", str(tmp_path / "nope.cnf")])
     assert "does not exist" in str(e.value)
@@ -78,7 +78,7 @@ def test_max_tuples_binds_at_width_1(tmp_path):
     from gpap.mining import mine_entailed
     from gpap.engine import read_dimacs
     nv, cls, _ = read_dimacs(_cnf(tmp_path, SMALL))
-    dev = torch.device("cuda")
+    dev = 0
     r = mine_entailed(nv, cls, dev, widths=(1,), max_tuples=2, seconds=None)
     assert r.probed[1] <= 2
     assert not r.exhausted[1]                       # a truncated sweep is not a proof of absence
@@ -95,7 +95,7 @@ def test_width_1_totals_are_reconcilable_with_the_pool(tmp_path):
     from gpap.mining import mine_entailed
     from gpap.engine import read_dimacs
     nv, cls, _ = read_dimacs(_cnf(tmp_path, SMALL))
-    dev = torch.device("cuda")
+    dev = 0
     r = mine_entailed(nv, cls, dev, widths=(1,), seconds=None)
     assert r.rounds[1] >= 1
     assert r.candidates[1] == r.probed[1] > 0
@@ -123,7 +123,7 @@ def test_delivery_delivers_what_it_collected(tmp_path):
     """The lower bound: a run that met its target delivers every requested row. The upper-bound
     test above cannot see under-delivery."""
     from gpap.sampling.pipeline import sample_file
-    info = sample_file(_cnf(tmp_path, SMALL), torch.device("cuda"), n_time=4000, out_cap=1500,
+    info = sample_file(_cnf(tmp_path, SMALL), 0, n_time=4000, out_cap=1500,
                        k_cap=64, seed=5, time_limit=60.0, mine=False)
     assert not info["chunk_capped"], "precondition: the run met its target, so nothing was cut"
     assert info["stop"] == "target", "a run that met its target must say so, not merely not-capped"
@@ -142,7 +142,7 @@ def test_delivery_bound_holds_when_a_valve_other_than_the_clock_stops_the_run(tm
     asserts here and in the target test above is what makes the field discriminate rather than
     merely exist."""
     from gpap.sampling.pipeline import sample_file
-    info = sample_file(_cnf(tmp_path, SMALL), torch.device("cuda"), n_time=1_000_000,
+    info = sample_file(_cnf(tmp_path, SMALL), 0, n_time=1_000_000,
                        out_cap=5000, k_cap=64, time_limit=30.0, max_chunks=2, mine=False)
     assert info["chunk_capped"]
     assert info["stop"] == "chunks", \
@@ -161,7 +161,7 @@ def test_phases_account_for_the_whole_reported_wall(tmp_path, extra):
     few tens of milliseconds cannot fail it; a readout billed to `phases` as well is caught by
     name below, whatever its size."""
     from gpap.sampling.pipeline import sample_file
-    info = sample_file(_cnf(tmp_path, SMALL), torch.device("cuda"), n_time=3000, out_cap=300,
+    info = sample_file(_cnf(tmp_path, SMALL), 0, n_time=3000, out_cap=300,
                        k_cap=64, time_limit=30.0, mine=False, **extra)
     assert sum(info["phases"].values()) == pytest.approx(info["wall_total_s"], rel=0.05,
                                                          abs=2e-3)
@@ -178,7 +178,7 @@ def test_emitted_rows_come_from_one_config(tmp_path):
     """Rows collected during the timed run come from one config (the winner's), never a mixture
     of the bandit's arms."""
     from gpap.sampling.pipeline import sample_file, CIRCUIT_PORTFOLIO
-    info = sample_file(_cnf(tmp_path, SMALL), torch.device("cuda"), n_time=500, out_cap=200,
+    info = sample_file(_cnf(tmp_path, SMALL), 0, n_time=500, out_cap=200,
                        k_cap=64, time_limit=30.0, configs=CIRCUIT_PORTFOLIO)
     assert info["out_config"] is not None
     assert list(info["out_config"]) == [info["tuned_rv"], info["tuned_b"], info["tuned_la"]]
@@ -371,7 +371,7 @@ def test_verify_requested_but_never_reached_reads_off(tmp_path):
     """`--verify-sound` on a run that completes nothing reports "off", not "ok": the check runs
     over completed rows, so it never ran, and `sound_rows_checked` is 0."""
     from gpap.sampling.sampler import GPUSampler
-    smp = GPUSampler.from_clauses(1, [[1], [-1]], torch.device("cuda"), k_cap=16, seed=1)
+    smp = GPUSampler.from_clauses(1, [[1], [-1]], 0, k_cap=16, seed=1)
     out = smp.sample(10, max_chunks=5, collect=False, verify_sound=True)
     assert out["n_models"] == 0, "fixture: this run must complete nothing"
     assert out["sound_rows_checked"] == 0
@@ -423,7 +423,7 @@ def test_out_cap_does_not_change_the_run(tmp_path):
     """`--out` does not change which models a seed finds: the projection draws its don't-care
     bits from its own generator, not the sampler's."""
     from gpap.sampling.pipeline import sample_file, portfolio
-    dev = torch.device("cuda")
+    dev = 0
     cnf = _cnf(tmp_path, SMALL)
     runs = [sample_file(cnf, dev, n_time=2000, out_cap=oc, k_cap=64, seed=5, time_limit=30.0,
                         configs=portfolio("b8"), mine=False) for oc in (0, 500, 2000)]
@@ -439,7 +439,7 @@ def test_emitted_rows_are_sound(tmp_path):
     from pysat.solvers import Solver
     from gpap.sampling.pipeline import sample_file
     cnf = _cnf(tmp_path, SMALL)
-    info = sample_file(cnf, torch.device("cuda"), n_time=2000, out_cap=1500, k_cap=64,
+    info = sample_file(cnf, 0, n_time=2000, out_cap=1500, k_cap=64,
                        seed=5, time_limit=30.0, mine=False)
     mat, cols = info["samples"], info["cols"]
     assert len(mat) > 0
@@ -592,40 +592,39 @@ def test_full_models_honours_the_same_row_ceiling_as_the_bit_path(tmp_path):
     assert len(more) == min(3000, xi["n_collected"]) > 10
 
 
-# ------------------------------------------------------------- the tensor device on opencl
+# ------------------------------------------------------------- the device a command runs on
 
 @pytest.mark.core
-def test_opencl_keeps_torch_off_a_cuda_gpu_unless_asked(monkeypatch):
-    """The opencl engine takes host arrays, so under `GPAP_BACKEND=opencl` the CLI and the
-    Python checker keep torch's tensors on the CPU even where torch sees a CUDA GPU: a run whose
-    engine is on another device (an Intel GPU, a CPU) must not also use the NVIDIA card. An
-    explicit `--device` still wins, and the cuda backend's default is unchanged."""
+def test_the_cli_takes_a_device_number_of_the_backend_in_use(monkeypatch):
+    """`--device` is a device number of the backend GPAP_BACKEND names, as the C ABI's: the
+    engine precondition returns it (0 when absent) once that backend sees the device, and refuses
+    one past the count, or a backend that sees none, saying what to do instead."""
     import argparse
 
     import gpap.cli as _cli
-    from gpap.engine.checker import AssumptionChecker
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setenv("GPAP_BACKEND", "opencl")
-    assert _cli._require_engine(argparse.Namespace(device=None)) == torch.device("cpu")
-    assert AssumptionChecker().formula.device == torch.device("cpu")
-    assert _cli._require_engine(argparse.Namespace(device="cuda:0")) == torch.device("cuda:0")
-    monkeypatch.setenv("GPAP_BACKEND", "cuda")
-    assert _cli._require_engine(argparse.Namespace(device=None)) == torch.device("cuda")
+    from gpap.engine import _core
+    monkeypatch.setattr(_core, "device_count", lambda: 2)
+    assert _cli._require_engine(argparse.Namespace(device=None)) == 0
+    assert _cli._require_engine(argparse.Namespace(device=1)) == 1
+    with pytest.raises(SystemExit, match="has 2 device"):
+        _cli._require_engine(argparse.Namespace(device=2))
+    monkeypatch.setattr(_core, "device_count", lambda: 0)
+    with pytest.raises(SystemExit, match="sees none"):
+        _cli._require_engine(argparse.Namespace(device=None))
 
 
 @pytest.mark.gpu
-def test_info_does_not_call_the_cuda_gpu_the_device_on_opencl(monkeypatch, capsys):
-    """Under `GPAP_BACKEND=opencl`, `gpap info` must not print the CUDA GPU as THE device: the
-    engine runs on the device its "GPU backend" line names, which may be another vendor's."""
+def test_info_lists_the_devices_of_the_backend_in_use(monkeypatch, capsys):
+    """`gpap info` lists the devices of the backend GPAP_BACKEND names, numbered as `--device`
+    takes them: under opencl the OpenCL devices, never the CUDA GPU as the engine's."""
     import gpap.cli as _cli
-    monkeypatch.setenv("GPAP_BACKEND", "opencl")
-    _cli._cmd_info(None)
-    lines = capsys.readouterr().out.splitlines()
-    assert not any(ln.startswith("device:") for ln in lines)
-    assert any(ln.startswith("CUDA GPU (not the engine's") for ln in lines)
-    monkeypatch.setenv("GPAP_BACKEND", "cuda")
-    _cli._cmd_info(None)
-    assert any(ln.startswith("device:") for ln in capsys.readouterr().out.splitlines())
+    for backend in ("cuda", "opencl"):
+        monkeypatch.setenv("GPAP_BACKEND", backend)
+        _cli._cmd_info(None)
+        lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("device")]
+        assert lines, backend
+        assert all(ln.endswith(f"({backend})") or f"none on the {backend} backend" in ln
+                   for ln in lines), lines
 
 
 @pytest.mark.gpu

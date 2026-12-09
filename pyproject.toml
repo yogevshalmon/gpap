@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Yogev Shalmon Barzel" }]
-keywords = ["SAT", "sampling", "GPU", "BCP", "CircuitSAT", "triton", "pytorch", "cuda"]
+keywords = ["SAT", "sampling", "GPU", "BCP", "CircuitSAT", "triton", "cuda", "opencl"]
 # The Python versions listed are the ones CI tests (.github/workflows/ci.yml).
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -28,7 +28,6 @@ classifiers = [
     "Environment :: GPU :: NVIDIA CUDA",
 ]
 dependencies = [
-    "torch>=2.1",
     "numpy>=1.24",
 ]
 

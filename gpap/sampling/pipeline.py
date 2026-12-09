@@ -22,9 +22,9 @@ from enum import Enum
 from typing import NamedTuple
 
 import numpy as np
-import torch
 
 from gpap.engine.calibrate import resolve_k_cap
+from gpap.engine.device import resolve_device
 from gpap.mining import mine_entailed
 from gpap.sampling.sampler import GPUSampler
 # THE soundness reader and fold, re-exported: they live in a stdlib-only leaf module so that a
@@ -195,7 +195,7 @@ def _free_rows_for_mining(smp) -> None:
 def _memory_info(smp, device) -> dict:
     """What bounded the batch, and what GPAP held at its peak, for the result row."""
     from gpap.engine import _core
-    d = device.index or 0
+    d = device
     return {"batch_bound": smp.engine.batch_bound, "mem_limit": _core.mem_limit(d),
             "mem_limit_source": _core.mem_limit_source(d), "mem_reserve": _core.mem_reserve(d),
             "mem_peak": _core.mem_peak(d)}
@@ -211,11 +211,13 @@ def _core_provenance() -> str:
         return "unknown"
 
 
-def sample_file(path, device, **kw):
+def sample_file(path, device=None, **kw):
     """Run the full pipeline on a DIMACS CNF file (support from `c ind` lines). Returns the
-    dict of sample_clauses; the parse is charged to phases["parse"] and the e2e wall."""
+    dict of sample_clauses; the parse is charged to phases["parse"] and the e2e wall. `device`
+    is a device number of the backend $GPAP_BACKEND names (None is 0)."""
     from gpap.engine import read_dimacs
 
+    device = resolve_device(device)      # a wrong one is refused before the parse
     t_start = time.perf_counter()   # the end-to-end clock: parse through the timed run
     phases = {}
     # One parse (clauses and the `c ind` support), shared by construction, mining and the caller.
@@ -284,6 +286,7 @@ def sample_clauses(nv, clauses, support, device, *, simplify=True, els=True, n_t
     never prints; the callback is how the print layer learns the order."""
     if configs == "default":
         configs = DEFAULT_PORTFOLIO
+    device = resolve_device(device)
     # Resolve once so every rebuild below lands on the same cap.
     k_cap = resolve_k_cap(k_cap, device)
     t_start = _t_start if _t_start is not None else time.perf_counter()
@@ -302,7 +305,6 @@ def sample_clauses(nv, clauses, support, device, *, simplify=True, els=True, n_t
         bd = (w.get("config_breakdown") or {}).values()
         w["best_success"] = max((c["success_rate"] for c in bd), default=w["success_rate"])
         s.reseed(seed)          # both streams: sampling and the delivery projection
-        torch.cuda.synchronize()
         return w
 
     def _active_support(s):
@@ -330,17 +332,14 @@ def sample_clauses(nv, clauses, support, device, *, simplify=True, els=True, n_t
         through the build."""
         nonlocal smp
         smp = None                       # libgpap frees the old sampler's device memory here
-        if device.type == "cuda":
-            torch.cuda.empty_cache()     # blocks torch cached for anyone else read as used too
         smp = GPUSampler.from_clauses(nv, cnf, device, simplify=simplify, els=els,
                                       support=support, k_cap=k_cap, seed=seed)
         return smp
 
     # Construction starts here: the first call into libgpap below loads it, in a fresh process.
     _tc = time.perf_counter()
-    if device.type == "cuda":           # the run's peak, not an earlier run's in this process
-        from gpap.engine import _core as _gcore
-        _gcore.mem_reset_peak(device.index or 0)
+    from gpap.engine import _core as _gcore
+    _gcore.mem_reset_peak(device)       # the run's peak, not an earlier run's in this process
     smp = _new_sampler(clauses)
     phases["construct"] = time.perf_counter() - _tc
     # The shape of the instance is known now, and everything after it (warmup, up to MINE_SECONDS
@@ -350,164 +349,163 @@ def sample_clauses(nv, clauses, support, device, *, simplify=True, els=True, n_t
                         "support_size": _active_support(smp),
                         "unsat": _unsat(smp)})
     mine_info = None
-    if device.type == "cuda":
-        _tw = time.perf_counter()
-        w = _warmup(smp)
-        phases["warmup"] = time.perf_counter() - _tw
-        # Entailed-clause mining (gpap.mining): every learned clause is entailed, so the model
-        # set is unchanged; whether the sampler gets faster is what the keep-if-it-helps gate
-        # below decides. Skipped on tiny formulas unless `mine=True` (MINING_FINDINGS.md).
-        if mine is True or (mine == "auto" and smp.M >= MINE_MIN_CLAUSES):
-            # For the handler below: whether `smp` is still the un-mined, warmed (so reseeded)
-            # sampler, and the step running now (its phase in `step`, its start in `_tm`), so
-            # a failed step's time is billed to its own phase, once.
-            mine_error, plain, step = None, True, None
-            try:
-                # Stage 1 mines the backbone plus the affordable wide widths; stage 2 forces
-                # the wide widths only if the instance is still stuck after the units are in.
+    _tw = time.perf_counter()
+    w = _warmup(smp)
+    phases["warmup"] = time.perf_counter() - _tw
+    # Entailed-clause mining (gpap.mining): every learned clause is entailed, so the model
+    # set is unchanged; whether the sampler gets faster is what the keep-if-it-helps gate
+    # below decides. Skipped on tiny formulas unless `mine=True` (MINING_FINDINGS.md).
+    if mine is True or (mine == "auto" and smp.M >= MINE_MIN_CLAUSES):
+        # For the handler below: whether `smp` is still the un-mined, warmed (so reseeded)
+        # sampler, and the step running now (its phase in `step`, its start in `_tm`), so
+        # a failed step's time is billed to its own phase, once.
+        mine_error, plain, step = None, True, None
+        try:
+            # Stage 1 mines the backbone plus the affordable wide widths; stage 2 forces
+            # the wide widths only if the instance is still stuck after the units are in.
+            step, _tm = "mine", time.perf_counter()
+            score_before = _mine_score(smp, w)       # what we have to beat to keep the clauses
+            k_before = smp.K
+            mine_deadline = _tm + MINE_SECONDS      # one budget, shared by both stages
+            _free_rows_for_mining(smp)
+            mi = mine_entailed(nv, clauses, device, pool=_support_literals(support),
+                               max_tuples=STAGE1_MAX_TUPLES, seconds=MINE_SECONDS)
+            phases["mine"], step = time.perf_counter() - _tm, None
+            learned = list(mi.clauses)
+            stuck = w["best_success"] < mine_gate
+            if learned:
+                # Rebuild on the augmented formula and re-warm: the stuck signal and the score.
+                plain, step, _tm = False, "rebuild", time.perf_counter()
+                smp = _new_sampler(clauses + learned)
+                phases["rebuild"], step = time.perf_counter() - _tm, None
+                step, _tm = "recheck", time.perf_counter()
+                warm = _warmup(smp)                 # post-units: the stuck signal AND the score
+                stuck = warm["best_success"] < mine_gate
+                phases["recheck"], step = time.perf_counter() - _tm, None
+            left = mine_deadline - time.perf_counter()
+            stage2_error = None
+            if stuck and left > 0.25:               # no floor: an exhausted budget stays spent
+                # Stage 2 is optional on top of stage 1, so a device error in it keeps stage
+                # 1's clauses and their keep-or-revert test below, instead of discarding
+                # both in the handler around them (GitHub issue 67). Each step names its phase
+                # in `step` and restarts `_tm`, so a failed step's time goes to its own phase.
+                learned1, replaced = learned, False
                 step, _tm = "mine", time.perf_counter()
-                score_before = _mine_score(smp, w)       # what we have to beat to keep the clauses
-                k_before = smp.K
-                mine_deadline = _tm + MINE_SECONDS      # one budget, shared by both stages
-                _free_rows_for_mining(smp)
-                mi = mine_entailed(nv, clauses, device, pool=_support_literals(support),
-                                   max_tuples=STAGE1_MAX_TUPLES, seconds=MINE_SECONDS)
-                phases["mine"], step = time.perf_counter() - _tm, None
-                learned = list(mi.clauses)
-                stuck = w["best_success"] < mine_gate
-                if learned:
-                    # Rebuild on the augmented formula and re-warm: the stuck signal and the score.
-                    plain, step, _tm = False, "rebuild", time.perf_counter()
-                    smp = _new_sampler(clauses + learned)
-                    phases["rebuild"], step = time.perf_counter() - _tm, None
-                    step, _tm = "recheck", time.perf_counter()
-                    warm = _warmup(smp)                 # post-units: the stuck signal AND the score
-                    stuck = warm["best_success"] < mine_gate
-                    phases["recheck"], step = time.perf_counter() - _tm, None
-                left = mine_deadline - time.perf_counter()
-                stage2_error = None
-                if stuck and left > 0.25:               # no floor: an exhausted budget stays spent
-                    # Stage 2 is optional on top of stage 1, so a device error in it keeps stage
-                    # 1's clauses and their keep-or-revert test below, instead of discarding
-                    # both in the handler around them (GitHub issue 67). Each step names its phase
-                    # in `step` and restarts `_tm`, so a failed step's time goes to its own phase.
-                    learned1, replaced = learned, False
-                    step, _tm = "mine", time.perf_counter()
-                    try:
-                        _free_rows_for_mining(smp)
-                        mi2 = mine_entailed(nv, clauses + learned, device,
-                                            pool=_support_literals(support),
-                                            max_tuples=STAGE2_MAX_TUPLES, seconds=left)
-                        phases["mine"] += time.perf_counter() - _tm
+                try:
+                    _free_rows_for_mining(smp)
+                    mi2 = mine_entailed(nv, clauses + learned, device,
+                                        pool=_support_literals(support),
+                                        max_tuples=STAGE2_MAX_TUPLES, seconds=left)
+                    phases["mine"] += time.perf_counter() - _tm
+                    step = None
+                    if mi2.clauses:
+                        learned = learned + list(mi2.clauses)
+                        step, _tm = "rebuild", time.perf_counter()
+                        replaced, plain = True, False   # from here `smp` is not stage 1's
+                        smp = _new_sampler(clauses + learned)
+                        phases["rebuild"] = (phases.get("rebuild", 0.0)
+                                             + time.perf_counter() - _tm)
+                        step, _tm = "recheck", time.perf_counter()
+                        warm = _warmup(smp)         # re-score: stage 2 changed the formula
+                        phases["recheck"] = (phases.get("recheck", 0.0)
+                                             + time.perf_counter() - _tm)
                         step = None
-                        if mi2.clauses:
-                            learned = learned + list(mi2.clauses)
-                            step, _tm = "rebuild", time.perf_counter()
-                            replaced, plain = True, False   # from here `smp` is not stage 1's
-                            smp = _new_sampler(clauses + learned)
-                            phases["rebuild"] = (phases.get("rebuild", 0.0)
-                                                 + time.perf_counter() - _tm)
-                            step, _tm = "recheck", time.perf_counter()
-                            warm = _warmup(smp)         # re-score: stage 2 changed the formula
-                            phases["recheck"] = (phases.get("recheck", 0.0)
-                                                 + time.perf_counter() - _tm)
-                            step = None
-                        for width, n in mi2.by_width.items():
-                            mi.by_width[width] = mi.by_width.get(width, 0) + n
-                        mi.seconds += mi2.seconds
-                        mi.resets_full += mi2.resets_full
-                        mi.resets_lite += mi2.resets_lite
-                    except RuntimeError as e:
-                        if step is not None:
-                            phases[step] = phases.get(step, 0.0) + time.perf_counter() - _tm
-                        step, stage2_error = None, str(e)
-                    # Recovered outside the handler, which only keeps the message: inside it, the
-                    # exception's traceback holds the failed frames, and with them a stage-2
-                    # sampler or engine, alive through the rebuild below.
-                    if stage2_error is not None:
-                        log.warning("mining stage 2 stopped after a device error, keeping stage "
-                                    "1's clauses: %s", stage2_error)
-                        learned = learned1
-                        if replaced:            # stage 2's sampler, or none: stage 1's again
-                            step, _tm = "rebuild", time.perf_counter()
-                            smp = _new_sampler(clauses + learned)
-                            phases["rebuild"] = (phases.get("rebuild", 0.0)
-                                                 + time.perf_counter() - _tm)
-                            step, _tm = "recheck", time.perf_counter()
-                            warm = _warmup(smp)
-                            phases["recheck"] = (phases.get("recheck", 0.0)
-                                                 + time.perf_counter() - _tm)
-                            step = None
-                # Keep the clauses unless they lost. `K x success` is the models-per-chunk proxy,
-                # and only a clause of width >= 3 can cost K: it adds a packed word per row, while
-                # units fold into the flush and binaries are implication edges. Without one, only
-                # noise in the measured success could lower the score, so the clauses stay. A tie
-                # keeps them too: they are entailed, and they shorten derivations, which the proxy
-                # does not see (MINING_FINDINGS.md, "Derivable is not useless").
-                after = warm if learned else w
-                score_after = _mine_score(smp, after)
-                k_after, success_after = smp.K, after["best_success"]
-                wide = any(len(c) >= 3 for c in learned)
-                # No baseline when the un-mined warmup completed nothing: keep the clauses.
-                if wide and score_before > 0 and score_after < score_before:
-                    step, _tm = "rebuild", time.perf_counter()
-                    smp = _new_sampler(clauses)
-                    phases["rebuild"] = phases.get("rebuild", 0.0) + time.perf_counter() - _tm
-                    # Re-warm: every other route into the timed run went through `_warmup`, and
-                    # a reverted run must not pay first-touch cost inside the measurement.
-                    step, _tm = "recheck", time.perf_counter()
-                    _warmup(smp)
-                    phases["recheck"] = phases.get("recheck", 0.0) + time.perf_counter() - _tm
-                    plain, step = True, None
-                    log.info("mining reverted: %d clauses did not pay (%.2fx projected)",
-                             len(learned), score_after / score_before if score_before else 0.0)
-                    learned = []
-                mine_info = {"n_units": mi.by_width.get(1, 0), "n_binary": mi.by_width.get(2, 0),
-                             "n_ternary": mi.by_width.get(3, 0), "seconds": mi.seconds,
-                             "kept": bool(learned),
-                             "gain": (score_after / score_before) if score_before else None,
-                             # the score's factors, so a 1.00x says which one did not move; K
-                             # is the sampler's last sized batch (the warmups run pinned below
-                             # it), and the timed run sizes its own
-                             "k_before": k_before, "k_after": k_after,
-                             "success_before": w["best_success"],
-                             "success_after": success_after,
-                             # resets of mining's probe engines (CLEAN_MODE_FINDINGS.md)
-                             "resets_full": mi.resets_full, "resets_lite": mi.resets_lite,
-                             # why stage 2 added nothing, when a device error stopped it
-                             "stage2_error": stage2_error}
-                # `smp` is now the sampler the timed run will use (kept or reverted), so the
-                # active support here is the FINAL one. It is not merely smaller: the rebuild
-                # re-runs simplification and ELS over the augmented formula, which fixes support
-                # variables (fewer) but also splits equivalence classes (more). The console
-                # reported the pre-mining count with no way to see either.
-                _report("mined", {**mine_info,
-                                  "support_size": _active_support(smp)})
-            except RuntimeError as e:   # mining is an optimization — never let it kill the run
-                if step is not None:
-                    phases[step] = phases.get(step, 0.0) + time.perf_counter() - _tm
-                mine_error = str(e)
-            # Recovered outside the handler, as stage 2 is: inside it, the traceback holds the
-            # failed frames, and with them a half-built sampler's engine, through the rebuild.
-            # Mining reports itself skipped, so the run samples the formula it was given, from a
-            # warmed and reseeded sampler: anything else (a mined sampler, none, or one whose
-            # warm-up failed) is built again.
-            if mine_error is not None:
-                log.warning("mining skipped after a device error: %s", mine_error)
-                mine_info = None                # skipped: no record of a mine it does not sample
-                if not plain:
-                    _tm = time.perf_counter()
-                    smp = _new_sampler(clauses)
-                    phases["rebuild"] = phases.get("rebuild", 0.0) + time.perf_counter() - _tm
-                    _tm = time.perf_counter()
-                    _warmup(smp)
-                    phases["recheck"] = phases.get("recheck", 0.0) + time.perf_counter() - _tm
-        if smp.engine.K == 0:
-            # Trimmed for mining and not rebuilt since (or mining failed): take the warmup's
-            # rows back here, in mining's time, so the timed run starts where `_warmup` left it.
-            _tm = time.perf_counter()
-            smp.engine.reset(min(smp.K, WARMUP_ROWS))
-            phases["mine"] = phases.get("mine", 0.0) + time.perf_counter() - _tm
+                    for width, n in mi2.by_width.items():
+                        mi.by_width[width] = mi.by_width.get(width, 0) + n
+                    mi.seconds += mi2.seconds
+                    mi.resets_full += mi2.resets_full
+                    mi.resets_lite += mi2.resets_lite
+                except RuntimeError as e:
+                    if step is not None:
+                        phases[step] = phases.get(step, 0.0) + time.perf_counter() - _tm
+                    step, stage2_error = None, str(e)
+                # Recovered outside the handler, which only keeps the message: inside it, the
+                # exception's traceback holds the failed frames, and with them a stage-2
+                # sampler or engine, alive through the rebuild below.
+                if stage2_error is not None:
+                    log.warning("mining stage 2 stopped after a device error, keeping stage "
+                                "1's clauses: %s", stage2_error)
+                    learned = learned1
+                    if replaced:            # stage 2's sampler, or none: stage 1's again
+                        step, _tm = "rebuild", time.perf_counter()
+                        smp = _new_sampler(clauses + learned)
+                        phases["rebuild"] = (phases.get("rebuild", 0.0)
+                                             + time.perf_counter() - _tm)
+                        step, _tm = "recheck", time.perf_counter()
+                        warm = _warmup(smp)
+                        phases["recheck"] = (phases.get("recheck", 0.0)
+                                             + time.perf_counter() - _tm)
+                        step = None
+            # Keep the clauses unless they lost. `K x success` is the models-per-chunk proxy,
+            # and only a clause of width >= 3 can cost K: it adds a packed word per row, while
+            # units fold into the flush and binaries are implication edges. Without one, only
+            # noise in the measured success could lower the score, so the clauses stay. A tie
+            # keeps them too: they are entailed, and they shorten derivations, which the proxy
+            # does not see (MINING_FINDINGS.md, "Derivable is not useless").
+            after = warm if learned else w
+            score_after = _mine_score(smp, after)
+            k_after, success_after = smp.K, after["best_success"]
+            wide = any(len(c) >= 3 for c in learned)
+            # No baseline when the un-mined warmup completed nothing: keep the clauses.
+            if wide and score_before > 0 and score_after < score_before:
+                step, _tm = "rebuild", time.perf_counter()
+                smp = _new_sampler(clauses)
+                phases["rebuild"] = phases.get("rebuild", 0.0) + time.perf_counter() - _tm
+                # Re-warm: every other route into the timed run went through `_warmup`, and
+                # a reverted run must not pay first-touch cost inside the measurement.
+                step, _tm = "recheck", time.perf_counter()
+                _warmup(smp)
+                phases["recheck"] = phases.get("recheck", 0.0) + time.perf_counter() - _tm
+                plain, step = True, None
+                log.info("mining reverted: %d clauses did not pay (%.2fx projected)",
+                         len(learned), score_after / score_before if score_before else 0.0)
+                learned = []
+            mine_info = {"n_units": mi.by_width.get(1, 0), "n_binary": mi.by_width.get(2, 0),
+                         "n_ternary": mi.by_width.get(3, 0), "seconds": mi.seconds,
+                         "kept": bool(learned),
+                         "gain": (score_after / score_before) if score_before else None,
+                         # the score's factors, so a 1.00x says which one did not move; K
+                         # is the sampler's last sized batch (the warmups run pinned below
+                         # it), and the timed run sizes its own
+                         "k_before": k_before, "k_after": k_after,
+                         "success_before": w["best_success"],
+                         "success_after": success_after,
+                         # resets of mining's probe engines (CLEAN_MODE_FINDINGS.md)
+                         "resets_full": mi.resets_full, "resets_lite": mi.resets_lite,
+                         # why stage 2 added nothing, when a device error stopped it
+                         "stage2_error": stage2_error}
+            # `smp` is now the sampler the timed run will use (kept or reverted), so the
+            # active support here is the FINAL one. It is not merely smaller: the rebuild
+            # re-runs simplification and ELS over the augmented formula, which fixes support
+            # variables (fewer) but also splits equivalence classes (more). The console
+            # reported the pre-mining count with no way to see either.
+            _report("mined", {**mine_info,
+                              "support_size": _active_support(smp)})
+        except RuntimeError as e:   # mining is an optimization — never let it kill the run
+            if step is not None:
+                phases[step] = phases.get(step, 0.0) + time.perf_counter() - _tm
+            mine_error = str(e)
+        # Recovered outside the handler, as stage 2 is: inside it, the traceback holds the
+        # failed frames, and with them a half-built sampler's engine, through the rebuild.
+        # Mining reports itself skipped, so the run samples the formula it was given, from a
+        # warmed and reseeded sampler: anything else (a mined sampler, none, or one whose
+        # warm-up failed) is built again.
+        if mine_error is not None:
+            log.warning("mining skipped after a device error: %s", mine_error)
+            mine_info = None                # skipped: no record of a mine it does not sample
+            if not plain:
+                _tm = time.perf_counter()
+                smp = _new_sampler(clauses)
+                phases["rebuild"] = phases.get("rebuild", 0.0) + time.perf_counter() - _tm
+                _tm = time.perf_counter()
+                _warmup(smp)
+                phases["recheck"] = phases.get("recheck", 0.0) + time.perf_counter() - _tm
+    if smp.engine.K == 0:
+        # Trimmed for mining and not rebuilt since (or mining failed): take the warmup's
+        # rows back here, in mining's time, so the timed run starts where `_warmup` left it.
+        _tm = time.perf_counter()
+        smp.engine.reset(min(smp.K, WARMUP_ROWS))
+        phases["mine"] = phases.get("mine", 0.0) + time.perf_counter() - _tm
     t0 = time.perf_counter()
     # A big-K GPU meets n_time in the bandit cold-start, so `min_measure_chunks` makes the winner
     # run that many back-to-back chunks for a stable, config-consistent rate.
@@ -526,8 +524,6 @@ def sample_clauses(nv, clauses, support, device, *, simplify=True, els=True, n_t
                        lookahead=lookahead, min_measure_chunks=mmc, max_seconds=time_limit,
                        out_cap=out_cap, give_up_chunks=give_up_chunks,
                        verify_sound=verify_sound)
-    if device.type == "cuda":
-        torch.cuda.synchronize()
     # The `--out` projection is delivery, not sampling: bill it to phases["output"] and keep it
     # out of `wall`, so every rate is what the run reports without `--out`.
     proj_s = float(t.get("out_project_s") or 0.0)
@@ -551,7 +547,7 @@ def sample_clauses(nv, clauses, support, device, *, simplify=True, els=True, n_t
                    "N_eff": smp.N, "M_eff": smp.M, "m_long": smp.M_state,
                    "core": _core_provenance(),
                    "max_clause_len": smp.formula.max_clause_len if smp.M else 0,
-                   **(_memory_info(smp, device) if device.type == "cuda" else {})}
+                   **_memory_info(smp, device)}
     # Headline throughput = the best-throughput config's steady-state rate (best_rate_sps), not
     # the end-to-end blend, which the bandit's exploration chunks drag; falls back to the blend
     # for a single non-adaptive config.
@@ -616,8 +612,6 @@ def sample_clauses(nv, clauses, support, device, *, simplify=True, els=True, n_t
     sup1 = [v + 1 for v in (support or range(nv))]
     unsat = _unsat(smp)
     del smp
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
     # Estimated unique solutions/s: timed rate x the distinct fraction of the coverage sample.
     # None when unmeasured; `unique_est_status` says why.
     n_coll = len(c.get("models", []))

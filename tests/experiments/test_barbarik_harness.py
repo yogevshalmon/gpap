@@ -96,7 +96,6 @@ def test_barbarik_fill_gives_up_on_dry_attempts_not_dry_calls(monkeypatch):
         def __init__(self, from_file=None):
             self.nv, self.clauses = 4, [[1, 2]]
 
-    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(device=lambda s: s))
     monkeypatch.setitem(sys.modules, "pysat", types.ModuleType("pysat"))
     pf = types.ModuleType("pysat.formula")
     pf.CNF = CNFStub
@@ -168,7 +167,6 @@ def test_one_order_is_bounded_by_the_order_budget_not_by_the_attempt_count(monke
 
     monkeypatch.setattr(bg, "time", types.SimpleNamespace(monotonic=lambda: clock[0],
                                                           perf_counter=lambda: clock[0]))
-    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(device=lambda s: s))
     monkeypatch.setitem(sys.modules, "pysat", types.ModuleType("pysat"))
     pf = types.ModuleType("pysat.formula")
     pf.CNF = CNFStub
