@@ -113,7 +113,7 @@ change does not.
 - `gpap_vivify` shortens clauses the formula implies, a solver's learned clauses for one (issue
   106). The walk tests each literal of a clause ("it true, the rest false" reaches a conflict:
   the literal goes), `window` tests sharing one propagation; the prefix rule (`prefix`) makes
-  one pass a clause, faster and weaker; a `seconds` budget ends a call with the clauses that
+  one pass a clause, faster and usually weaker; a `seconds` budget ends a call with the clauses that
   finished. It runs on the job queue, on CUDA and on OpenCL with the same clauses, and has no
   chunked path: `GPAP_QUEUE=0` and `GPAP_CLEAN=0` refuse it. C++ `Engine::vivify`, Python
   `BCPEngine.vivify`, and an example, `gpap_vivify`. Which rule to choose and what the formula

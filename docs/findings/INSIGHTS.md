@@ -373,7 +373,8 @@ A ↻ entry lost on a much slower engine; today's engine is the new evidence to 
 - **Preprocessing and inprocessing for solving (2026-06-29):** ↻ a CPU incremental prober was
   7–15× faster than GPU discovery, and the reduction helped CaDiCaL but not kissat. That was the
   pure-PyTorch engine, before the fused kernels and CLEAN-mode probing: the first retired
-  direction to re-measure. [ELS_INPROCESSING](ELS_INPROCESSING_FINDINGS.md)
+  direction to re-measure. Vivification alone was, 2026-12-08: [VIVIFY](VIVIFY_FINDINGS.md) §7 to
+  §9. [ELS_INPROCESSING](ELS_INPROCESSING_FINDINGS.md)
 - **Where GPAP wins (2026-06/07):** ↻ sampling, cube-and-conquer cubing, and one-shot UNSAT
   proving on high-k random near-threshold instances. The novelty is many independent assumption
   sets propagated incrementally in one fused kernel. Only sampling has been measured on the

@@ -20,6 +20,9 @@
 > **Record only:** this file is the sole record of a deleted subsystem, and of why it was
 > retired. Re-measure it on the current engine before treating the direction as closed. Summary
 > in [INSIGHTS.md](INSIGHTS.md), "Retired application directions".
+> *2026-12-08: vivification alone was re-measured on today's engine, against CaDiCaL's own on
+> one core ([VIVIFY_FINDINGS.md](VIVIFY_FINDINGS.md) §7 to §9); ELS and the effect on a solver
+> were not.*
 
 ## What was built (all sound; 44 tests, 2 randomized soundness gates)
 

@@ -302,9 +302,10 @@ typedef struct {
                         * consecutive positions, on two rows a clause; 1 = no sharing, one row a
                         * clause; 0 = the default, 8. The flags are the same at every window */
     int32_t prefix;    /* 1 = the prefix rule instead of the walk: one propagation a clause,
-                        * each literal read under the kept ones before it, false; a weaker
-                        * result, also sound. `window` is not used then, but must still be
-                        * >= 0. 0 = the walk */
+                        * each literal read under the kept ones before it, false; usually a
+                        * weaker result, also sound (on one clause either rule may keep fewer
+                        * literals). `window` is not used then, but must still be >= 0.
+                        * 0 = the walk */
 } gpap_vivify_options;
 
 /** What a call did. */

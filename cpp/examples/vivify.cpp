@@ -13,7 +13,8 @@
  *   --window N    the tests of N consecutive literals share one propagation (1 = none shared,
  *                 0 = the library's default). It changes the work, never the result.
  *   --prefix      the prefix rule instead: one pass over a clause, each literal read with the
- *                 kept ones before it false. Less work and a weaker result, also sound.
+ *                 kept ones before it false. Less work and usually a weaker result, also
+ *                 sound; on one clause either rule may keep fewer literals.
  *   --seconds S   a time budget: the clauses the call did not reach come back as given.
  */
 #include <gpap/gpap.hpp>

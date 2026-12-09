@@ -443,8 +443,8 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 | | effect | default |
 |---|---|---|
 | `GPAP_KERNEL=scalar\|wave` | force the propagate kernel | auto (§4) |
-| `GPAP_CLEAN=0` | disable CLEAN mode, the reset skip and the queue (exact legacy behaviour) | on |
-| `GPAP_QUEUE=0` | run probe sweeps and flags-only checks in chunks, one set per row per launch (§6b) | on |
+| `GPAP_CLEAN=0` | disable CLEAN mode, the reset skip and the queue (exact legacy behaviour); `gpap_vivify`, which has no chunked path, is refused | on |
+| `GPAP_QUEUE=0` | run probe sweeps and flags-only checks in chunks, one set per row per launch (§6b); `gpap_vivify` is refused | on |
 | `GPAP_QUEUE_WATCHDOG=0\|1` | run queued launches as on a device without (0) or with (1) a kernel watchdog: 1 stops each launch after a slice, or keeps the clock's short launches where launches cannot stop; 0 lets a call with no budget take full ones (§6b). Read by every probe sweep and flags-only check, queued or not, and by a fixpoint wherever the plug has the `rebase` kernel; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
 | `GPAP_QUEUE_CLOCK=0\|1` | run queued launches as on a device without (0) or with (1) a clock a launch stops itself at (§6b): 0 keeps the clock's short launches, for A/Bs, and the OpenCL plug then compiles its kernels without a clock ([OPENCL.md](OPENCL.md)); 1 refuses a call on a device without one. The engine reads it where `GPAP_QUEUE_WATCHDOG` is, and any other value refuses the call; the OpenCL plug reads it once, when it first lists its devices, so there a 0 holds for the process and any other value refuses the engine | what the device has |
 | `GPAP_QUEUE_SLICE=<seconds>` | how long a queued launch runs on a watchdog device before it stops and the next one resumes it (§6b); 0 runs one set a launch. A finite number, at least 0; anything else refuses the call | `kQueueWatchdogSliceS` (`cpp/src/queue_blocks.hpp`) |
