@@ -38,6 +38,7 @@
 #include <memory>
 #include <vector>
 
+using gpap::dimacs_from_lit_index;
 using gpap::set_error;
 
 namespace {
@@ -73,11 +74,6 @@ constexpr int32_t kChaseIdle = 2;
  * A chase block never keeps states: its literals are the ones likely to fail. */
 constexpr int64_t kKeepJobsPerRow = 32;
 constexpr int64_t kKeepTestEvery = 4;
-
-inline int32_t dimacs_of(int32_t idx) {
-    const int32_t v = idx / 2 + 1;
-    return (idx & 1) ? -v : v;
-}
 
 class Clock {
   public:
@@ -406,7 +402,7 @@ class ChunkRows {
         after_.resize(n_lit);
         GPAP_TRY(gpap_engine_flushed_assignment(e_, before_.data()));
         lits_.resize(units.size());
-        for (size_t i = 0; i < units.size(); ++i) lits_[i] = dimacs_of(units[i]);
+        for (size_t i = 0; i < units.size(); ++i) lits_[i] = dimacs_from_lit_index(units[i]);
         GPAP_TRY(gpap_assume_units(e_, lits_.data(), static_cast<int32_t>(lits_.size())));
         *conflict = e_->fs->flush_conflict != 0;
         fixed.clear();
@@ -498,7 +494,7 @@ gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Cl
         units.resize(failed.size());
         for (size_t i = 0; i < failed.size(); ++i) {
             units[i] = failed[i] ^ 1;                  /* l failed, so ~l holds */
-            out->conflicts.push_back(dimacs_of(failed[i]));
+            out->conflicts.push_back(dimacs_from_lit_index(failed[i]));
         }
         out->stats.conflicts += static_cast<int64_t>(failed.size());
         bool conflict = false;
