@@ -29,7 +29,7 @@ again before relying on it, or before calling the direction closed.
 | what a bigger GPU buys | [CROSS_GPU_FINDINGS.md](CROSS_GPU_FINDINGS.md) |
 | entailed-clause mining and redundancy | [MINING_FINDINGS.md](MINING_FINDINGS.md) |
 | uniformity: Barbarik, TV, the B knob | [UNIFORMITY_FINDINGS.md](UNIFORMITY_FINDINGS.md) |
-| rival-comparison fairness, protocol v1.0, and the batches main moves since (§17g 2026-11-25, §17h 2026-12-07) | [RIVAL_FAIRNESS_FINDINGS.md](RIVAL_FAIRNESS_FINDINGS.md) |
+| rival-comparison fairness, protocol v1.0, and main's changes since (§17g 2026-11-25, §17h 2026-12-07, §17i 2026-12-09) | [RIVAL_FAIRNESS_FINDINGS.md](RIVAL_FAIRNESS_FINDINGS.md) |
 | what `--out` cost, and what the console says | [CLI_DELIVERY_FINDINGS.md](CLI_DELIVERY_FINDINGS.md) |
 | reproducing the campaign, and the Docker images | [ARTIFACT_FINDINGS.md](ARTIFACT_FINDINGS.md) |
 
