@@ -633,7 +633,8 @@ def test_vivify_is_refused_where_the_queue_cannot_engage(monkeypatch, cause):
     causes = {"GPAP_QUEUE": "$GPAP_QUEUE=0", "GPAP_CLEAN": "$GPAP_CLEAN=0",
               "units": "the formula's own units conflict"}
     assert "gpap_vivify: the queue did not engage" in str(e.value), str(e.value)
-    assert [c in str(e.value) for c in causes] == [c == cause for c in causes], str(e.value)
+    assert [phrase in str(e.value) for phrase in causes.values()] == \
+        [key == cause for key in causes], str(e.value)
     conflict = engine.check_sets(lits, off)[0]
     assert conflict.tolist() == [cause == "units"] * 2
 
