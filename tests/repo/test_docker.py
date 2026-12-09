@@ -66,3 +66,20 @@ def test_the_entrypoint_parses():
     """`bash -n`: a syntax error in an entry point shows only when someone starts the image."""
     r = subprocess.run(["bash", "-n", str(ENTRYPOINT)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_the_abc_layer_copies_what_gpap_paths_imports(tmp_path):
+    """The ABC layer builds from a few copied files, so an edit elsewhere does not rebuild it, and
+    build_abc.sh asks `python3 -m gpap.paths` for the root. The files that layer copies must import
+    on their own: when `gpap/__init__.py` began importing `gpap.memory`, the layer failed, and the
+    image with it, while every test passed."""
+    m = re.search(r"^COPY ((?:gpap/\S+\.py\s+)+)/opt/gpap/gpap/\s*$",
+                  (REPO / "Dockerfile").read_text(), re.M)
+    assert m, "the Dockerfile no longer copies gpap's files for the ABC layer"
+    (tmp_path / "gpap").mkdir()
+    for rel in m.group(1).split():
+        (tmp_path / rel).write_text((REPO / rel).read_text())
+    r = subprocess.run(["python3", "-m", "gpap.paths", "home"], cwd=tmp_path,
+                       env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(tmp_path)},
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
