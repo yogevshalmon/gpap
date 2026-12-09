@@ -177,11 +177,16 @@ def _require_engine(args):
     import torch
 
     from gpap.engine import core_available
+    from gpap.engine._core import LibraryVersionError
     opencl = os.environ.get("GPAP_BACKEND") == "opencl"
     if not torch.cuda.is_available() and not opencl:
         raise SystemExit("this command requires a CUDA GPU — there is no CPU execution path — "
                          "or GPAP_BACKEND=opencl and an OpenCL device. See `gpap info`.")
-    if not core_available():
+    try:
+        built = core_available()
+    except LibraryVersionError as e:          # built from other sources: say how to fix it
+        raise SystemExit(str(e)) from None
+    if not built:
         raise SystemExit("the engine core (libgpap) is not built. Run scripts/build_core.sh, "
                          "then `gpap info` to confirm.")
     if args.device:

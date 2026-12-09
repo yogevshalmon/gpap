@@ -5,7 +5,8 @@ C++ consumers, so there is no extension to build and no interpreter/ABI coupling
 every Python), and call overhead is negligible against a sampling chunk. Lookup order: $GPAP_LIB
 -> $GPAP_BUILD_DIR -> <repo>/build/ -> <repo>/cpp/build/ -> gpap/lib/libgpap.so; build with
 `python cpp/tools/build_kernels.py && cmake
--S cpp -B build && cmake --build build -j`.
+-S cpp -B build && cmake --build build -j`. The library found must be the version these
+bindings declare (ABI_VERSION).
 """
 from __future__ import annotations
 
@@ -41,6 +42,35 @@ class GpapMemoryError(GpapError, MemoryError):
 
 
 _LIB = None
+
+#: The libgpap interface these bindings declare: its major.minor, as `project(gpap VERSION ...)`
+#: in cpp/CMakeLists.txt states it, which an ABI break moves. A library of another version takes
+#: other arguments under the same names (0.5's apply reads int32 literals where 0.4's read int64),
+#: so load() refuses it rather than misread every call. tests/repo checks the two agree.
+ABI_VERSION = (0, 5)
+
+
+class LibraryVersionError(GpapError):
+    """libgpap was found, but it is another version than the ABI these bindings declare."""
+
+    def __init__(self, got: str, path):
+        self.status = -1
+        want = ".".join(map(str, ABI_VERSION))
+        RuntimeError.__init__(self, f"libgpap {got} at {path} is not the {want} these bindings "
+                                    "call; rebuild it: scripts/build_core.sh")
+
+
+def _require_abi(lib: ctypes.CDLL, path) -> None:
+    """Refuse a library whose major.minor is not ABI_VERSION, before any signature is declared:
+    an older one may lack a symbol, and one that has them all would be misread."""
+    lib.gpap_version.argtypes, lib.gpap_version.restype = [], c_char_p
+    got = lib.gpap_version().decode()
+    try:
+        have = tuple(int(x) for x in got.split(".")[:2])
+    except ValueError:
+        have = None
+    if have != ABI_VERSION:
+        raise LibraryVersionError(got, path)
 
 
 def _candidates() -> list[Path]:
@@ -80,8 +110,10 @@ def load() -> ctypes.CDLL:
     for p in _candidates():
         tried.append(str(p))
         if p.exists():
-            _LIB = ctypes.CDLL(str(p))
-            _declare(_LIB)
+            lib = ctypes.CDLL(str(p))
+            _require_abi(lib, p)
+            _declare(lib)
+            _LIB = lib
             return _LIB
     raise GpapError(0, "libgpap not found", "looked in: " + ", ".join(tried) +
                     "\nBuild it with:\n"
@@ -90,10 +122,14 @@ def load() -> ctypes.CDLL:
 
 
 def available() -> bool:
+    """Whether libgpap loads. A library of another version raises (LibraryVersionError) instead:
+    read as absent, a stale build would turn every engine test into a skip."""
     try:
         load()
         return True
-    except Exception:       # noqa: BLE001 — any load failure just means "unavailable"
+    except LibraryVersionError:
+        raise
+    except Exception:       # noqa: BLE001 — any other load failure just means "unavailable"
         return False
 
 

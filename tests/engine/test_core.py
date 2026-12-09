@@ -539,3 +539,18 @@ def test_both_packed_splits_draw_identical_trajectories(mode, soft):
             got[shift] = (core.selection_rows(0, n).tobytes(),
                           core.var_bits(0, np.arange(nv, dtype=np.int32), n).tobytes())
         assert got[16] == got[8], f"the splits diverged on nv={nv} (mode={mode}, soft={soft})"
+
+
+@pytest.mark.core
+def test_a_library_of_another_version_is_refused_not_misread(monkeypatch):
+    """load() refuses a libgpap whose major.minor is not the bindings' ABI_VERSION, and says how
+    to fix it, before it declares a signature; available() raises rather than read the library
+    as absent, so a stale build fails the suite instead of skipping it. Shown by asking for
+    another version of the library at hand."""
+    monkeypatch.setattr(_core, "_LIB", None)
+    monkeypatch.setattr(_core, "ABI_VERSION", (_core.ABI_VERSION[0], _core.ABI_VERSION[1] - 1))
+    with pytest.raises(_core.LibraryVersionError, match="rebuild it: scripts/build_core.sh"):
+        _core.load()
+    assert _core._LIB is None
+    with pytest.raises(_core.LibraryVersionError):
+        _core.available()
