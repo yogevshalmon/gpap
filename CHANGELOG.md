@@ -11,9 +11,10 @@ change does not.
 ### Engine
 - ABI break, soname 2 (libgpap 0.5.0): entry point 1's decision matrix is int32, as every other
   literal input (issue 47). `gpap_engine_apply_dev` and `gpap_engine_trajectory_dev` take a typed
-  `const int32_t *`, so an int64 caller fails to compile. A chunked check or probe sweep counts 4
-  bytes a literal for it, not 8. C++ `Engine::apply` takes `std::vector<std::int32_t>`; Python
-  converts any integer dtype, and refuses a libgpap of another version than its bindings.
+  `const int32_t *`, so an int64 caller fails to compile in C++ and warns in C. A chunked check
+  or probe sweep counts 4 bytes a literal for it, not 8. C++ `Engine::apply` takes
+  `std::vector<std::int32_t>`; Python converts any integer dtype, and refuses a libgpap of
+  another version than its bindings.
 - Queued probe sweeps and flags-only checks with no time budget give every launch all the sets
   one launch may take, instead of growing launches until one takes 50 ms: a launch waits once
   for its slowest set, so on formulas with deep sets every short launch waited on it (issue 89).

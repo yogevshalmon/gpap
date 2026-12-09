@@ -43,10 +43,11 @@ class GpapMemoryError(GpapError, MemoryError):
 
 _LIB = None
 
-#: The libgpap interface these bindings declare: its major.minor, as `project(gpap VERSION ...)`
-#: in cpp/CMakeLists.txt states it, which an ABI break moves. A library of another version takes
-#: other arguments under the same names (0.5's apply reads int32 literals where 0.4's read int64),
-#: so load() refuses it rather than misread every call. tests/repo checks the two agree.
+#: The libgpap these bindings declare: its major.minor, as `project(gpap VERSION ...)` in
+#: cpp/CMakeLists.txt states it. An ABI break moves it, and so does an additive release: the
+#: bindings and the library come from one tree, so load() takes that version alone. Another may
+#: take other arguments under the same names (0.5's apply reads int32 literals where 0.4's read
+#: int64), and load() refuses it rather than misread every call. tests/repo checks the two agree.
 ABI_VERSION = (0, 5)
 
 

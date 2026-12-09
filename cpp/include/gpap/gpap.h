@@ -200,8 +200,9 @@ gpap_status gpap_engine_reset(gpap_engine *e, int32_t K);
  * row's bitmap writes into a LATER row's assignment, the call returns GPAP_OK, and no readout
  * can tell. gpap_check_sets and gpap_probe_* validate before any launch — prefer them.
  * The `_dev` variants take a DEVICE pointer to the same int32 data, typed so that a caller's
- * int64 matrix fails to compile; 16-byte aligned (the AOT cubins carry a tt.divisibility(16)
- * attribute on it), which cuMemAlloc and framework allocators satisfy and a view may not. */
+ * int64 matrix fails to compile in C++ (in C it is a warning, an error from GCC 14 on); 16-byte
+ * aligned (the AOT cubins carry a tt.divisibility(16) attribute on it), which cuMemAlloc and
+ * framework allocators satisfy and a view may not. */
 gpap_status gpap_engine_apply(gpap_engine *e, const int32_t *decisions_host, int32_t L);
 gpap_status gpap_engine_apply_dev(gpap_engine *e, const int32_t *decisions_dev, int32_t L);
 
