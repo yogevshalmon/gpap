@@ -8,7 +8,7 @@ import pytest
 
 from gpap.engine.checker import AssumptionChecker
 from tests.conftest import TEST_DATA_DIR
-from tests.support import random_assumptions, random_cnf
+from tests.support import pin_check_chunks, random_assumptions, random_cnf
 
 pytestmark = pytest.mark.engine
 
@@ -101,12 +101,13 @@ def test_chunked_matches_single_chunk_exactly(monkeypatch):
 
 
 def test_more_sets_than_any_chunk(monkeypatch):
-    """Many more sets than one chunk holds complete correctly without the caller looping."""
+    """Many more sets than one launch's rows hold complete correctly without the caller looping."""
     ck = AssumptionChecker()
     _formula(ck)
-    monkeypatch.setattr(ck, "chunk_size", lambda n, max_lits=1: 64)
-    sets = [[1, 2], [-1], []] * 200            # 600 sets, ~10 chunks
+    pin_check_chunks(monkeypatch, 64)
+    sets = [[1, 2], [-1], []] * 200            # 600 sets on 64 rows
     r = ck.check_assumptions(sets)
+    assert ck.engine.K == 64, "precondition: the rows were pinned"
     assert r["conflict"].shape == (600,)
     # the pattern repeats, so every third result must agree
     c = r["conflict"].tolist()
@@ -190,9 +191,9 @@ def test_oversized_result_is_refused_not_spilled():
         ck.check_assumptions([[1]] * n, assignments=True)
 
 
-def test_matches_the_reference_bcp():
+def test_matches_the_reference_bcp(monkeypatch):
     """Oracle check: conflict flags and implied literals against the pure-Python reference BCP,
-    over random CNFs and random assumption sets, across a chunk boundary."""
+    over random CNFs and random assumption sets, across chunk boundaries."""
     from tests.reference.bcp import lit_idx, ref_bcp
 
     rng = random.Random(7)
@@ -202,8 +203,9 @@ def test_matches_the_reference_bcp():
         ck = AssumptionChecker()
         ck.formula.init_formula(nv, clauses)
         sets = random_assumptions(rng, nv, 300, wmin=1, wmax=3)
-        ck.chunk_size = lambda n, max_lits=1: 41          # force several chunks
+        pin_check_chunks(monkeypatch, 41)                  # several chunks
         r = ck.check_assumptions(sets, assignments=True)
+        assert ck.engine.launches >= -(-len(sets) // 41), "precondition: it ran in chunks"
         got_conflict = r["conflict"]
         got_assign = r["assignment"]
         for i, s in enumerate(sets):

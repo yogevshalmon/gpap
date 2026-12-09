@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from gpap.engine import _core
-from tests.support import DEV, decision_matrix, random_assumptions, random_cnf
+from tests.support import DEV, decision_matrix, pin_check_chunks, random_assumptions, random_cnf
 
 pytestmark = pytest.mark.engine
 
@@ -382,8 +382,9 @@ def test_checker_flags_only_goes_lite(monkeypatch):
         f"expected ~{n_chunks} lite resets across {n_chunks} chunks, got {gained}")
 
     ck2 = AssumptionChecker.from_clauses(6, CLAUSES)
-    monkeypatch.setattr(ck2, "chunk_size", lambda n, max_lits=1: 17)
+    pin_check_chunks(monkeypatch, 17)
     r = ck2.check_assumptions(sets, sat_count=True)
+    assert ck2.engine.launches >= n_chunks, "precondition: it ran in chunks"
     assert ck2.engine.reset_stats()[1] == 0, \
         "sat counts read the packed words, so they must keep the plain kernel (no lite resets)"
     assert int(r["sat_count"].sum()) > 0, "sat counts must be the fixpoint's, not baseline"
