@@ -64,11 +64,20 @@ echo "==> building"
 cmake --build "$BUILD" -j "$(nproc 2>/dev/null || echo 4)"
 
 if [[ "$INSTALL" == "1" ]]; then
-    # Replace the library, not add to it: pyproject.toml packages every lib/libgpap.so*, so an
-    # older library's files (another soname or version) would ship beside the new ones.
+    # Install only the library libgpap.so names (it and the links to its file), in place of what
+    # gpap/lib/ held: pyproject.toml packages every lib/libgpap.so*, so an older library's files
+    # would ship beside the new ones, whether left in gpap/lib/ or in a build directory cmake built
+    # again (it keeps an older version's files). Nothing is removed unless the new library is there.
+    f=libgpap.so
+    names=("$f")
+    while [[ -L "$BUILD/$f" ]]; do f="$(readlink "$BUILD/$f")"; names+=("$f"); done
+    if [[ ! -f "$BUILD/$f" ]]; then
+        echo "error: no library to install at $BUILD/libgpap.so" >&2
+        exit 1
+    fi
     mkdir -p "$REPO/gpap/lib"
     rm -f "$REPO/gpap/lib"/libgpap.so*
-    cp -a "$BUILD"/libgpap.so* "$REPO/gpap/lib/"
+    for f in "${names[@]}"; do cp -a "$BUILD/$f" "$REPO/gpap/lib/"; done
     echo "==> installed -> gpap/lib/libgpap.so"
 fi
 

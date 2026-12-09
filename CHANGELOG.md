@@ -227,9 +227,9 @@ change does not.
 - The build asks the driver for the GPU's architecture (`cpp/tools/cuda_device.py`); Triton's
   own query needs torch. The Docker tool image installs no torch; the artifact image gets it
   from its lock, for the compared samplers.
-- Fixed: `scripts/build_core.sh --install` replaces the library in `gpap/lib/` instead of adding
-  to it. An older library's files stayed there, soname 1's beside soname 2's, and a wheel built
-  from that tree shipped them (issue 111).
+- Fixed: `scripts/build_core.sh --install` puts only the new library in `gpap/lib/`, in place of
+  the old one. An older library's files, left there or in a reused build directory, shipped in a
+  wheel beside the new ones (issue 111).
 
 ### Sampling
 - The don't-care bits of `--out` and `out_cap` come from a numpy generator seeded from the run's
