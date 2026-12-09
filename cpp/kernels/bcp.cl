@@ -1258,7 +1258,7 @@ int gpap_keep_init(__global const int *row_dec, __global char *row_keep, const i
 /* bcp.py::_seed_set: seed the job's kept literals onto a row's trail, from t->tail on. With
  * p >= 0, inside [lo, hi) the literal at p TRUE and the others FALSE (a test; the walk tests
  * on the window [0, nl)); with p < 0, every kept literal OUTSIDE [lo, hi) FALSE (a window's
- * base). As gpap_seed_job: a literal whose negation is true conflicts, one already true is
+ * base). As gpap_seed: a literal whose negation is true conflicts, one already true is
  * skipped. */
 void gpap_seed_set(__global uint *ab_row, __global int *trail_row, __global const int *row_dec,
                    __global const char *row_keep, const int lo, const int hi, const int p,
