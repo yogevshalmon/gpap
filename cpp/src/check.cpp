@@ -361,8 +361,7 @@ extern "C" gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const in
             set_error("%s", why.c_str());
             return st;
         }
-        set_error("gpap_vivify: the queue did not engage ($GPAP_QUEUE, $GPAP_CLEAN or the "
-                  "formula's own units)");
+        set_error("gpap_vivify: the queue did not engage: %s", q.declined().c_str());
         return GPAP_ERR_KERNEL;
     }
     if (!q.can_vivify()) {

@@ -611,8 +611,9 @@ def test_vivify_is_refused_where_the_queue_cannot_engage(monkeypatch, cause):
     """Proves gpap_vivify, which has no path but the queue, refuses the call where the queue
     does not engage: under GPAP_QUEUE=0 and under GPAP_CLEAN=0 (both read when the engine is
     created), and on a formula whose own units conflict. The status is GPAP_ERR_KERNEL and the
-    message names the cause among the three it lists. The control: the same call runs on an
-    engine made without the cause. A refused call changes nothing: the engine still checks."""
+    message names the cause that applied, and neither of the others. The control: the same call
+    runs on an engine made without the cause. A refused call changes nothing: the engine still
+    checks."""
     monkeypatch.delenv("GPAP_QUEUE", raising=False)
     monkeypatch.delenv("GPAP_CLEAN", raising=False)
     formula = [[1, 2, 3], [-1, 2], [-2, 3], [3, 4], [-4, 5, 6]]
@@ -629,11 +630,24 @@ def test_vivify_is_refused_where_the_queue_cannot_engage(monkeypatch, cause):
     with pytest.raises(_core.GpapError) as e:
         engine.vivify(lits, off)
     assert e.value.status == 5                                          # GPAP_ERR_KERNEL
-    named = {"GPAP_QUEUE": "$GPAP_QUEUE", "GPAP_CLEAN": "$GPAP_CLEAN",
-             "units": "the formula's own units"}[cause]
-    assert "gpap_vivify: the queue did not engage" in str(e.value) and named in str(e.value)
+    causes = {"GPAP_QUEUE": "$GPAP_QUEUE=0", "GPAP_CLEAN": "$GPAP_CLEAN=0",
+              "units": "the formula's own units conflict"}
+    assert "gpap_vivify: the queue did not engage" in str(e.value), str(e.value)
+    assert [c in str(e.value) for c in causes] == [c == cause for c in causes], str(e.value)
     conflict = engine.check_sets(lits, off)[0]
     assert conflict.tolist() == [cause == "units"] * 2
+
+
+def test_an_unpinned_call_reports_its_work_as_the_bound():
+    """Proves the batch bound a call reports (`Engine.batch_bound`, docs/ENGINE.md §7): on an
+    engine nobody pinned, a call whose clauses use fewer rows than fit says "work", as a
+    flags-only check of as few sets does. gpap_vivify asks the queue for the rows its clauses can
+    use, which caps the batch by its work and is not a pin."""
+    engine = _core.Engine(_core.Formula.from_clauses(6, [[1, 2, 3], [-1, 2], [-2, 3], [3, 4]]))
+    lits, off = _flat([[1, 2, 3], [2, 3]])
+    for options in ({}, {"window": 1}, {"prefix": True}):
+        engine.vivify(lits, off, **options)
+        assert engine.batch_bound == "work", options
 
 
 # ------------------------------------------------- the public Python face
