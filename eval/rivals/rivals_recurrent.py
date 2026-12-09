@@ -754,9 +754,8 @@ def main():
     if grants:
         print(f"[grants] {args.grants}: {len(grants.get('recurrent') or {})} recorded "
               f"Recurrent cells (measured on {grants.get('gpu')}); pinned where recorded")
-    import torch
     from gpap.circuits.simulate import sim_baseline
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = 0                                 # GPAP's; the rival picks its own in its process
     steps, steps_src = resolve_steps("recurrent", args.steps)
     lr, lr_src = resolve_lr("recurrent", args.lr)
     tmp = paths.scratch_dir("rivals_recurrent")

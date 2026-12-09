@@ -306,14 +306,12 @@ def _counts_from_rows(inst: Instance, rows) -> "tuple[np.ndarray, int]":
     return counts, unsound
 
 
-def sample_gpap(inst: Instance, n: int, seed: int, config, device="cuda"):
+def sample_gpap(inst: Instance, n: int, seed: int, config, device=0):
     """-> (counts, unsound, n_emitted, wall_s). Raw formula: no unit closure / ELS, so the
     measurement is of the sampler and not of a preprocessing pass."""
-    import torch
-
     from gpap.sampling.sampler import GPUSampler
     t0 = time.perf_counter()
-    smp = GPUSampler.from_clauses(inst.nv, inst.clauses, torch.device(device),
+    smp = GPUSampler.from_clauses(inst.nv, inst.clauses, device,
                                   support=[v - 1 for v in inst.support], seed=seed, k_cap=8192)
     bits, cols = smp.sample_bits(n, config=config, max_chunks=4000)
     dt = time.perf_counter() - t0
@@ -326,7 +324,7 @@ def sample_gpap(inst: Instance, n: int, seed: int, config, device="cuda"):
 
 
 def sample_pipeline(inst: Instance, path, n: int, seed: int, portfolio_name: str,
-                    allow_soft: bool, device="cuda"):
+                    allow_soft: bool, device=0):
     """-> (counts, unsound, n_emitted, wall_s), through the FULL shipped pipeline.
 
     Unlike sample_gpap (which drives one config directly) this is `sample_file` exactly as the CLI
@@ -334,14 +332,12 @@ def sample_pipeline(inst: Instance, path, n: int, seed: int, portfolio_name: str
     over a portfolio, and the GPU bit-projection output path. It answers the question that
     actually matters to a user — "is the tool, as shipped and with its defaults, uniform?" — which
     per-config numbers cannot, because the bandit chooses the config at runtime."""
-    import torch
-
     from gpap.sampling.pipeline import portfolio as _portfolio
     from gpap.sampling.pipeline import sample_file
     t0 = time.perf_counter()
     # Ask for `n`, the size every other arm is scored at: TV shrinks like sqrt(|S|/n), so a
     # short arm reads as a skewed one. Sample size is not a free knob in a TV comparison.
-    info = sample_file(path, torch.device(device), n_time=n, out_cap=n, seed=seed,
+    info = sample_file(path, device, n_time=n, out_cap=n, seed=seed,
                        configs=_portfolio(portfolio_name, allow_soft=allow_soft),
                        n_cov=0, time_limit=120.0)
     dt = time.perf_counter() - t0
@@ -503,7 +499,7 @@ def main(argv=None):
                          "broken and no verdict here means anything); values > 0 measure the "
                          "test's POWER against a real skew of that size at this n, which is what "
                          "makes an 'ok' interpretable. Pass --controls with no values to disable")
-    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--device", type=int, default=0, help="gpap device number")
     ap.add_argument("--alpha", type=float, default=1e-3,
                     help="per-instance significance for the SKEW flag. The default keeps the "
                          "family-wise error near 5%% over ~50 instances (Bonferroni)")

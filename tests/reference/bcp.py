@@ -61,5 +61,5 @@ def ref_bcp(clauses: list, decisions: list[int]) -> tuple[bool, frozenset]:
 
 
 def assigned_set(assignment_row) -> frozenset:
-    """Engine (2N,) int8 assignment row -> set of TRUE lit indices (torch or numpy)."""
+    """Engine (2N,) int8 assignment row -> set of TRUE lit indices."""
     return frozenset(i for i, v in enumerate(assignment_row.tolist()) if v == 1)

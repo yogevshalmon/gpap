@@ -170,18 +170,12 @@ def _check_input(args):
 
 
 def _require_engine(args):
-    """The two preconditions every GPU subcommand shares -> (device,). On the opencl backend the
-    engine takes host arrays, so torch's tensors stay on the CPU there unless `--device` names a
-    GPU: an engine on another device must not also load a CUDA GPU torch happens to see
-    (`AssumptionChecker`'s default is the same rule)."""
-    import torch
-
-    from gpap.engine import core_available
+    """The two preconditions every GPU subcommand shares -> the device number: a built libgpap
+    of the bindings' version, and that device on the backend $GPAP_BACKEND names."""
+    from gpap.engine import _core, core_available
     from gpap.engine._core import LibraryVersionError
-    opencl = os.environ.get("GPAP_BACKEND") == "opencl"
-    if not torch.cuda.is_available() and not opencl:
-        raise SystemExit("this command requires a CUDA GPU — there is no CPU execution path — "
-                         "or GPAP_BACKEND=opencl and an OpenCL device. See `gpap info`.")
+    from gpap.engine.device import resolve_device
+    device = resolve_device(args.device)
     try:
         built = core_available()
     except LibraryVersionError as e:          # built from other sources: say how to fix it
@@ -189,9 +183,17 @@ def _require_engine(args):
     if not built:
         raise SystemExit("the engine core (libgpap) is not built. Run scripts/build_core.sh, "
                          "then `gpap info` to confirm.")
-    if args.device:
-        return torch.device(args.device)
-    return torch.device("cuda" if torch.cuda.is_available() and not opencl else "cpu")
+    backend, n = _core.backend(), _core.device_count()
+    if n == 0:
+        alt = ("; GPAP_BACKEND=opencl runs mining and checking on an OpenCL device"
+               if backend == "cuda" else "")
+        raise SystemExit(f"this command needs a GPU and the {backend} backend sees none "
+                         f"({_core.last_error()}); there is no CPU execution path{alt}. "
+                         f"See `gpap info`.")
+    if device >= n:
+        raise SystemExit(f"--device {device}: the {backend} backend has {n} device(s), "
+                         f"numbered from 0. See `gpap info`.")
+    return device
 
 
 def _require_sampling_backend():
@@ -635,8 +637,8 @@ def _cmd_bench(args):
         argv += ["--resume"]
     if args.tag:
         argv += ["--tag", args.tag]
-    if args.device:
-        argv += ["--device", args.device]
+    if args.device is not None:
+        argv += ["--device", str(args.device)]
     if args.output:
         argv += ["--output", args.output]
     benchmark.main(argv)
@@ -740,48 +742,41 @@ def _print_memory_limit(device: int) -> None:
         print(f"memory limit: unavailable ({e})")
 
 
-def _cmd_info(args):
-    # Report a missing torch as a finding, not a traceback: `reproduce.sh check` runs this first
-    # on machines (the artifact VM) that only regenerate the tables and never install it.
+def _print_devices() -> None:
+    """The devices of the backend $GPAP_BACKEND names, as libgpap sees them: the numbers
+    `--device` takes."""
     try:
-        import torch
-    except ImportError:
-        print("torch: not installed — the engine CANNOT run (it needs torch and an NVIDIA GPU)")
-        _print_abc_status()
-        return
-    print(f"torch {torch.__version__}  (CUDA {torch.version.cuda})")
-    if not torch.cuda.is_available():
-        if os.environ.get("GPAP_BACKEND") == "opencl":
-            print("device: no CUDA GPU — the engine runs on the opencl backend (below): mining "
-                  "and checking, no sampling")
-        else:
-            print("device: CPU (no CUDA) — the cuda backend CANNOT run (no CPU path); "
-                  "GPAP_BACKEND=opencl runs mining and checking on an OpenCL device")
-        _print_backend_status()
-        if os.environ.get("GPAP_BACKEND") == "opencl":
-            _print_queue_clock()
-            _print_memory_limit(0)
-        _print_abc_status()
-        return
-    dev = torch.device("cuda")
-    props = torch.cuda.get_device_properties(dev)
-    free, total = torch.cuda.mem_get_info(dev)
-    # On opencl the engine runs on the "GPU backend" line's device, which may be another
-    # vendor's, and torch's tensors stay on the CPU (_require_engine): this GPU is not THE device.
-    opencl = os.environ.get("GPAP_BACKEND") == "opencl"
-    label = "CUDA GPU (not the engine's: see GPU backend below)" if opencl else "device"
-    print(f"{label}: {props.name}  {total/1e9:.1f} GB ({free/1e9:.1f} GB free)  "
-          f"SM {props.major}.{props.minor} x{props.multi_processor_count}")
-    # A capped budget changes K on memory-bound formulas, so it belongs beside the device, not
-    # in a log line somebody has to go looking for.
+        from gpap.engine import _core
+        from gpap.engine.device import device_info
+        backend, n = _core.backend(), _core.device_count()
+        if n == 0:
+            alt = ("; GPAP_BACKEND=opencl runs mining and checking on an OpenCL device"
+                   if backend == "cuda" else "")
+            print(f"device: none on the {backend} backend ({_core.last_error()}) — the engine "
+                  f"CANNOT run here (no CPU path){alt}")
+            return
+        for d in range(n):
+            i = device_info(d)
+            free = f" ({i['free'] / 1e9:.1f} GB free)" if i["free"] else ""
+            units = (f"SM {i['capability']} x{i['compute_units']}" if i["capability"]
+                     else f"{i['compute_units']} compute units")
+            print(f"device {d}: {i['name']}  {i['total'] / 1e9:.1f} GB{free}  {units}  "
+                  f"({backend})")
+    except Exception as e:  # noqa: BLE001 — a status line, never fatal
+        print(f"device: unavailable ({e})")
+
+
+def _print_vram_cap() -> None:
+    """A capped budget changes K on memory-bound formulas, so it belongs beside the device, not
+    in a log line somebody has to go looking for."""
     try:
+        from gpap.engine import _core
         from gpap.engine.calibrate import gpu_mem_available, vram_budget_cap
         cap = vram_budget_cap()
         if cap:
-            got = gpu_mem_available(dev)
-            from gpap.engine import _core
+            got = gpu_mem_available(0)
             # Under a memory limit the budget can stop below the cap for that reason, not the card.
-            limited = _core.mem_limit(dev.index or 0) > 0
+            limited = _core.mem_limit(0) > 0
             binds = ("the cap binds" if got >= cap else
                      "the memory limit or the card binds — the cap is inert here" if limited else
                      "the CARD binds — the cap is inert here")
@@ -789,19 +784,31 @@ def _cmd_info(args):
                   f"(engine sizes K against {got/1e9:.1f} GB; {binds})")
     except Exception as e:  # noqa: BLE001 — provenance, never fatal
         print(f"VRAM budget: unavailable ({e})")
-    _print_memory_limit(dev.index or 0)
+
+
+def _cmd_info(args):
+    """The library, the devices it sees, what bounds the batch, and the tools beside it. A
+    machine without a built libgpap (the artifact VM, which only regenerates the tables) gets
+    the way to build it and the rest, never a traceback."""
+    from gpap.engine import _core
     try:
-        from gpap.engine import _core
-        if _core.available():
+        built = _core.available()
+    except Exception as e:  # noqa: BLE001 — a library of another version: say so, go on
+        built = False
+        print(f"engine core: {e}")
+    else:
+        if built:
             path = next(p for p in _core._candidates() if p.exists())
             print(f"engine core: libgpap {_core.version()}  ({path})")
         else:
             print("engine core: NOT BUILT — the engine cannot run.\n"
                   "             build it with:  scripts/build_core.sh")
-    except Exception as e:  # noqa: BLE001
-        print(f"engine core: unavailable ({e})")
-    _print_backend_status()
-    _print_queue_clock()
+    if built:
+        _print_devices()
+        _print_vram_cap()
+        _print_memory_limit(0)
+        _print_backend_status()
+        _print_queue_clock()
     try:
         from gpap.engine._triton import kernel_available
         ok = kernel_available()
@@ -902,7 +909,9 @@ def main(argv=None):
                         "Off by default: it is a self-test, not part of sampling (a row is only "
                         "counted when it is fully assigned with no clause emptied). Its wall is "
                         "excluded from every rate, and it grows with the formula")
-    s.add_argument("--device", default=None)
+    s.add_argument("--device", type=_NONNEG_INT, default=None,
+                    help="device number of the backend GPAP_BACKEND names (default 0; "
+                         "`gpap info` lists them)")
     _add_mem_limit(s)
     s.add_argument("--k-cap", type=_k_cap_arg, default="auto",
                    help="ceiling on the per-chunk batch K. 'auto' (default) is the library's "
@@ -996,7 +1005,9 @@ def main(argv=None):
     m.add_argument("--out-mined", default=None, help="write ONLY the mined clauses here")
     m.add_argument("--stats", default=None,
                    help="write the mining report JSON here (includes every mined clause)")
-    m.add_argument("--device", default=None)
+    m.add_argument("--device", type=_NONNEG_INT, default=None,
+                    help="device number of the backend GPAP_BACKEND names (default 0; "
+                         "`gpap info` lists them)")
     _add_mem_limit(m)
     m.add_argument("--seed", type=int, default=5, help="(circuit input) unroll/target seed")
     m.add_argument("--cycles", type=_POS_INT, default=25,
@@ -1043,7 +1054,9 @@ def main(argv=None):
                         "success on tight/deep circuits, but it BIASES the distribution "
                         "(Barbarik rejects it on 64 of 65 circuits) — opt in only when throughput matters and "
                         "uniformity does not")
-    b.add_argument("--device", default=None)
+    b.add_argument("--device", type=_NONNEG_INT, default=None,
+                    help="device number of the backend GPAP_BACKEND names (default 0; "
+                         "`gpap info` lists them)")
     b.add_argument("--output", default=None)
     b.add_argument("--cycles", type=_POS_INT, default=25,
                    help="unroll depth (circuit inputs; combinational AIGs clamp to 1)")

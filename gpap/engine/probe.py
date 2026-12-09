@@ -22,9 +22,9 @@ import time
 from dataclasses import dataclass, field
 
 import numpy as np
-import torch
 
 from gpap.engine import _core
+from gpap.engine.device import resolve_device
 
 
 @dataclass
@@ -118,26 +118,23 @@ class LiteralProbe:
     """BCP-probe combinations of literals against one formula, on the GPU (CUDA + libgpap). The
     engine is built once and reused; its post-units-flush state is every sweep's baseline."""
 
-    def __init__(self, num_vars: int, clauses: list, device: "torch.device | None" = None,
+    def __init__(self, num_vars: int, clauses: list, device: int | None = None,
                  *, mode: str | None = None):
-        """`mode` pins the propagate kernel; the default leaves it to the CORE: a sweep on the
-        queue runs WAVE, one in chunks takes the dispatch rule's (docs/ENGINE.md §6b)."""
+        """`device` is a device number of the backend $GPAP_BACKEND names (None is 0). `mode`
+        pins the propagate kernel; the default leaves it to the CORE: a sweep on the queue runs
+        WAVE, one in chunks takes the dispatch rule's (docs/ENGINE.md §6b)."""
         self._init(_core.Formula.from_clauses(num_vars, clauses), device, mode)
 
     @classmethod
-    def from_file(cls, cnf_file: str, device: "torch.device | None" = None,
+    def from_file(cls, cnf_file: str, device: int | None = None,
                   *, mode: str | None = None) -> "LiteralProbe":
         self = cls.__new__(cls)
         self._init(_core.Formula.from_file(cnf_file), device, mode)
         return self
 
     def _init(self, formula, device, mode) -> None:
-        if (device is not None and getattr(device, "type", "cuda") != "cuda"
-                and _core.backend() == "cuda"):
-            raise RuntimeError("LiteralProbe requires CUDA on the cuda backend (the engine is "
-                               "GPU-only); GPAP_BACKEND=opencl runs on an OpenCL device")
         self._formula = formula
-        self._engine = _core.Engine(formula, mode=mode)
+        self._engine = _core.Engine(formula, device=resolve_device(device), mode=mode)
         self._num_vars = int(formula.info.num_vars)
         self._refresh()
 

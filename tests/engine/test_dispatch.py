@@ -21,9 +21,9 @@ def _no_kernel_override(monkeypatch):
 
 
 def _engine(mode=None, nv=6):
-    f = CnfFormula(DEV)
+    f = CnfFormula()
     f.init_formula(nv, [[1, 2], [-1, 3], [-2, -3], [4, 5], [-4, 6], [-5, -6]])
-    return BCPEngine(f, mode=mode)
+    return BCPEngine(f, device=DEV, mode=mode)
 
 
 @pytest.mark.cuda_only          # the small-formula rule needs the device's resident warps

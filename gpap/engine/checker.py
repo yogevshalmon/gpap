@@ -2,17 +2,15 @@
 point 1 (K independent assumption sets, one BCP fixpoint each, one launch), fronted by an API that
 asks for nothing but the sets. The chunk loop lives in the CORE (`gpap_check_sets`,
 cpp/src/check.cpp), so validation, chunk sizing and padding are defined once; this module marshals
-— flatten, raise a ValueError before any GPU work, return torch tensors in INPUT ORDER.
+— flatten, raise a ValueError before any GPU work, return numpy arrays in INPUT ORDER.
 """
 import os
 
 import numpy as np
-import torch
 
-from gpap.engine import _core
 from gpap.engine.formula import CnfFormula, ext_assumptions
 from gpap.engine.bcp_engine import BCPEngine
-from gpap.engine.calibrate import gpu_mem_available
+from gpap.engine.device import resolve_device
 
 
 def _host_available_bytes() -> int:
@@ -56,15 +54,12 @@ class AssumptionChecker:
         r["conflict"]            # (n,) bool — did this set falsify a clause?
 
     The formula may be replaced after construction; the engine is built on first use and reused.
+    `device` is a device number of the backend $GPAP_BACKEND names (None is 0).
     """
 
-    def __init__(self, cnf_file: "str | None" = None, device: "torch.device | None" = None):
-        if device is None:
-            # The opencl backend takes host arrays, so its results live on the CPU even where
-            # torch sees a CUDA GPU (the CLI's default, `cli._require_engine`, is the same rule).
-            device = torch.device("cuda" if _core.backend() == "cuda" else "cpu")
-        self._device = device
-        self._formula = CnfFormula(device)
+    def __init__(self, cnf_file: "str | None" = None, device: "int | None" = None):
+        self._device = resolve_device(device)
+        self._formula = CnfFormula()
         self._engine: BCPEngine | None = None
         self._engine_key = None
         if cnf_file is not None:
@@ -72,7 +67,7 @@ class AssumptionChecker:
 
     @classmethod
     def from_clauses(cls, num_vars: int, clauses: list,
-                     device: "torch.device | None" = None) -> "AssumptionChecker":
+                     device: "int | None" = None) -> "AssumptionChecker":
         """Build straight from a clause list (DIMACS literals), as the C++ face does."""
         ck = cls(device=device)
         ck._formula.init_formula(int(num_vars), clauses)
@@ -83,7 +78,7 @@ class AssumptionChecker:
         return self._formula
 
     @property
-    def device(self) -> torch.device:
+    def device(self) -> int:
         return self._device
 
     @property
@@ -92,13 +87,13 @@ class AssumptionChecker:
         occurrence CSR and re-run the unit flush), keyed on the formula's core handle."""
         key = id(self._formula.core)
         if self._engine is None or self._engine_key != key:
-            self._engine = BCPEngine(self._formula)
+            self._engine = BCPEngine(self._formula, device=self._device)
             self._engine_key = key
         return self._engine
 
     def chunk_size(self, n_sets: int, max_lits: int = 1) -> int:
         """Assumption sets one launch can hold — the K the caller never has to name. A binding of
-        the core's `gpap_check_chunk_size`: per-row state plus the (K, L) int32 decision tensor
+        the core's `gpap_check_chunk_size`: per-row state plus the (K, L) int32 decision matrix
         only this entry point allocates, read against LIVE free memory and bounded by the
         sampler's cap (an over-large chunk spills to host RAM silently)."""
         return self.engine.check_chunk_size(n_sets, max_lits)
@@ -121,58 +116,39 @@ class AssumptionChecker:
         """
         n = len(assumptions)
         M, nv = self._formula.num_clauses, self._formula.num_vars
-        dev = self._device
         # Refuse a result that cannot fit BEFORE any GPU work: chunking cannot shrink the
         # caller's own (n, ·) request.
         result_bytes = (2 * nv if assignments else 0) + (4 * M if sat_count else 0)
         if n and result_bytes:
             self._check_result_fits(n, result_bytes, assignments, sat_count)
         if n == 0:                     # nothing to check: no engine, no launch, right shapes
-            out = {"conflict": torch.zeros(0, dtype=torch.bool, device=dev),
-                   "num_propagated": torch.zeros(0, dtype=torch.int32, device=dev)}
+            out = {"conflict": np.zeros(0, dtype=bool),
+                   "num_propagated": np.zeros(0, dtype=np.int32)}
             if assignments:
-                out["assignment"] = torch.zeros((0, 2 * nv), dtype=torch.int8, device=dev)
+                out["assignment"] = np.zeros((0, 2 * nv), dtype=np.int8)
             if sat_count:
-                out["sat_count"] = torch.zeros((0, M), dtype=torch.int32, device=dev)
+                out["sat_count"] = np.zeros((0, M), dtype=np.int32)
             return out
 
-        flat, lens, off = _flatten(assumptions, nv)
-        # Allocate the big DEVICE results BEFORE sizing the chunks, so `chunk_size`'s live
-        # free-memory read excludes them; otherwise both budgets claim the same VRAM.
-        dev_assign = (torch.zeros((n, 2 * nv), dtype=torch.int8, device=dev)
-                      if assignments else None)
-        dev_sat = torch.zeros((n, M), dtype=torch.int32, device=dev) if sat_count else None
-        # A call that reads row state runs the chunks this face sizes, after the allocations
-        # above, from the GLOBAL longest set (a chunk's matrix is sized by its own longest, so
-        # budgeting for the worst only over-reserves). A flags-only call allocates nothing and
-        # pins nothing, as the C++ face's does not: the core sizes its queue, or the same chunks.
-        step = self.chunk_size(n, int(lens.max())) if (assignments or sat_count) else 0
+        flat, _lens, off = _flatten(assumptions, nv)
+        # The core sizes the chunks, or its queue for a flags-only call, as for the C++ face:
+        # the results are host arrays, so nothing on the device competes with the rows.
         conflict, prop, assign, sat = self.engine.check_sets(
-            flat, off, chunk=step, assignments=assignments, sat_count=sat_count)
-        out = {"conflict": torch.from_numpy(conflict).to(dev),
-               "num_propagated": torch.from_numpy(prop).to(dev)}
+            flat, off, assignments=assignments, sat_count=sat_count)
+        out = {"conflict": conflict, "num_propagated": prop}
         if assignments:
-            dev_assign.copy_(torch.from_numpy(assign))
-            out["assignment"] = dev_assign
+            out["assignment"] = assign
         if sat_count:
-            dev_sat.copy_(torch.from_numpy(sat))
-            out["sat_count"] = dev_sat
+            out["sat_count"] = sat
         return out
 
     def _result_budget(self) -> int:
-        """Bytes the result arrays may take where they live: torch's device. On the cuda backend
-        that is the engine's own device: four fifths of its default budget, since the results
-        are allocated before the engine sizes its rows, which need the rest (GitHub issue 75);
-        on opencl the engine runs elsewhere, so a CUDA device is asked through torch and the CPU
-        through the host's available memory, at 0.8 of either."""
-        if _core.backend() == "cuda":
-            return gpu_mem_available(self._device, 0.8)
-        if self._device.type == "cuda":
-            return int(torch.cuda.mem_get_info(self._device)[0] * 0.8)
+        """Bytes the result arrays may take: four fifths of the memory the host can still give,
+        the rest left to everything else. They are host arrays on every backend."""
         return int(_host_available_bytes() * 0.8)
 
     def _check_result_fits(self, n: int, row_bytes: int, assignments: bool, sat_count: bool):
-        """Refuse a request whose RESULT cannot fit on the device, before spending GPU time:
+        """Refuse a request whose RESULT cannot fit in host memory, before spending GPU time:
         chunking bounds the work but not the (n, 2N) / (n, M) arrays the caller asked for."""
         want = n * row_bytes
         budget = self._result_budget()
@@ -182,6 +158,6 @@ class AssumptionChecker:
                                            ("sat_count", sat_count)) if on)
         raise MemoryError(
             f"{asked} for {n:,} assumption sets needs {want / 2**30:.1f} GiB, but only "
-            f"{budget / 2**30:.1f} GiB is available on {self._device}. Check the sets in "
+            f"{budget / 2**30:.1f} GiB of host memory is available. Check the sets in "
             f"batches, or drop the flag — 'conflict' and 'num_propagated' are ~5 bytes/set and "
             f"scale to any number of sets.")

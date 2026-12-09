@@ -109,7 +109,6 @@ def _gpap_solutions(input_file, num_solutions, ind_var_list, seed, device, confi
     Certifying only "batch" would leave open whether an Accept survives the correlation; certifying
     only "iid" would certify something the user never receives. Run both.
     """
-    import torch
     from pysat.formula import CNF
 
     from gpap.sampling.sampler import GPUSampler
@@ -119,7 +118,7 @@ def _gpap_solutions(input_file, num_solutions, ind_var_list, seed, device, confi
     rv, B, la = config
     if B is None:                              # "bsup": one decision round over the whole support
         B = max(1, len(ind_var_list))
-    smp = GPUSampler.from_clauses(cnf.nv, cnf.clauses, torch.device(device), support=sup0,
+    smp = GPUSampler.from_clauses(cnf.nv, cnf.clauses, device, support=sup0,
                                   seed=seed, k_cap=k_cap)
     # ONE DEADLINE FOR THE WHOLE ORDER, and the ONLY bound: `max_chunks=None`, so nothing ends an
     # order before the budget we mean to give. Per CALL it would not be a per-order budget at all
@@ -196,11 +195,9 @@ def _pipeline_solutions(input_file, num_solutions, ind_var_list, seed, device, p
     pipeline does). Costs ~72 full pipeline invocations per instance, mining budget included —
     run it on a subset, not the whole suite.
     """
-    import torch
-
     from gpap.sampling.pipeline import portfolio, sample_file
 
-    info = sample_file(input_file, torch.device(device), n_time=num_solutions,
+    info = sample_file(input_file, device, n_time=num_solutions,
                        out_cap=num_solutions, seed=seed, k_cap=k_cap,
                        time_limit=order_seconds, configs=portfolio(portfolio_name))
     bits, cols = info.get("samples"), info.get("cols") or []
@@ -395,9 +392,9 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--max", type=int, default=sys.maxsize,
                     help="cap on total samples (capping ends the test WITHOUT a verdict)")
-    ap.add_argument("--device", default="cuda",
-                    help="gpap device. The engine is CUDA-only since the packed-kernel refactor; "
-                         "there is no CPU path any more")
+    ap.add_argument("--device", type=int, default=0,
+                    help="gpap device number (sampling runs on the cuda backend; there is no "
+                         "CPU path)")
     ap.add_argument("--config", default="b8", choices=list(CONFIGS),
                     help="gpap sampling config under test (bsup = B set to |sampling set|)")
     ap.add_argument("--portfolio", default="circuit",

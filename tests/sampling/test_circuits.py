@@ -4,8 +4,8 @@ Soundness against the original clauses, same-seed determinism, kernel fixpoints 
 reference BCP, ELS reconstruction, n_time delivery, and the distinct fraction. `slow` marks the
 deep c25 unroll.
 """
+import numpy as np
 import pytest
-import torch
 
 from gpap.engine import BCPEngine, CnfFormula
 from gpap.sampling.sampler import GPUSampler, _satisfies
@@ -93,22 +93,22 @@ def test_circuit_kernel_matches_reference(circuit_cnfs, name):
     nv, clauses, _ = _inst(circuit_cnfs, name)
     rng = random.Random(3)
     K = 24
-    f = CnfFormula(DEV)
+    f = CnfFormula()
     f.init_formula(nv, clauses)
-    eng = BCPEngine(f)
+    eng = BCPEngine(f, device=DEV)
     eng.reset(K)
-    asg = eng.assignment.cpu()
-    dec = torch.full((K, 8), -1, dtype=torch.int32)
+    asg = eng.assignment
+    dec = np.full((K, 8), -1, dtype=np.int32)
     for k in range(K):
         free = [v for v in range(nv) if asg[k, 2 * v] == 0 and asg[k, 2 * v + 1] == 0]
         for j, v in enumerate(rng.sample(free, min(8, len(free)))):
             dec[k, j] = 2 * v + rng.randint(0, 1)
-    eng.apply_and_propagate(dec.to(DEV))
+    eng.apply_and_propagate(dec)
     for k in range(K):
         conf, ref_asg = ref_bcp(clauses, [int(x) for x in dec[k].tolist() if x >= 0])
         assert bool(eng.conflict[k].item()) == conf
         if not conf:
-            assert assigned_set(eng.assignment[k].cpu()) == ref_asg
+            assert assigned_set(eng.assignment[k]) == ref_asg
 
 
 # --------------------------------------------------------------------------- reconstruction

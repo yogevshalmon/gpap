@@ -208,7 +208,8 @@ def _build_argparser():
     ap.add_argument("--glob", default="benchmarks/sampling/*.cnf",
                     help="instances: DIMACS .cnf and/or circuits (.bench/.aig/.aag, converted "
                          "first with the encoder flags below)")
-    ap.add_argument("--device", default=None)
+    ap.add_argument("--device", type=int, default=None,
+                    help="device number of the backend GPAP_BACKEND names (default 0)")
     ap.add_argument("--cmsgen", default=None,
                     help="path to a cmsgen binary (enables the comparison). Prefer one built by "
                          "scripts/build_cmsgen.sh: its --nowrite makes the emission-free "
@@ -369,13 +370,12 @@ def _dimacs_header(path):
 
 def main(argv=None):
     import numpy as np
-    import torch
+    from gpap.engine.device import resolve_device
     from gpap.sampling.pipeline import soft_warning, describe_portfolio, portfolio as _portfolio, sample_file
 
     ap = _build_argparser()
     args = ap.parse_args(argv)
-    device = (torch.device(args.device) if args.device
-              else torch.device("cuda" if torch.cuda.is_available() else "cpu"))
+    device = resolve_device(args.device)
     files = sorted(glob.glob(args.glob))
     if not files:
         print(f"[warn] no instances matched {args.glob!r} — nothing to run "
@@ -438,7 +438,7 @@ def main(argv=None):
         if not args.output:
             return
         os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
-        payload = {"schema": SCHEMA, "device": str(device), "tag": args.tag,
+        payload = {"schema": SCHEMA, "device": device, "tag": args.tag,
                    "gpu": _gpu_info(device), "cpu": _cpu_info(), "args": vars(args),
                    "encoders": [enc_key(e, o) for e, o in specs],
                    "cmsgen_patched": cms_patched, "results": results}
@@ -545,16 +545,18 @@ def _cpu_info():
     return info
 
 
-def _gpu_info(device):
-    import torch
-    if device.type != "cuda":
-        return {"name": "cpu"}
-    p = torch.cuda.get_device_properties(device)
-    free, total = torch.cuda.mem_get_info(device)
-    return {"name": p.name, "total_gb": round(p.total_memory / 1e9, 2),
-            "free_gb": round(free / 1e9, 2), "sms": p.multi_processor_count,
-            "capability": f"{p.major}.{p.minor}", "torch": torch.__version__,
-            "cuda": torch.version.cuda}
+def _gpu_info(device=None):
+    """The device a run used, as libgpap sees it (`gpap.engine.device_info`), or "none" where it
+    sees none: provenance never stops a run that wrote rows without a device (all skipped)."""
+    from gpap.engine.device import device_info
+    try:
+        i = device_info(device)
+    except Exception:  # noqa: BLE001 — no device, or no library
+        return {"name": "none"}
+    return {"name": i["name"], "backend": i["backend"], "device": i["device"],
+            "total_gb": round(i["total"] / 1e9, 2),
+            "free_gb": round(i["free"] / 1e9, 2) if i["free"] else None,
+            "sms": i["compute_units"], "capability": i["capability"]}
 
 
 # The quality-pass metrics, computed OFF the throughput timing path (the timed run is

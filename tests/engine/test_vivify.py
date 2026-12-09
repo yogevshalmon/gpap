@@ -31,7 +31,6 @@ import random
 
 import numpy as np
 import pytest
-import torch
 
 from gpap.engine import BCPEngine, CnfFormula, VivifyStats, _core
 from tests.reference.vivify import ref_prefix, ref_walk
@@ -654,11 +653,8 @@ def test_an_unpinned_call_reports_its_work_as_the_bound():
 # ------------------------------------------------- the public Python face
 
 def _public_engine(nv, clauses, mode=None):
-    """A `BCPEngine`, the public Python face, on the backend the suite runs on: its formula's
-    torch device is CUDA on the cuda backend and the CPU on opencl, which takes host arrays
-    (tests/conftest.py tells the backends apart the same way)."""
-    device = torch.device("cpu" if os.environ.get("GPAP_BACKEND") == "opencl" else "cuda")
-    formula = CnfFormula(device)
+    """A `BCPEngine`, the public Python face, on device 0 of the backend the suite runs on."""
+    formula = CnfFormula()
     formula.init_formula(nv, clauses)
     return BCPEngine(formula, mode=mode)
 

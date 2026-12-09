@@ -18,11 +18,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install (CPU torch + dev extras)
+      - name: Install (dev extras)
         run: |
           python -m pip install --upgrade pip
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev]"
+      - name: No torch was installed
+        # gpap, its tests and eval/ never import torch (GitHub issue 107); a dependency that
+        # brought it back would show here first.
+        run: python -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('torch') is not None)"
       - name: Ruff (lint)
         run: ruff check gpap tests scripts eval cpp examples docs/assets/tools
       - name: CPU smoke suite (GPU tests auto-skip off-CUDA)
@@ -43,9 +46,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install triton (the kernel compiler; build-time only)
-        # triton ONLY — deliberately no torch. The AOT path must not need it: triton's NVIDIA
-        # backend reports itself inactive unless torch is installed AND a GPU is present, so a
-        # runner could never satisfy it anyway. This job is what keeps that true.
+        # triton ONLY. The AOT path must not need torch, which gpap does not install: triton's
+        # NVIDIA backend reports itself inactive unless torch is installed AND a GPU is present,
+        # so the build names the arch instead (cuda_device.py asks the driver where there is one).
         # The version comes from the artifact's lock: a newer triton is where a silent
         # miscompile would come from, so CI builds with the one the published rows were built with.
         run: |
@@ -77,11 +80,9 @@ jobs:
             echo "libgpap links libcuda: it would not load without the NVIDIA driver"; exit 1
           fi
           echo "libgpap and every example build from a clean checkout"
-      - name: Install CPU torch, the dev extras and an OpenCL runtime on the CPU (PoCL)
-        # After the build, so the steps above still prove it needs no torch.
+      - name: Install the dev extras and an OpenCL runtime on the CPU (PoCL)
         shell: bash        # pipefail: a failing `env` must not hand GITHUB_ENV nothing
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev]"
           scripts/setup_opencl.sh cpu
           scripts/setup_opencl.sh env | sed -e 's/^export //' -e 's/"//g' >> "$GITHUB_ENV"

@@ -4,19 +4,60 @@ Literals are DIMACS (`+v` / `-v`, 1-based) unless a name says "index" (the engin
 encoding, `tests.reference.bcp.lit_idx`).
 """
 import contextlib
+import ctypes
 import os
 import subprocess
 from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
 
 from tests.conftest import REPO_ROOT
 from tests.reference.bcp import lit_idx, ref_bcp
 
-#: Every engine test runs on the GPU; `gpu`-marked tests are skipped without one (conftest.py).
-DEV = torch.device("cuda")
+#: The device number every engine test runs on, of the backend $GPAP_BACKEND names; tests that
+#: need one are skipped without it (conftest.py).
+DEV = 0
+
+
+# ---------------------------------------------------------------- memory the test owns on CUDA
+
+@contextlib.contextmanager
+def cuda_alloc(nbytes: int):
+    """`nbytes` of CUDA device memory on device 0 that the TEST owns, allocated through the
+    driver library in the device's primary context, the one libgpap uses; yields its address
+    and frees it after the block. GPAP's ledger does not count it: to the engine it is another
+    program's memory, or a caller's own (the `_dev` entry points read such a pointer)."""
+    cu = ctypes.CDLL(os.environ.get("GPAP_CUDA_LIB") or "libcuda.so.1")
+    cu.cuMemAlloc_v2.argtypes = [ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t]
+    cu.cuMemFree_v2.argtypes = [ctypes.c_uint64]
+    dev, ctx, ptr = ctypes.c_int(), ctypes.c_void_p(), ctypes.c_uint64()
+    assert cu.cuInit(0) == 0 and cu.cuDeviceGet(ctypes.byref(dev), 0) == 0
+    assert cu.cuDevicePrimaryCtxRetain(ctypes.byref(ctx), dev) == 0
+    try:
+        assert cu.cuCtxSetCurrent(ctx) == 0
+        rc = cu.cuMemAlloc_v2(ctypes.byref(ptr), max(int(nbytes), 1))
+        assert rc == 0, f"cuMemAlloc of {nbytes:,} bytes failed ({rc})"
+        try:
+            yield ptr.value
+        finally:
+            cu.cuMemFree_v2(ptr.value)
+    finally:
+        cu.cuDevicePrimaryCtxRelease(dev)
+
+
+@contextlib.contextmanager
+def on_cuda(arr, offset: int = 0):
+    """`arr` as int32 in CUDA device memory the test owns, starting `offset` bytes past an
+    allocation's (256-byte aligned) start; yields its address, as a caller of
+    gpap_engine_apply_dev or _trajectory_dev would pass it."""
+    a = np.ascontiguousarray(arr, dtype=np.int32)
+    cu = ctypes.CDLL(os.environ.get("GPAP_CUDA_LIB") or "libcuda.so.1")
+    cu.cuMemcpyHtoD_v2.argtypes = [ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t]
+    with cuda_alloc(a.nbytes + offset) as base:
+        if a.nbytes:
+            assert cu.cuMemcpyHtoD_v2(base + offset, a.ctypes.data, a.nbytes) == 0
+        yield base + offset
 
 
 # ---------------------------------------------------------------- GPU backends

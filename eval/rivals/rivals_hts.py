@@ -113,7 +113,7 @@ def main():
                     help="models collected for the distinct-fraction readout "
                          "(off the timing path, but its Python reconstruction is "
                          "real wall — keep it small)")
-    ap.add_argument("--device", default=None)
+    ap.add_argument("--device", type=int, default=0, help="GPAP's device number")
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
                     help="per-run wall cap for the HTS subprocess (s), per batch size")
     ap.add_argument("--gpap-time-limit", type=float, default=60.0,
@@ -133,9 +133,7 @@ def main():
     args = ap.parse_args()
     if not os.path.isdir(os.path.join(args.hts, "src")):
         sys.exit(f"no HTS checkout at {args.hts} (see module docstring)")
-    import torch
-    device = (torch.device(args.device) if args.device
-              else torch.device("cuda" if torch.cuda.is_available() else "cpu"))
+    device = args.device
     steps, steps_src = resolve_steps("hts", args.steps)
     files = sorted(glob.glob(args.cnfs))
     bdesc = (", ".join(f"{b:,}" for b in args.batch) if args.batch

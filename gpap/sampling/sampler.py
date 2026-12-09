@@ -6,18 +6,17 @@ in one fused kernel launch (`engine.run_trajectory`, the C++ core `libgpap`; CUD
 conflicted trajectory is discarded; a fully-assigned conflict-free one is a guaranteed-valid
 model (every clause keeps a non-falsified literal), so no rounding or repair is needed.
 
-K is auto-sized to the GPU; `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, set in
-`gpap/__init__.py`, is what makes that K reachable.
+K is sized to the GPU by the core.
 """
 import contextlib
 
 import numpy as np
-import torch
 
 from gpap.engine import _core as _gcore
 from gpap.engine.formula import CnfFormula
 from gpap.engine.bcp_engine import BCPEngine
 from gpap.engine.calibrate import resolve_k_cap
+from gpap.engine.device import resolve_device
 
 
 # The core spells "no limit" as 0; here `None` does — a caller's 0 is a spent budget.
@@ -31,6 +30,13 @@ def _chunk_budget(v):
     if int(v) < 1:
         raise ValueError(f"max_chunks must be >= 1 (got {v}); pass None for no limit")
     return int(v)
+
+
+def _delivery_rng(seed) -> np.random.Generator:
+    """The delivery stream for `seed` (None is 0): a host generator, so the don't-care bits a
+    seed draws are the same on every device and backend."""
+    s = 0 if seed is None else int(seed)
+    return np.random.default_rng((s ^ 0x5EED_0117) & 0xFFFF_FFFF_FFFF_FFFF)
 
 
 def _time_budget(v):
@@ -47,20 +53,21 @@ class GPUSampler:
     def __init__(
         self,
         formula: CnfFormula,
-        device: torch.device,
+        device: "int | None" = None,
         *,
         k_cap: "int | str | None" = "auto",
         seed: int | None = None,
     ):
-        """`k_cap` bounds the per-chunk batch: "auto" (default) is the library's batch cap
+        """`device` is a device number of the backend $GPAP_BACKEND names (None is 0). `k_cap`
+        bounds the per-chunk batch: "auto" (default) is the library's batch cap
         `calibrate.default_k_cap`, an int is that cap verbatim (what a cross-GPU A/B needs), and
         None means no cap, leaving it to the analytic memory model."""
         self.formula = formula
-        self.device = device
+        self.device = device = resolve_device(device)
         self.k_cap = k_cap = resolve_k_cap(k_cap, device)
         self.N = formula.num_vars
         self.M = formula.num_clauses
-        self.engine = BCPEngine(formula)
+        self.engine = BCPEngine(formula, device=device)
         # K is charged per STATE clause (length >= 3): binaries are occ implication edges and
         # units live in the flush bitmap — neither costs per-row bytes (see gpap_row_bytes).
         self.M_state = self.engine.num_long
@@ -70,8 +77,7 @@ class GPUSampler:
         # drives DELIVERY (the don't-care bits the projection fill draws). Do not merge them:
         # delivery draws would shift later chunks' permutations, so `--out` would change which
         # models a run finds at the same --seed.
-        self._proj_gen = torch.Generator(device=device)
-        self._proj_gen.manual_seed((seed if seed is not None else 0) ^ 0x5EED_0117)
+        self._proj_gen = _delivery_rng(seed)
         self._seed = seed
         import random as _random
         self._pyrng = _random.Random(seed)
@@ -132,13 +138,13 @@ class GPUSampler:
             self.K = before if before is not None else 0
 
     @classmethod
-    def from_cnf_file(cls, path: str, device: torch.device, *, simplify: bool = False,
+    def from_cnf_file(cls, path: str, device: "int | None" = None, *, simplify: bool = False,
                       els: bool = False, **kw) -> "GPUSampler":
         """Build a sampler from a DIMACS file. `simplify=True` samples the unit-propagation
         -compacted formula (smaller M -> larger K), reconstructing original models at collection
         time; `els=True` also does equivalent-literal substitution and implies simplify."""
         if not (simplify or els):
-            formula = CnfFormula(device)
+            formula = CnfFormula()
             formula.parse_cnf_file(path)
             smp = cls(formula, device, **kw)
             smp.support = formula.support
@@ -148,12 +154,12 @@ class GPUSampler:
         return cls._from_simplified(nv, clauses, support, device, els=els, **kw)
 
     @classmethod
-    def from_clauses(cls, num_vars: int, clauses, device: torch.device, *,
+    def from_clauses(cls, num_vars: int, clauses, device: "int | None" = None, *,
                      simplify: bool = False, els: bool = False,
                      support: list | None = None, **kw) -> "GPUSampler":
         if simplify or els:
             return cls._from_simplified(num_vars, clauses, support, device, els=els, **kw)
-        formula = CnfFormula(device)
+        formula = CnfFormula()
         formula.init_formula(num_vars, clauses)
         smp = cls(formula, device, **kw)
         smp.support = support
@@ -161,14 +167,15 @@ class GPUSampler:
 
     @classmethod
     def _from_simplified(cls, nv: int, clauses: list, support: list | None,
-                         device: torch.device, *, els: bool = False, **kw) -> "GPUSampler":
+                         device: "int | None", *, els: bool = False,
+                         **kw) -> "GPUSampler":
         # `clauses` is read-only here and downstream: no deep copy (seconds/call on big unrolls).
         if els:
             res = simplify_cnf_els(nv, clauses, support)
             if res is None:
                 return cls._unsat_sampler(device, nv, support, **kw)
             nv2, cl2, sup2, recon = res
-            formula = CnfFormula(device)
+            formula = CnfFormula()
             formula.init_formula(nv2, cl2)
             smp = cls(formula, device, **kw)
             smp.support = sup2
@@ -178,7 +185,7 @@ class GPUSampler:
         if res is None:
             return cls._unsat_sampler(device, nv, support, **kw)
         nv2, cl2, sup2, old_of_new, forced, free_support = res
-        formula = CnfFormula(device)
+        formula = CnfFormula()
         formula.init_formula(nv2, cl2)
         smp = cls(formula, device, **kw)
         smp.support = sup2
@@ -188,22 +195,18 @@ class GPUSampler:
         return smp
 
     @classmethod
-    def _unsat_sampler(cls, device: torch.device, orig_nv: int = 1,
+    def _unsat_sampler(cls, device: "int | None", orig_nv: int = 1,
                        orig_support: list | None = None, **kw) -> "GPUSampler":
         """Stand-in sampler for a formula simplify proved UNSAT: emits nothing, forever. It still
         records the original shape (nv + support), because a caller asking for bit output needs
         the column list to get back a well-formed (0, S) matrix."""
-        formula = CnfFormula(device)
+        formula = CnfFormula()
         formula.init_formula(1, [[1], [-1]])
         smp = cls(formula, device, **kw)
         smp.support = []
         smp._recon = {"unsat": True, "orig_nv": orig_nv,
                       "orig_support": sorted(orig_support) if orig_support else []}
         return smp
-
-    def _sync(self):
-        if self.device.type == "cuda":
-            torch.cuda.synchronize()
 
     # reset+trajectory+selection, the bandit, the stop valves and the delivery/verify accounting
     # all live in cpp/src/sample.cpp (`gpap_sampler_*`), shared with the C++ face.
@@ -362,8 +365,7 @@ class GPUSampler:
             proj[:, plan_g] = raw[:n, :int(plan_g.sum())] ^ plan["flip"][plan_g]
         rm = plan["rgroup"] >= 0
         if plan["n_groups"] and rm.any() and n:
-            bits = torch.randint(0, 2, (n, plan["n_groups"]), generator=self._proj_gen,
-                                 dtype=torch.uint8, device=self.device).cpu().numpy()
+            bits = self._proj_gen.integers(0, 2, size=(n, plan["n_groups"]), dtype=np.uint8)
             proj[:, rm] = bits[:, plan["rgroup"][rm]] ^ plan["flip"][rm]
         return proj
 
@@ -381,7 +383,7 @@ class GPUSampler:
         (`_proj_gen`) and the host reconstruction fills (`_pyrng`) — so a run is deterministic
         from `seed`."""
         self._smp.reseed(seed)
-        self._proj_gen.manual_seed(seed ^ 0x5EED_0117)
+        self._proj_gen = _delivery_rng(seed)
         import random as _random
         self._pyrng = _random.Random(seed)
 
@@ -409,7 +411,6 @@ class GPUSampler:
         return self._fill_projection(raw, plan, take), plan["cols_1based"]
 
 
-    @torch.inference_mode()
     def sample(
         self,
         n_target: int,
@@ -500,7 +501,6 @@ class GPUSampler:
             self._smp.set_columns(self._gather_cols(pplan))
         keep_cap = -1 if keep_rows else (int(out_cap) if out_cap else 0)
 
-        self._sync()
         bcp_r0 = self.engine.launches
         bcp_o0 = self.engine.ops_total()
         bcp_p0 = self.engine.props_total()
@@ -512,7 +512,6 @@ class GPUSampler:
             min_measure_chunks=int(min_measure_chunks), keep_cap=keep_cap,
             grace_chunks=int(give_up_chunks),
             verify=bool(verify_sound), support_only=not complete)
-        self._sync()
         cbd = [self._smp.config_stats(i) for i in range(len(plan))]
 
         n_models, attempts, chunk = int(st.n_models), int(st.attempts), int(st.chunks)

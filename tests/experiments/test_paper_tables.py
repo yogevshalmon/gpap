@@ -1385,8 +1385,9 @@ def test_a_rival_that_found_a_handful_of_solutions_is_scored_and_disclosed(tmp_p
 def test_the_table_generators_import_without_torch_or_numpy():
     """The table generators import without torch, numpy, triton or matplotlib, so the tables can
     be regenerated on a CPU-only machine. They reach the soundness verdict through the
-    stdlib-only `gpap.verdict`, since anything under `gpap.sampling` imports torch. Checked in a
-    subprocess with those modules blocked, because this interpreter has them installed."""
+    stdlib-only `gpap.verdict`, since anything under `gpap.sampling` imports numpy and the engine.
+    Checked in a subprocess with those modules blocked, because this interpreter may have them
+    installed."""
     import subprocess
     import sys
 

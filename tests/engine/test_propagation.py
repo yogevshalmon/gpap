@@ -114,10 +114,10 @@ def test_fixpoint_with_repeated_literals_matches_the_reference(mode, shift):
 def _free_decisions(rng, engine, K, B, contradict_rows=()):
     """(K, B) literal indices over distinct free variables per row, as the sampler decides.
     Rows in `contradict_rows` get an l/~l pair instead, to take the conflict path."""
-    asg = engine.assignment.cpu()
+    asg = engine.assignment
     dec = np.full((K, B), -1, dtype=np.int32)
     for k in range(K):
-        free = [v for v in range(asg.size(1) // 2) if asg[k, 2 * v] == 0 and asg[k, 2 * v + 1] == 0]
+        free = [v for v in range(asg.shape[1] // 2) if asg[k, 2 * v] == 0 and asg[k, 2 * v + 1] == 0]
         if not free:
             continue
         if k in contradict_rows and B >= 2:
@@ -130,17 +130,16 @@ def _free_decisions(rng, engine, K, B, contradict_rows=()):
 
 
 def _python_engine(nv, clauses, mode=None):
-    f = CnfFormula(DEV)
+    f = CnfFormula()
     f.init_formula(nv, clauses)
-    return BCPEngine(f, mode=mode)
+    return BCPEngine(f, device=DEV, mode=mode)
 
 
-@pytest.mark.gpu             # its tensors live on the CUDA device
+@pytest.mark.gpu
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 def test_decisions_applied_in_steps_reach_the_reference_fixpoint(mode):
     """Three rounds of decisions on top of each other, one row given a contradiction. The
     reference propagates the cumulative decisions from scratch, which reaches the same fixpoint."""
-    import torch
     rng = random.Random(11)
     for _ in range(15):
         nv = rng.randint(4, 40)
@@ -154,18 +153,17 @@ def test_decisions_applied_in_steps_reach_the_reference_fixpoint(mode):
             dec = _free_decisions(rng, eng, K, B, contradict_rows=contradict)
             for k in range(K):
                 cum[k].extend(int(x) for x in dec[k] if x >= 0)
-            eng.apply_and_propagate(torch.from_numpy(dec).to(DEV))
+            eng.apply_and_propagate(dec)
             for k in range(K):
                 conf, asg = ref_bcp(clauses, cum[k])
                 assert bool(eng.conflict[k].item()) == conf
                 if not conf:
-                    assert assigned_set(eng.assignment[k].cpu()) == asg
+                    assert assigned_set(eng.assignment[k]) == asg
 
 
-@pytest.mark.gpu             # its tensors live on the CUDA device
+@pytest.mark.gpu
 def test_fixpoint_matches_the_reference_on_a_circuit(circuit_cnfs):
     """An unrolled circuit: deep implication cascades rather than random clauses."""
-    import torch
     inst = circuit_cnfs["s386-c5"]
     nv, clauses = inst["nv"], [list(c) for c in inst["clauses"]]
     rng = random.Random(3)
@@ -173,12 +171,12 @@ def test_fixpoint_matches_the_reference_on_a_circuit(circuit_cnfs):
     eng = _python_engine(nv, clauses)
     eng.reset(K)
     dec = _free_decisions(rng, eng, K, 8)
-    eng.apply_and_propagate(torch.from_numpy(dec).to(DEV))
+    eng.apply_and_propagate(dec)
     for k in range(K):
         conf, asg = ref_bcp(clauses, [int(x) for x in dec[k] if x >= 0])
         assert bool(eng.conflict[k].item()) == conf
         if not conf:
-            assert assigned_set(eng.assignment[k].cpu()) == asg
+            assert assigned_set(eng.assignment[k]) == asg
 
 
 def test_scalar_and_wave_reach_the_same_fixpoint():

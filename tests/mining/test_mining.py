@@ -622,7 +622,7 @@ def test_no_sampler_is_built_while_another_is_alive(monkeypatch):
     assert info["mined"]["kept"] is False
 
 
-@pytest.mark.gpu             # its tensors live on the CUDA device
+@pytest.mark.gpu
 @pytest.mark.parametrize("kept", [True, False], ids=["kept", "reverted"])
 def test_a_mined_run_has_the_batch_of_its_final_formula(monkeypatch, kept):
     """The timed run's batch is the one a sampler built alone gets on the formula the run samples:
@@ -630,18 +630,14 @@ def test_a_mined_run_has_the_batch_of_its_final_formula(monkeypatch, kept):
     sample below the batch of a run that never mined."""
     import gc
 
-    import torch
-
     from gpap.engine.calibrate import resolve_k_cap
     from gpap.sampling.sampler import GPUSampler
 
     def batch_alone(clauses):
         gc.collect()
-        torch.cuda.empty_cache()
         k = GPUSampler.from_clauses(_GATE_NV, clauses, DEV, simplify=False, els=False,
                                     support=_GATE_SUPPORT).K
         gc.collect()
-        torch.cuda.empty_cache()
         return k
 
     want = batch_alone(_GATE_CLAUSES + _GATE_LEARNED if kept else _GATE_CLAUSES)
@@ -916,19 +912,16 @@ def test_a_one_way_implication_is_kept():
     assert bool(_derivable_mask([[-1, 3]], [[-1, 2], [-2, 3], [4, 5]], 5, DEV)[0])
 
 
-def test_an_engine_that_cannot_be_built_still_releases_the_device(monkeypatch):
-    """`mine_entailed` raises when its engine cannot be built (it has proven nothing), and hands
-    the device back first: reserved-but-free memory would shrink the next component's batch."""
+def test_an_engine_that_cannot_be_built_is_an_error(monkeypatch):
+    """`mine_entailed` raises when its engine cannot be built: it has proven nothing, so the
+    caller hears why instead of receiving an empty result."""
     import gpap.mining as mining
 
     def broken(*a, **kw):
         raise RuntimeError("no device")
-    released = []
     monkeypatch.setattr(mining, "LiteralProbe", broken)
-    monkeypatch.setattr(mining, "_release", lambda device: released.append(device))
     with pytest.raises(RuntimeError, match="no device"):
-        mining.mine_entailed(2, [[1, 2]], "cpu")
-    assert released == ["cpu"]
+        mining.mine_entailed(2, [[1, 2]], 0)
 
 
 @pytest.mark.gpu             # its tensors live on the CUDA device
@@ -1015,7 +1008,8 @@ def test_a_failed_add_keeps_what_mining_proved(monkeypatch):
 def test_a_counter_read_that_raises_does_not_escape_mining(monkeypatch):
     """After a device error the engine's counters may not be readable. Reading them is not in
     mining's `finally`, where a raise would escape the handler that keeps mining optional
-    (GitHub issue 67): mining returns, frees its engine and hands the device back."""
+    (GitHub issue 67): mining returns, and its engine is gone."""
+    import gc
     import weakref
 
     import gpap.mining as mining
@@ -1038,14 +1032,13 @@ def test_a_counter_read_that_raises_does_not_escape_mining(monkeypatch):
         def assigned_literals(self):
             return np.empty(0, np.int32)
 
-    released = []
     nothing = mining._WidthResult(0, True, 0, 0, 1, "")
     monkeypatch.setattr(mining, "LiteralProbe", Fake)
     monkeypatch.setattr(mining, "_mine_units", lambda *a, **k: nothing)
     monkeypatch.setattr(mining, "_mine_width", lambda *a, **k: nothing)
-    monkeypatch.setattr(mining, "_release", lambda device: released.append((device, len(made))))
     res = mine_entailed(3, [[1, 2, 3]], DEV, widths=(1, 2), seconds=None)
-    assert released == [(DEV, 0)], "the engine is freed before the device is handed back"
+    gc.collect()
+    assert len(made) == 0, "the engine outlived mining"
     assert res.skipped.get(-1, "").startswith("device error")
     assert (res.resets_full, res.resets_lite, res.implications) == (2, 1, 0)
 
@@ -1098,10 +1091,10 @@ def test_one_engine_mines_what_a_rebuild_mines(monkeypatch):
 
 
 def test_no_probe_engine_outlives_mining_after_an_add(monkeypatch):
-    """Mining frees its probe engine before it hands the device back (`_release`), also after a
-    wide width added its clauses to it: the next component, `drop="derivable"`'s checker or the
-    sampler, sizes its batch from free VRAM, so a live engine there costs it rows. One engine
-    is built, however many widths take clauses."""
+    """Mining frees its probe engine before it returns, also after a wide width added its
+    clauses to it: the next component, `drop="derivable"`'s checker or the sampler, sizes its
+    batch from free VRAM, so a live engine there costs it rows. One engine is built, however
+    many widths take clauses."""
     import gc
     import weakref
 
@@ -1126,17 +1119,11 @@ def test_no_probe_engine_outlives_mining_after_an_add(monkeypatch):
         def add_clauses(self, clauses):
             pass
 
-    at_release = []
-
-    def release(device):
-        gc.collect()
-        at_release.append(len(alive))
-
     found = mining._WidthResult(1, True, 1, 1, 1, "")
     monkeypatch.setattr(mining, "LiteralProbe", Fake)
     monkeypatch.setattr(mining, "_mine_units", lambda *a, **k: found)
     monkeypatch.setattr(mining, "_mine_width", lambda *a, **k: found)
-    monkeypatch.setattr(mining, "_release", release)
     mine_entailed(3, [[1, 2, 3]], DEV, widths=(1, 2, 3), seconds=None)
-    assert at_release == [0]
+    gc.collect()
+    assert len(alive) == 0
     assert built == [1], "one probe engine for every width"

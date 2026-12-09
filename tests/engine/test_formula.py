@@ -98,13 +98,11 @@ def test_empty_clause_is_dropped_and_flagged():
 
 
 # ---------------------------------------------------------------- cnf formula facade
-# CnfFormula is a facade over the core's builder. Construction is host-side C++, so these build
-# on a CPU device.
+# CnfFormula is a facade over the core's builder. Construction is host-side C++: no device.
 
 @pytest.mark.core
 def test_init_formula_adopts_the_core_build():
-    import torch
-    f = CnfFormula(torch.device("cpu"))
+    f = CnfFormula()
     f.init_formula(3, SIMPLE)
     assert (f.num_vars, f.num_clauses) == (3, 4)
     assert f.max_clause_len == 3
@@ -116,8 +114,7 @@ def test_init_formula_adopts_the_core_build():
 
 @pytest.mark.core
 def test_parse_cnf_file():
-    import torch
-    f = CnfFormula(torch.device("cpu"))
+    f = CnfFormula()
     f.parse_cnf_file(os.path.join(TEST_DATA_DIR, "simple_3v_4c.cnf"))
     assert (f.num_vars, f.num_clauses) == (3, 4)
     assert f.clause_sizes.tolist() == [2, 3, 2, 1]

@@ -81,7 +81,6 @@ def convert(kind, src, out, cycles, seed, pin_outputs, encoder, abc_opt, abc_pat
 def run_arm(kernel, cnf, device, configs, *, n_time, time_limit, k_cap, max_chunks, seed,
             verify_sound=False):
     """One sampling run with the kernel FORCED. Returns the fields the A/B needs, or an error."""
-    import torch
     from gpap.sampling.pipeline import sample_file
     os.environ["GPAP_KERNEL"] = kernel
     try:
@@ -92,7 +91,6 @@ def run_arm(kernel, cnf, device, configs, *, n_time, time_limit, k_cap, max_chun
         return {"error": f"{type(e).__name__}: {e}"[:300]}
     finally:
         os.environ.pop("GPAP_KERNEL", None)
-        torch.cuda.empty_cache()
     eng = g.get("engine") or {}
     return {"sps": g["samples_per_s"], "e2e": g.get("sps_e2e_total"),
             "succ": g["success_rate"], "models": g["n_models"],
@@ -240,12 +238,12 @@ def main(argv=None):
     if args.k_cap != "auto":
         args.k_cap = int(args.k_cap)
 
-    import torch
+    from gpap.engine import _core
+    from gpap.engine.device import device_info
     from gpap.sampling.pipeline import portfolio
-    device = torch.device("cuda")
+    device = 0
     configs = portfolio(args.portfolio)
-    gpu = {"name": torch.cuda.get_device_properties(0).name, "torch": torch.__version__,
-           "cuda": torch.version.cuda}
+    gpu = {"name": device_info(device)["name"], "libgpap": _core.build_id()}
 
     rows, done = [], set()
     if args.resume and os.path.isfile(args.out):

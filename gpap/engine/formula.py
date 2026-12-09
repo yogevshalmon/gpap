@@ -14,7 +14,7 @@ makes the warp-parallel kernel possible — ONE atomic_add applies count-=1 and 
 conflict/unit detection plus the forced literal. The independent re-derivation these structures
 are checked against is `tests/reference/formula.py`.
 """
-import torch
+import numpy as np
 
 ext_lit = int                      # signed DIMACS literal
 ext_cls = list[ext_lit]            # one clause
@@ -65,14 +65,14 @@ class CnfFormula:
 
     An EMPTY clause makes the formula trivially UNSAT and cannot be represented in the counters,
     so the builder drops it and records `has_empty_clause`, which the engine turns into an
-    all-rows conflict. `clause_sizes` / `init_lit_sum` materialize as torch tensors ON DEMAND;
-    prefer the free `max_clause_len` / `total_lits` over reductions over them.
+    all-rows conflict. `clause_sizes` / `init_lit_sum` materialize as numpy arrays ON DEMAND;
+    prefer the free `max_clause_len` / `total_lits` over reductions over them. The formula is
+    built on the host: the engine that runs it names the device (`BCPEngine(device=...)`).
     """
 
-    def __init__(self, device: torch.device):
-        self._device = device
-        self._clause_sizes: torch.Tensor = None   # (M,) int32, materialized on demand
-        self._init_lit_sum: torch.Tensor = None   # (M,) int32 (sum mod 2^32, exact bit pattern)
+    def __init__(self):
+        self._clause_sizes: "np.ndarray | None" = None   # (M,) int32, materialized on demand
+        self._init_lit_sum: "np.ndarray | None" = None   # (M,) int32 (sum mod 2^32, exact bits)
         self._num_vars = 0
         self._num_clauses = 0
         self._has_empty_clause = False
@@ -113,10 +113,6 @@ class CnfFormula:
 
 
     @property
-    def device(self) -> torch.device:
-        return self._device
-
-    @property
     def num_vars(self) -> int:
         return self._num_vars
 
@@ -148,18 +144,16 @@ class CnfFormula:
     # ------------------------------------------------------------------ inspection (on demand)
 
     @property
-    def clause_sizes(self) -> torch.Tensor:
+    def clause_sizes(self) -> np.ndarray:
         if self._clause_sizes is None and self._core is not None:
             self._materialize_clause_arrays()
         return self._clause_sizes
 
     @property
-    def init_lit_sum(self) -> torch.Tensor:
+    def init_lit_sum(self) -> np.ndarray:
         if self._init_lit_sum is None and self._core is not None:
             self._materialize_clause_arrays()
         return self._init_lit_sum
 
     def _materialize_clause_arrays(self) -> None:
-        sizes, lsum = self._core.clause_arrays()
-        self._clause_sizes = torch.from_numpy(sizes).to(self._device)
-        self._init_lit_sum = torch.from_numpy(lsum).to(self._device)
+        self._clause_sizes, self._init_lit_sum = self._core.clause_arrays()

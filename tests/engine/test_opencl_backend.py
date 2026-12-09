@@ -383,33 +383,29 @@ def test_wide_probes_agree_across_backends(circuit_cnfs, name, shift):
 
 @pytest.mark.gpu
 @opencl
-def test_a_cuda_tensor_reaches_an_opencl_engine_through_the_host():
-    """BCPEngine hands a CUDA decision tensor to the CUDA backend by its device address, which
-    means nothing to OpenCL: on an OpenCL engine the tensor is copied through the host, and the
-    rows come out as the CUDA engine's."""
-    import torch
-
+def test_the_public_face_answers_alike_on_both_backends():
+    """BCPEngine, the public Python face, takes one decision matrix and returns numpy arrays on
+    either backend: an engine made under each gives the same rows."""
     from gpap.engine.bcp_engine import BCPEngine
     from gpap.engine.formula import CnfFormula
 
     rng = random.Random(5)
     nv = 40
     clauses = random_cnf(rng, nv, 120, kmin=2, kmax=4)
-    d = torch.tensor(decision_matrix(random_assumptions(rng, nv, 32, wmin=1, wmax=5)),
-                     device=DEV)
+    d = decision_matrix(random_assumptions(rng, nv, 32, wmin=1, wmax=5))
     out = {}
     for backend in ("cuda", "opencl"):
         with use_backend(backend):
-            formula = CnfFormula(DEV)
+            formula = CnfFormula()
             formula.init_formula(nv, clauses)
-            eng = BCPEngine(formula)
-        eng.reset(d.size(0))
+            eng = BCPEngine(formula, device=DEV)
+        eng.reset(d.shape[0])
         eng.apply_and_propagate(d)
-        out[backend] = (eng.conflict.cpu(), eng.num_propagated.cpu())
+        out[backend] = (eng.conflict, eng.num_propagated)
     conflict = out["cuda"][0]
-    assert torch.equal(conflict, out["opencl"][0])
+    np.testing.assert_array_equal(conflict, out["opencl"][0])
     ok = ~conflict                              # a conflicted row's count is unspecified
-    assert torch.equal(out["cuda"][1][ok], out["opencl"][1][ok])
+    np.testing.assert_array_equal(out["cuda"][1][ok], out["opencl"][1][ok])
     assert conflict.any() and ok.any()
 
 
@@ -560,19 +556,6 @@ def test_auto_dispatches_by_clause_count_and_clean_resets_go_lite():
         flags.append(eng.flags()[1])
     np.testing.assert_array_equal(flags[0], flags[1])
     assert eng.reset_stats()[1] == 1, "the reset after the CLEAN apply, and only it, goes lite"
-
-
-@pytest.mark.core
-def test_the_result_guard_measures_where_the_result_lives(monkeypatch):
-    """On opencl a checker's results live on torch's device (the CPU unless one is named), not
-    on the engine's: a small OpenCL device must not refuse a result that fits in host memory."""
-    import torch
-
-    from gpap.engine import checker
-    monkeypatch.setattr(checker, "gpu_mem_available", lambda *a, **kw: 1 << 20)  # a 1 MiB device
-    with use_backend("opencl"):
-        ck = checker.AssumptionChecker(device=torch.device("cpu"))
-        ck._check_result_fits(1000, 4096, assignments=True, sat_count=False)  # 4 MB on the host
 
 
 @pytest.mark.core

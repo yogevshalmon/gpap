@@ -161,13 +161,12 @@ def test_simulate_check_accepts_real_solutions_and_flags_corruption(bench_circ):
 @pytest.mark.gpu
 def test_simulate_check_through_pipeline_bits(tmp_path, bench_circ):
     # End-to-end: GPAP-emitted sample rows must drive the circuit to the pinned outputs.
-    import torch
     path, circ = bench_circ
     from gpap.circuits.bench import convert_one
     from gpap.sampling.pipeline import sample_file
     cnf_p = str(tmp_path / "t.cnf")
     convert_one(path, cnf_p, 3, seed=5, quiet=True)
-    info = sample_file(cnf_p, torch.device("cuda"), n_time=500, n_cov=0, out_cap=200,
+    info = sample_file(cnf_p, 0, n_time=500, n_cov=0, out_cap=200,
                        configs=None, time_limit=20.0, mine=False)
     mat, cols, wm = info["samples"], info["cols"], info["wire_map"]
     assert mat is not None and len(mat) > 0

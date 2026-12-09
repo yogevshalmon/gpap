@@ -6,34 +6,33 @@ import os
 
 import numpy as np
 import pytest
-import torch
 
-from gpap.engine.bcp_engine import BCPEngine, make_assumption_tensor
+from gpap.engine.bcp_engine import BCPEngine, make_assumption_matrix
 from gpap.engine.formula import CnfFormula, ext_lit_to_lit_index
 
 from tests.conftest import TEST_DATA_DIR
-from tests.support import DEV
+from tests.support import DEV, on_cuda
 
 pytestmark = pytest.mark.gpu
 
 
 def _engine(clauses, num_vars, K):
-    formula = CnfFormula(DEV)
+    formula = CnfFormula()
     formula.init_formula(num_vars, clauses)
-    engine = BCPEngine(formula)
+    engine = BCPEngine(formula, device=DEV)
     engine.reset(K)
     return engine
 
 
 def _assum(list_of_lists):
-    return make_assumption_tensor(list_of_lists, DEV)
+    return make_assumption_matrix(list_of_lists)
 
 
 # ---------------------------------------------------------------- scenarios
 
 def test_reset_state():
     engine = _engine([[1, 2], [-1, 3]], num_vars=3, K=2)
-    sat = engine.sat_rows(torch.arange(2, device=DEV))
+    sat = engine.sat_rows(np.arange(2))
     assert sat.shape == (2, 2)
     assert sat[0].tolist() == [2, 2]
     assert engine.assignment.shape == (2, 6)
@@ -45,7 +44,7 @@ def test_apply_assumption_no_conflict():
     # (x1 OR x2), (~x1 OR x3): x1=T falsifies ~x1 in clause 1 -> unit -> x3 forced
     engine = _engine([[1, 2], [-1, 3]], num_vars=3, K=1)
     engine.apply_and_propagate(_assum([[ext_lit_to_lit_index(1)]]))
-    sat = engine.sat_rows(torch.tensor([0], device=DEV))[0]
+    sat = engine.sat_rows([0])[0]
     assert sat[0].item() == 2      # clause 0 lost nothing
     assert sat[1].item() == 1      # clause 1 lost ~x1; its survivor x3 was forced TRUE
     assert not engine.conflict[0].item()
@@ -100,9 +99,9 @@ def test_multiple_batches():
 
 
 def test_parse_and_propagate():
-    formula = CnfFormula(DEV)
+    formula = CnfFormula()
     formula.parse_cnf_file(os.path.join(TEST_DATA_DIR, "unit_prop_chain.cnf"))
-    engine = BCPEngine(formula)
+    engine = BCPEngine(formula, device=DEV)
     engine.reset(1)
     # (x1 OR x2), (~x1 OR x2), (~x2 OR x3), (~x2 OR x4): x1=F forces x2 -> x3, x4
     engine.apply_and_propagate(_assum([[ext_lit_to_lit_index(-1)]]))
@@ -127,11 +126,11 @@ def test_reassume_implied_literal_is_noop():
     clauses = [[1], [-1, 2], [-2, 3, 4], [-3, 4, 5]]
     engine = _engine(clauses, num_vars=5, K=4)
     assert engine.assignment[0, 0].item() == 1 and engine.assignment[0, 2].item() == 1
-    dec = torch.tensor([[0], [2], [0], [6]], dtype=torch.int32, device=DEV)  # x1,x2,x1,x4
+    dec = np.array([[0], [2], [0], [6]], dtype=np.int32)          # x1,x2,x1,x4
     engine.apply_and_propagate(dec)
     assert not engine.conflict.any(), "re-assuming an implied literal produced a false conflict"
     # sat counts must equal ground truth (non-falsified literals under the assignment)
-    sat = engine.sat_rows(torch.arange(4, device=DEV))
+    sat = engine.sat_rows(np.arange(4))
     for c_i, cl in enumerate(clauses):
         for k in range(4):
             truth = sum(1 for l in cl
@@ -169,17 +168,27 @@ def test_counters_accumulate():
 
 
 def test_envelope_rejection():
-    f = CnfFormula(DEV)
+    f = CnfFormula()
     f.init_formula(40_000, [list(range(1, 300))])                # 2N>65535 and len>255
     with pytest.raises(ValueError):
-        BCPEngine(f)
+        BCPEngine(f, device=DEV)
 
 
-def test_make_assumption_tensor_shapes():
-    t = make_assumption_tensor([[0, 2], [5]], DEV)
-    assert t.shape == (2, 2) and t.dtype == torch.int32
-    assert t[1].tolist() == [5, -1]
-    assert make_assumption_tensor([[], []], DEV).shape == (2, 0)
+def test_make_assumption_matrix_shapes():
+    m = make_assumption_matrix([[0, 2], [5]])
+    assert m.shape == (2, 2) and m.dtype == np.int32
+    assert m[1].tolist() == [5, -1]
+    assert make_assumption_matrix([[], []]).shape == (2, 0)
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("bad", ["cuda", "cuda:1", 1.0, True, -1])
+def test_a_device_is_a_number(bad):
+    """Every face names the device as the C ABI does, by its number on the backend
+    $GPAP_BACKEND names: a torch-style name, a float, a bool or a negative number is refused
+    before any work, with what to pass instead."""
+    with pytest.raises((TypeError, ValueError), match="device"):
+        BCPEngine(CnfFormula(), device=bad)
 
 
 # x1 -> x2 -> x3 and x4 -> x5 -> ~x3, and four rows of decisions (literal indices, -1 = padding):
@@ -188,56 +197,46 @@ _CHAIN = [[-1, 2], [-2, 3], [-4, 5], [-5, -3]]
 _CHAIN_ROWS = [[0, -1], [6, -1], [0, 6], [2, -1]]
 
 
-def _chain_answers(rows_tensor):
-    """The chain's engine after one apply of `rows_tensor`: its flags, assignment and counts."""
+def _chain_answers(rows):
+    """The chain's engine after one apply of `rows`: its flags, assignment and counts."""
     e = _engine(_CHAIN, num_vars=5, K=4)
-    e.apply_and_propagate(rows_tensor)
+    e.apply_and_propagate(rows)
     return e.conflict, e.assignment, e.num_propagated
 
 
-@pytest.mark.parametrize("dtype", [torch.int64, torch.int16])
-@pytest.mark.parametrize("where", ["host", "device"])
-def test_decisions_of_any_integer_dtype_reach_the_core_as_int32(dtype, where):
-    """apply_and_propagate takes the literal indices in any integer dtype and hands the core the
-    int32 matrix it reads: int64 and int16 decisions, as a host array or a CUDA tensor, give the
-    int32 decisions' assignment, flags and counts. Handed over unconverted, an int64 matrix would
-    be read as two int32 entries a literal, in the wrong rows."""
-    want = _chain_answers(torch.tensor(_CHAIN_ROWS, dtype=torch.int32))
-    dec = torch.tensor(_CHAIN_ROWS, dtype=dtype)
-    got = _chain_answers(dec.to(DEV) if where == "device" else dec.numpy())
+@pytest.mark.parametrize("dtype", [np.int64, np.int16, "list"])
+def test_decisions_of_any_integer_dtype_reach_the_core_as_int32(dtype):
+    """apply_and_propagate takes the literal indices in any integer dtype, or as nested lists,
+    and hands the core the int32 matrix it reads: each gives the int32 decisions' assignment,
+    flags and counts. Handed over unconverted, an int64 matrix would be read as two int32 entries
+    a literal, in the wrong rows."""
+    want = _chain_answers(np.array(_CHAIN_ROWS, dtype=np.int32))
+    got = _chain_answers(_CHAIN_ROWS if dtype == "list" else np.array(_CHAIN_ROWS, dtype=dtype))
     assert want[0].tolist() == [0, 0, 1, 0]
     for g, w in zip(got, want):
-        assert torch.equal(g, w)
+        np.testing.assert_array_equal(g, w)
 
 
 @pytest.mark.cuda_only       # hands the engine a CUDA device pointer (apply_dev)
-def test_a_misaligned_device_view_reaches_the_core_aligned(monkeypatch):
-    """A CUDA view of int32 decisions need not start on a 16-byte boundary, and the core's
-    kernels are built to assume one (gpap.h): the face hands the core an aligned copy, which
-    answers as an aligned tensor does."""
-    from gpap.engine import _core
-    want = _chain_answers(torch.tensor(_CHAIN_ROWS, dtype=torch.int32, device=DEV))
-    flat = torch.full((1 + 8,), -1, dtype=torch.int32, device=DEV)
-    view = flat[1:].view(4, 2)
-    view.copy_(torch.tensor(_CHAIN_ROWS, dtype=torch.int32))
-    assert view.data_ptr() % 16 == 4, "precondition: the view starts 4 bytes past a boundary"
-    seen = []
-    real = _core.Engine.apply_dev
-    monkeypatch.setattr(_core.Engine, "apply_dev",
-                        lambda self, ptr, L: (seen.append(ptr), real(self, ptr, L))[1])
-    got = _chain_answers(view)
-    assert seen and all(p % 16 == 0 for p in seen), seen
-    for g, w in zip(got, want):
-        assert torch.equal(g, w)
+def test_decisions_at_a_device_address_answer_as_host_ones():
+    """gpap_engine_apply_dev reads the same (K, L) int32 matrix from a device address the caller
+    owns: no face passes one (GitHub issue 107), so the binding is driven here, from memory the
+    test allocates through the driver, and answers as the host matrix does."""
+    want = _chain_answers(np.array(_CHAIN_ROWS, dtype=np.int32))
+    e = _engine(_CHAIN, num_vars=5, K=4)
+    with on_cuda(_CHAIN_ROWS) as ptr:
+        e._core.apply_dev(ptr, 2)
+    for g, w in zip((e.conflict, e.assignment, e.num_propagated), want):
+        np.testing.assert_array_equal(g, w)
 
 
 
 # ---------------------------------------------------------------- check_sets
 
 def _six_var_engine():
-    f = CnfFormula(DEV)
+    f = CnfFormula()
     f.init_formula(6, [[1, 2], [-1, 3], [-2, -3], [4, 5], [-4, 6], [-5, -6]])
-    return BCPEngine(f)
+    return BCPEngine(f, device=DEV)
 
 
 def test_check_sets_flat_form():

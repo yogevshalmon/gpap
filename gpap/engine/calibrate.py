@@ -3,20 +3,15 @@
 The model lives in `cpp/src/calibrate.cpp` and this module calls it through the ABI. Do not
 write the arithmetic out here as well: a drifted memory model does not raise, it spills to host
 RAM or silently sizes the batch a third too small. Change the C++ and both faces move together.
-Python keeps only the `"auto"` sentinel and the torch-device plumbing.
+Python keeps only the `"auto"` sentinel. A `device` here is a device number of the backend
+$GPAP_BACKEND names, as everywhere (`gpap.engine.device`).
 
     compute_k_safe / row_bytes / trail_cap   -> cpp/src/calibrate.cpp   (the memory model)
     default_k_cap / resolve_k_cap            -> the batch ceiling
     dispatch_mode                            -> scalar or wave for a formula + batch
 """
-import torch
-
 from gpap.engine import _core
-
-# The batch cap where the resident warps are unknown, spelled out here only so `default_k_cap`
-# can answer for a non-CUDA device without the driver; `gpap_default_k_cap` is authoritative
-# (rows per resident warp on a card that counts them) and tests assert the two agree.
-K_CAP = 262_144
+from gpap.engine.device import resolve_device
 
 
 def trail_cap(num_vars: int) -> int:
@@ -38,21 +33,12 @@ def row_bytes(num_long: int, N: int) -> int:
     return _core.row_bytes(num_long, N, _core.trail_cap(N))
 
 
-def gpu_mem_available(device: torch.device, fraction: float = 1.0) -> int:
+def gpu_mem_available(device: "int | None" = None, fraction: float = 1.0) -> int:
     """The default budget a new engine's call is sized within on `device` (its rows and what it
-    allocates beside them): free VRAM less the memory
-    reserve (on the opencl backend a share of the device total, since OpenCL has no free-memory
-    query), times `fraction`; 1, the default, is the engine's own budget.
-
-    `GPAP_VRAM_BUDGET_MIB` caps the answer (see `vram_budget_cap`) on BOTH
-    branches: the core applies it inside `gpap_mem_available` for a real device, and it is
-    applied here for the CPU placeholder, which never reaches the core. A ceiling that holds
-    only on the branch a given machine happens to take is not a ceiling."""
-    if device.type != "cuda" and _core.backend() == "cuda":
-        placeholder = int(8e9)               # conservative fallback for a CPU device
-        cap = vram_budget_cap()
-        return int((min(placeholder, cap) if cap else placeholder) * fraction)
-    return _core.mem_available(device.index or 0, fraction)
+    allocates beside them): free VRAM less the memory reserve (on the opencl backend a share of
+    the device total, since OpenCL has no free-memory query), times `fraction`; 1, the default,
+    is the engine's own budget. `GPAP_VRAM_BUDGET_MIB` caps it, inside `gpap_mem_available`."""
+    return _core.mem_available(resolve_device(device), fraction)
 
 
 #: The `GPAP_VRAM_BUDGET_MIB` grammar, mirroring `env_budget_cap` in cpp/src/calibrate.cpp
@@ -90,30 +76,26 @@ def compute_k_safe(num_long: int, N: int, gpu_mem_bytes: float,
     return _core.compute_k_safe(num_long, N, gpu_mem_bytes, cap)
 
 
-def default_k_cap(device: torch.device) -> int:
-    """The library's default batch cap: rows per resident warp on a card that counts them, the
-    fixed `K_CAP` where the warp count is unknown (a CPU device, OpenCL)."""
-    if device.type != "cuda":
-        return K_CAP
-    return _core.default_k_cap(device.index or 0)
+def default_k_cap(device: "int | None" = None) -> int:
+    """The library's default batch cap: rows per resident warp on a card that counts them, a
+    fixed cap where the warp count is unknown (OpenCL)."""
+    return _core.default_k_cap(resolve_device(device))
 
 
-def resolve_k_cap(k_cap: "int | str | None", device: torch.device) -> "int | None":
+def resolve_k_cap(k_cap: "int | str | None", device: "int | None" = None) -> "int | None":
     """Resolve the "auto" sentinel to `default_k_cap(device)`; pass ints and None through. All
     three are meaningful: the library's cap, that cap verbatim (what an A/B against a recorded
     sweep needs), and no cap at all."""
     return default_k_cap(device) if k_cap == "auto" else k_cap
 
 
-def resident_warps(device: torch.device) -> int:
+def resident_warps(device: "int | None" = None) -> int:
     """Warps this GPU can keep resident at once — SMs x (max threads per SM / 32) — on the
     backend $GPAP_BACKEND names; 0 on opencl, which cannot say."""
-    if device.type != "cuda":
-        return 0
-    return _core.resident_warps(device.index or 0)
+    return _core.resident_warps(resolve_device(device))
 
 
-def dispatch_mode(num_clauses: int, batch: int, device: torch.device) -> str:
+def dispatch_mode(num_clauses: int, batch: int, device: "int | None" = None) -> str:
     """"wave" or "scalar" for a chunk of `batch` rows of a `num_clauses`-clause formula.
 
     WAVE hands one row a whole warp, so it pays off once a row has work to spread across the
@@ -122,4 +104,4 @@ def dispatch_mode(num_clauses: int, batch: int, device: torch.device) -> str:
     `gpap_dispatch_wave` and is read from there, never mirrored, for the backend $GPAP_BACKEND
     names. Both variants reach the same fixpoints (BCP is confluent), so this is a pure
     launch-flag choice."""
-    return "wave" if _core.dispatch_wave(num_clauses, batch, device.index or 0) else "scalar"
+    return "wave" if _core.dispatch_wave(num_clauses, batch, resolve_device(device)) else "scalar"
