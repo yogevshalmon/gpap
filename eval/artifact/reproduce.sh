@@ -157,7 +157,10 @@ if total < 23e9:
           "         reference card's memory ceiling, so most cells will walk DOWN a rung.\n"
           "         The run still completes and every walked-down cell is reported, but the\n"
           "         rival gets less parallelism there than the paper gave it.")
-from gpap.engine.calibrate import gpu_mem_available, vram_budget_cap_mib
+try:
+    from gpap.engine.calibrate import gpu_mem_available, vram_budget_cap_mib
+except ImportError as exc:                        # this python cannot import gpap yet
+    raise SystemExit(f"VRAM cap : unknown until `setup` installs the Python side ({exc})")
 cap = vram_budget_cap_mib()
 if cap:
     try:
