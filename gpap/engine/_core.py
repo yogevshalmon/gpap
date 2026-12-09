@@ -52,13 +52,16 @@ ABI_VERSION = (0, 5)
 
 
 class LibraryVersionError(GpapError):
-    """libgpap was found, but it is another version than the ABI these bindings declare."""
+    """libgpap was found, but it is another version than the ABI these bindings declare, or a
+    build of that version from older sources, which lacks a symbol they call."""
 
-    def __init__(self, got: str, path):
+    def __init__(self, got: str, path, missing: "str | None" = None):
         self.status = -1
         want = ".".join(map(str, ABI_VERSION))
-        RuntimeError.__init__(self, f"libgpap {got} at {path} is not the {want} these bindings "
-                                    "call; rebuild it: scripts/build_core.sh")
+        what = (f"lacks {missing}, which these bindings call (built from older sources)"
+                if missing else f"is not the {want} these bindings call")
+        RuntimeError.__init__(self, f"libgpap {got} at {path} {what}; rebuild it: "
+                                    "scripts/build_core.sh")
 
 
 def _require_abi(lib: ctypes.CDLL, path) -> None:
@@ -113,7 +116,7 @@ def load() -> ctypes.CDLL:
         if p.exists():
             lib = ctypes.CDLL(str(p))
             _require_abi(lib, p)
-            _declare(lib)
+            _declare(lib, p)
             _LIB = lib
             return _LIB
     raise GpapError(0, "libgpap not found", "looked in: " + ", ".join(tried) +
@@ -242,7 +245,10 @@ SAMPLE_STOP = {0: "target", 1: "time", 2: "chunks", 3: "zero_yield", 4: "unsat"}
 _I32P, _I64P, _I8P = POINTER(c_int32), POINTER(c_int64), POINTER(c_int8)
 
 
-def _declare(lib: ctypes.CDLL) -> None:
+def _declare(lib: ctypes.CDLL, path) -> None:
+    """Every signature these bindings call. A symbol the library lacks is a build from older
+    sources of the same version (a symbol added before its release): refused as a version
+    mismatch, never read as "not built", which would skip every engine test."""
     sig = [
         ("gpap_formula_from_dimacs", [c_char_p, POINTER(c_void_p)], c_int),
         ("gpap_formula_from_clauses", [c_int32, _I32P, _I32P, c_int32, POINTER(c_void_p)], c_int),
@@ -350,7 +356,10 @@ def _declare(lib: ctypes.CDLL) -> None:
         ("gpap_build_id", [], c_char_p),
     ]
     for name, argtypes, restype in sig:
-        fn = getattr(lib, name)
+        try:
+            fn = getattr(lib, name)
+        except AttributeError:
+            raise LibraryVersionError(lib.gpap_version().decode(), path, missing=name) from None
         fn.argtypes = argtypes
         fn.restype = restype
 

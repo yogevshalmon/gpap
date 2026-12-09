@@ -574,3 +574,29 @@ def test_a_library_of_another_version_is_refused_not_misread(monkeypatch):
     assert _core._LIB is None
     with pytest.raises(_core.LibraryVersionError):
         _core.available()
+
+
+@pytest.mark.core
+def test_a_library_that_lacks_a_symbol_is_refused_as_stale(monkeypatch):
+    """A build of the bindings' version from older sources passes the version check but lacks a
+    symbol added since (gpap_device_count came within 0.5.0): load() refuses it as stale and says
+    to rebuild, and available() raises, so the suite fails instead of skipping every engine test.
+    Shown by hiding that symbol of the library at hand."""
+    real = _core.ctypes.CDLL
+
+    class Lacks:
+        def __init__(self, *a, **k):
+            self._lib = real(*a, **k)
+
+        def __getattr__(self, name):
+            if name == "gpap_device_count":
+                raise AttributeError(name)
+            return getattr(self._lib, name)
+
+    monkeypatch.setattr(_core, "_LIB", None)
+    monkeypatch.setattr(_core.ctypes, "CDLL", Lacks)
+    with pytest.raises(_core.LibraryVersionError, match="lacks gpap_device_count.*rebuild it"):
+        _core.load()
+    assert _core._LIB is None
+    with pytest.raises(_core.LibraryVersionError):
+        _core.available()
