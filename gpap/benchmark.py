@@ -377,6 +377,11 @@ def main(argv=None):
     ap = _build_argparser()
     args = ap.parse_args(argv)
     device = resolve_device(args.device)
+    if args.device is not None:             # one the backend does not have fails every row
+        from gpap.engine import _core
+        if device >= _core.device_count():
+            raise SystemExit(f"--device {device}: the backend GPAP_BACKEND names has "
+                             f"{_core.device_count()} device(s), numbered from 0. See `gpap info`.")
     files = sorted(glob.glob(args.glob))
     if not files:
         print(f"[warn] no instances matched {args.glob!r} — nothing to run "

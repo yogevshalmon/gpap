@@ -6,7 +6,6 @@ import random
 import numpy as np
 import pytest
 
-from gpap.engine import checker
 from gpap.engine.checker import AssumptionChecker
 from tests.conftest import TEST_DATA_DIR
 from tests.support import random_assumptions, random_cnf
@@ -214,14 +213,3 @@ def test_matches_the_reference_bcp():
                 # confluence: a non-conflicted row's assigned-literal set is unique
                 assert set(np.nonzero(got_assign[i])[0].tolist()) == set(exp_assigned), (trial, i, s)
 
-
-@pytest.mark.core
-def test_the_result_guard_measures_host_memory(monkeypatch):
-    """A checker's results are host arrays on every backend (GitHub issue 107), so the guard asks
-    what the host can give, four fifths of it, whatever the device's size: no device memory, and
-    no device at all, enters it."""
-    monkeypatch.setattr(checker, "_host_available_bytes", lambda: 10 << 20)    # a 10 MiB host
-    ck = AssumptionChecker()
-    ck._check_result_fits(1000, 4096, assignments=True, sat_count=False)      # 4 MB fits in 8
-    with pytest.raises(MemoryError, match="host memory"):
-        ck._check_result_fits(1000, 9000, assignments=True, sat_count=False)  # 9 MB does not

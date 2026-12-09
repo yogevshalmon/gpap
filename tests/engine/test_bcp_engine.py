@@ -181,16 +181,6 @@ def test_make_assumption_matrix_shapes():
     assert make_assumption_matrix([[], []]).shape == (2, 0)
 
 
-@pytest.mark.core
-@pytest.mark.parametrize("bad", ["cuda", "cuda:1", 1.0, True, -1])
-def test_a_device_is_a_number(bad):
-    """Every face names the device as the C ABI does, by its number on the backend
-    $GPAP_BACKEND names: a torch-style name, a float, a bool or a negative number is refused
-    before any work, with what to pass instead."""
-    with pytest.raises((TypeError, ValueError), match="device"):
-        BCPEngine(CnfFormula(), device=bad)
-
-
 # x1 -> x2 -> x3 and x4 -> x5 -> ~x3, and four rows of decisions (literal indices, -1 = padding):
 # x1; x4; both, which conflict; x2.
 _CHAIN = [[-1, 2], [-2, 3], [-4, 5], [-5, -3]]

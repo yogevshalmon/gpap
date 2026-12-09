@@ -326,19 +326,25 @@ TORCH_ALLOWED = {"eval/rivals/rivals_setup.sh"}
 def test_nothing_but_the_rivals_check_imports_torch():
     """gpap, its tests, eval/, the examples and the scripts never import torch, in a Python file
     or in Python a shell script runs (GitHub issue 107): the Python face speaks numpy, and the
-    compared samplers that use torch run in their own processes. Parsed, so a string naming a
-    rival's `src/pytorch/run.py` is not an import."""
+    compared samplers that use torch run in their own processes. Python files are parsed, so a
+    string naming a rival's `src/pytorch/run.py` is not an import; in a shell script the import
+    may sit anywhere on a line (`$PY -c "import torch; ..."`), and the matcher is checked to fire
+    on each form."""
     found = []
     for rel in _tracked(".py"):
         for node in ast.walk(ast.parse((REPO / rel).read_text())):
             names = ([a.name for a in node.names] if isinstance(node, ast.Import) else
                      [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
             found += [f"{rel}:{node.lineno}" for n in names if n.split(".")[0] == "torch"]
-    imports_torch = re.compile(r"^\s*(?:from\s+torch\b|import\s+(?:[\w.]+\s*,\s*)*torch\b)")
+    imports_torch = re.compile(r"\b(?:from\s+torch\b|import\s+(?:[\w.]+\s*,\s*)*torch\b)")
+    for line in ("import torch", "    import re, torch", 'n=$($PY -c "import torch; print(1)")',
+                 "python3 -c 'from torch import cuda'"):
+        assert imports_torch.search(line), f"the matcher misses {line!r}"
+    assert not imports_torch.search('cmd=(python ../src/pytorch/run.py)')
     for rel in _tracked(".sh"):
         if rel not in TORCH_ALLOWED:
             found += [f"{rel}:{i}" for i, line in enumerate((REPO / rel).read_text().splitlines(), 1)
-                      if imports_torch.match(line)]
+                      if imports_torch.search(line)]
     assert not found, "torch is imported here:\n  " + "\n  ".join(found)
 
 
