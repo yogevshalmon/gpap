@@ -26,7 +26,8 @@ namespace {
  * to versioned symbols (cuMemAlloc is cuMemAlloc_v2); the table entry and the dlsym name both
  * pass through that mapping, so each entry is the symbol the header declares. */
 #define GPAP_CU_FUNCTIONS(X)                                                                   \
-    X(cuInit) X(cuDeviceGet) X(cuDeviceGetAttribute) X(cuDeviceGetName)                        \
+    X(cuInit) X(cuDeviceGet) X(cuDeviceGetCount) X(cuDeviceGetAttribute) X(cuDeviceGetName)    \
+    X(cuDeviceTotalMem)                                                                        \
     X(cuDevicePrimaryCtxRetain) X(cuDevicePrimaryCtxRelease) X(cuCtxSetCurrent)                \
     X(cuGetErrorString) X(cuMemGetInfo) X(cuMemAlloc) X(cuMemFree) X(cuMemsetD8)               \
     X(cuMemcpyHtoD) X(cuMemcpyDtoH) X(cuMemcpyDtoD) X(cuModuleLoadData) X(cuModuleGetFunction) \
@@ -349,9 +350,50 @@ bool cuda_kernel_timeout(int device) {
     return on != 0;
 }
 
+/* 0 where the driver or a device is missing (cuInit fails without one), with the error set. */
+int32_t cuda_count() {
+    if (load_cuda() != GPAP_OK) return 0;
+    int n = 0;
+    CUresult rc = g_cu.cuInit(0);
+    if (rc == CUDA_SUCCESS) rc = g_cu.cuDeviceGetCount(&n);
+    if (rc != CUDA_SUCCESS || n <= 0) {
+        const char *msg = nullptr;
+        if (rc != CUDA_SUCCESS) g_cu.cuGetErrorString(rc, &msg);
+        set_error("the NVIDIA driver reports no CUDA device%s%s", msg ? ": " : "", msg ? msg : "");
+        return 0;
+    }
+    return n;
+}
+
+gpap_status cuda_describe(int device, gpap_device_info *out) {
+    GPAP_TRY(load_cuda());
+    GPAP_CU(g_cu.cuInit(0));
+    int n = 0;
+    GPAP_CU(g_cu.cuDeviceGetCount(&n));
+    if (device < 0 || device >= n) {
+        set_error("CUDA device %d does not exist (%d device(s))", device, n);
+        return GPAP_ERR_ARG;
+    }
+    CUdevice dev = 0;
+    GPAP_CU(g_cu.cuDeviceGet(&dev, device));
+    *out = gpap_device_info{};
+    GPAP_CU(g_cu.cuDeviceGetName(out->name, (int)sizeof(out->name), dev));
+    size_t total = 0;
+    GPAP_CU(g_cu.cuDeviceTotalMem(&total, dev));
+    out->total_bytes = (int64_t)total;
+    int sms = 0, major = 0, minor = 0;
+    GPAP_CU(g_cu.cuDeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev));
+    GPAP_CU(g_cu.cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, dev));
+    GPAP_CU(g_cu.cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, dev));
+    out->compute_units = sms;
+    out->cc_major = major;
+    out->cc_minor = minor;
+    return GPAP_OK;
+}
+
 }  // namespace
 
 const GpuDriver kCudaDriver = {"cuda", cuda_open, cuda_memory, cuda_resident_warps,
-                               cuda_kernel_timeout};
+                               cuda_kernel_timeout, cuda_count, cuda_describe};
 
 }  // namespace gpap

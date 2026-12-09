@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -73,6 +74,7 @@ constexpr cl_bool CL_TRUE = 1;
 constexpr cl_bitfield CL_DEVICE_TYPE_GPU = 1u << 2;
 constexpr cl_bitfield CL_DEVICE_TYPE_ALL = 0xFFFFFFFFu;
 constexpr cl_uint CL_DEVICE_TYPE = 0x1000;
+constexpr cl_uint CL_DEVICE_MAX_COMPUTE_UNITS = 0x1002;
 constexpr cl_uint CL_DEVICE_MAX_WORK_GROUP_SIZE = 0x1004;
 constexpr cl_uint CL_DEVICE_MAX_MEM_ALLOC_SIZE = 0x1010;
 constexpr cl_uint CL_DEVICE_MAX_PARAMETER_SIZE = 0x1017;
@@ -1067,9 +1069,30 @@ bool opencl_kernel_timeout(int device) {
     return on != 0;
 }
 
+/* 0 where the library or a device is missing, with the error set (load_devices). */
+int32_t opencl_count() {
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (load_devices() != GPAP_OK) return 0;
+    return (int32_t)g_devices.size();
+}
+
+gpap_status opencl_describe(int device, gpap_device_info *out) {
+    std::lock_guard<std::mutex> lock(g_mu);
+    ClDevice *d = nullptr;
+    GPAP_TRY(device_at(device, &d));
+    *out = gpap_device_info{};
+    std::snprintf(out->name, sizeof(out->name), "%s", d->name.c_str());
+    out->total_bytes = d->total_mem;
+    cl_uint units = 0;
+    if (g_cl.clGetDeviceInfo(d->id, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof(units), &units,
+                             nullptr) == CL_SUCCESS)
+        out->compute_units = (int32_t)units;
+    return GPAP_OK;
+}
+
 }  // namespace
 
 const GpuDriver kOpenClDriver = {"opencl", opencl_open, opencl_memory, opencl_resident_warps,
-                                 opencl_kernel_timeout};
+                                 opencl_kernel_timeout, opencl_count, opencl_describe};
 
 }  // namespace gpap

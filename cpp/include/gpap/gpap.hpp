@@ -479,6 +479,15 @@ inline std::int64_t parse_mem_limit(const std::string &spec, std::int64_t total_
     return bytes;
 }
 
+/** The devices of the backend $GPAP_BACKEND names now (gpap_device_count): 0 where it sees
+ *  none. device_info() throws for an ordinal past the count. */
+inline std::int32_t device_count() { return gpap_device_count(); }
+inline gpap_device_info device_info(int device = 0) {
+    gpap_device_info info{};
+    check(gpap_device_info_get(device, &info), "gpap_device_info_get");
+    return info;
+}
+
 inline std::string version() { return gpap_version(); }
 /** Identity of this exact build; key a cache of measurements on this, never on version(). */
 inline std::string build_id() { return gpap_build_id(); }

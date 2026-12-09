@@ -192,6 +192,17 @@ class Counters(ctypes.Structure):
     _fields_ = [("ops", c_int64), ("props", c_int64), ("decs", c_int64), ("launches", c_int64)]
 
 
+class DeviceInfo(ctypes.Structure):
+    """Mirror of `gpap_device_info`: what the backend says about a device without an engine. A
+    field of 0 is one it cannot report: free memory and the compute capability on opencl."""
+    _fields_ = [("_name", ctypes.c_char * 256), ("total_bytes", c_int64), ("free_bytes", c_int64),
+                ("compute_units", c_int32), ("cc_major", c_int32), ("cc_minor", c_int32)]
+
+    @property
+    def name(self) -> str:
+        return self._name.decode(errors="replace")
+
+
 class SampleConfig(ctypes.Structure):
     _fields_ = [("random_order", c_int32), ("batch", c_int32), ("soft", c_int32)]
 
@@ -255,6 +266,8 @@ def _declare(lib: ctypes.CDLL) -> None:
         ("gpap_backend", [], c_char_p),
         ("gpap_engine_backend", [c_void_p], c_char_p),
         ("gpap_engine_device_name", [c_void_p], c_char_p),
+        ("gpap_device_count", [], c_int32),
+        ("gpap_device_info_get", [c_int, POINTER(DeviceInfo)], c_int),
         ("gpap_engine_clock_hz", [c_void_p], ctypes.c_double),
         ("gpap_engine_reset", [c_void_p, c_int32], c_int),
         ("gpap_engine_apply", [c_void_p, _I32P, c_int32], c_int),
@@ -389,6 +402,24 @@ def backend() -> str:
     if name is None:
         raise GpapError(1, "GPAP_BACKEND", load().gpap_last_error().decode(errors="replace"))
     return name.decode()
+
+
+def device_count() -> int:
+    """Devices of the backend a new engine gets ($GPAP_BACKEND): 0 where it sees none, the
+    reason in `last_error()`."""
+    return int(load().gpap_device_count())
+
+
+def device_info(device: int = 0) -> DeviceInfo:
+    """What that backend says about device `device` (gpap_device_info_get). Raises for an
+    ordinal past `device_count()`."""
+    out = DeviceInfo()
+    check(load().gpap_device_info_get(int(device), byref(out)), "gpap_device_info_get")
+    return out
+
+
+def last_error() -> str:
+    return load().gpap_last_error().decode(errors="replace")
 
 
 def trail_cap(num_vars: int) -> int:
@@ -678,7 +709,7 @@ class Formula:
 class Engine:
     """Owns a `gpap_engine*`: the packed row state, the launches and the readout. The BASE Python
     wrapper over the ABI, so every readout returns NUMPY — the state lives in library-owned device
-    memory. `bcp_engine.BCPEngine` adapts it to torch; `probe.LiteralProbe` uses it directly."""
+    memory. `bcp_engine.BCPEngine` and `probe.LiteralProbe` are the faces over it."""
 
     # Mirrors gpap_mode in gpap.h — AUTO is 0, so a zeroed options struct is the default.
     MODE_AUTO, MODE_SCALAR, MODE_WAVE = 0, 1, 2
@@ -806,6 +837,9 @@ class Engine:
         check(load().gpap_engine_apply(self._h, _p(d, c_int32), d.shape[1]), "apply")
 
     def apply_dev(self, ptr: int, L: int) -> None:
+        """apply() from a (K, L) int32 matrix at a CUDA device address the caller owns, 16-byte
+        aligned (gpap_engine_apply_dev). The binding only: no face passes a device pointer, and
+        the tests reach the ABI through it."""
         check(load().gpap_engine_apply_dev(self._h, ptr, L), "apply(dev)")
 
     def apply_clean(self, decisions: np.ndarray) -> None:
@@ -830,7 +864,7 @@ class Engine:
 
     def trajectory_dev(self, ptr: int, P: int, n_support: int, B: int, seed: int,
                        soft: bool = False) -> int:
-        """Same, with `order` already on the device (e.g. a torch tensor's data_ptr), zero-copy."""
+        """Same, with `order` at a CUDA device address the caller owns, as for apply_dev."""
         rounds = c_int32(0)
         check(load().gpap_engine_trajectory_dev(self._h, ptr, int(P), int(n_support), int(B),
                                                 int(seed), 1 if soft else 0, byref(rounds)),
