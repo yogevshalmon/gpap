@@ -80,12 +80,12 @@ libgpap needs no OpenCL at build time. At run time it opens the system's ICD loa
 - **Native Linux, NVIDIA GPU.** The driver ships OpenCL. Install the ICD loader
   (`ocl-icd-libopencl1` on Debian and Ubuntu) and check that `clinfo -l` lists the card.
 - **WSL2, NVIDIA GPU.** The driver exposes CUDA but not OpenCL. PoCL's CUDA driver runs OpenCL
-  kernels on the card through CUDA: `scripts/setup_opencl.sh cuda` installs it without root.
-  Its compiler is not NVIDIA's, so use it for correctness and take rates on native Linux.
-  The script also arranges the two things that driver needs and conda does not provide:
-  NVIDIA's `libdevice` bitcode, taken from the triton wheel because GPAP installs no CUDA
-  toolkit, and a loader directory that holds PoCL alone. A second driver with its own LLVM in
-  the same process (Oclgrind is one) makes PoCL's compiler abort on every kernel.
+  kernels through CUDA: `scripts/setup_opencl.sh cuda` installs it without root, with NVIDIA's
+  `libdevice` bitcode from the triton wheel and a loader directory that holds PoCL alone, since a
+  second driver with its own LLVM in the process (Oclgrind is one) makes PoCL's compiler abort on
+  every kernel. Use it for correctness, from one thread: its compiler is not NVIDIA's, so take rates
+  on native Linux, and engines in several threads at once can abort or hang PoCL
+  ([issue 78](https://github.com/yogevshalmon/gpap/issues/78)).
 - **Any machine, no GPU.** `scripts/setup_opencl.sh cpu` installs PoCL 7.2's CPU driver from
   conda-forge. It runs the kernels on the processor, which is how CI executes them. Not PoCL
   3.0, the one on PyPI: it miscompiles the WAVE kernels for a processor with AVX-512 unless
