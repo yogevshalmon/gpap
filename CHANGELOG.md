@@ -204,6 +204,24 @@ change does not.
   to `parse`, the library's first load to `construct`, and the run's report (provenance, memory,
   rates) to `output`; on an A100 node they had left about 15 ms of the first run unbilled.
 
+### Embedding
+- libgpap embeds in a host's build (`add_subdirectory`, or `FetchContent` with `SOURCE_SUBDIR cpp`).
+  `GPAP_WITH_CUDA=OFF` builds it without `cuda.h` and the generated kernels; the OpenCL plug is
+  then the default backend, and `GPAP_BACKEND=cuda` is refused with a message. `GPAP_SHARED=OFF`
+  builds it static. Only a top-level GPAP builds its examples and test drivers by default, sets a
+  default build type and installs itself. The target is also `gpap::gpap`. `cpp/examples/embed/`
+  is such a host.
+- A host can bring its own GPU plug. The GPU socket moved from `cpp/src/gpu_api.hpp` to the
+  public `<gpap/gpu_api.hpp>`, which states the plug contract: `gpap::engine_create_on` creates an
+  engine on a `gpap::Gpu` the host opened (its memory is the host's to count: it reports a
+  `GRANT`, and no memory limit applies), `gpap::open_gpu` opens GPAP's own plug and
+  `gpap::set_error` sets a plug's message. `Gpu::resident_warps()` (default 0) and
+  `Gpu::kernel_timeout()` (default true) answer what the engine asked GPAP's driver table, which
+  stays internal; a host plug's stated clock is checked as GPAP's own. The OpenCL launch rules,
+  the kernel list included, moved into the public `<gpap/opencl_launch.hpp>`, shared by GPAP's
+  OpenCL plug and host plugs; a host plug that compiles `bcp.cl` as it is runs one piece and no
+  clock. `cpp/examples/host_plug.cpp` is such a plug. Additive: same soname.
+
 ### Evaluation
 - `eval/colab/colab_supervisor.py` drives the VM through `colab ssh` and needs google-colab-cli
   0.8 or later, which removed the `console` it used; it refuses an older CLI at start
