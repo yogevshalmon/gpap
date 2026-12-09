@@ -233,6 +233,8 @@ change does not.
   seed, so a seed delivers the same samples on every device. They came from torch's generator on
   the formula's device, so a seed now delivers other samples than before. Model counts do not
   change.
+- The warmup and mining run on every backend. They were skipped where torch saw no CUDA GPU,
+  so an OpenCL run on such a machine now mines and warms up as a CUDA run does.
 - Fixed: a run's `phases` sum to `wall_total_s` in a fresh process too. The wire map is billed
   to `parse`, the library's first load to `construct`, and the run's report (provenance, memory,
   rates) to `output`; on an A100 node they had left about 15 ms of the first run unbilled.
