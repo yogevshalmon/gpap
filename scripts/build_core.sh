@@ -3,8 +3,8 @@
 #
 #   scripts/build_core.sh              # compile kernels for THIS GPU, then the library
 #   scripts/build_core.sh --arch 80    # cross-compile the kernels for sm_80 (no GPU needed)
-#   scripts/build_core.sh --install    # also copy the .so into gpap/lib/ so Python finds it
-#                                      #   without the repo build directory
+#   scripts/build_core.sh --install    # also put the .so in gpap/lib/, in place of an older one,
+#                                      #   so Python finds it without the repo build directory
 #
 # Requirements: a C++17 compiler, cmake, and python+triton (build time only — it compiles the
 # CUDA kernels ahead of time). NO CUDA toolkit, no nvcc, no NVIDIA driver: on a machine without
@@ -64,7 +64,10 @@ echo "==> building"
 cmake --build "$BUILD" -j "$(nproc 2>/dev/null || echo 4)"
 
 if [[ "$INSTALL" == "1" ]]; then
+    # Replace the library, not add to it: pyproject.toml packages every lib/libgpap.so*, so an
+    # older library's files (another soname or version) would ship beside the new ones.
     mkdir -p "$REPO/gpap/lib"
+    rm -f "$REPO/gpap/lib"/libgpap.so*
     cp -a "$BUILD"/libgpap.so* "$REPO/gpap/lib/"
     echo "==> installed -> gpap/lib/libgpap.so"
 fi
