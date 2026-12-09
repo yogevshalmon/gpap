@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+using gpap::dimacs_from_lit_index;
 using gpap::set_error;
 
 namespace {
@@ -34,11 +35,6 @@ int64_t sat_mul(int64_t a, int64_t b) {
     if (a == 0 || b == 0) return 0;
     if (a > kInfinite / b) return kInfinite;
     return a * b;
-}
-
-inline int32_t to_dimacs(int32_t idx) {
-    const int32_t v = idx / 2 + 1;
-    return (idx % 2) ? -v : v;
 }
 
 /* How many k-subsets of `pool` there are, EXACTLY, without generating any. Without distinct_vars
@@ -148,7 +144,7 @@ void append_conflicts(const std::vector<int32_t> &tuples, const std::vector<int8
         if (!flags[static_cast<size_t>(r)]) continue;
         for (int32_t j = 0; j < k; ++j)
             out->conflicts.push_back(
-                to_dimacs(tuples[static_cast<size_t>(r) * static_cast<size_t>(k) + j]));
+                dimacs_from_lit_index(tuples[static_cast<size_t>(r) * static_cast<size_t>(k) + j]));
         out->stats.conflicts += 1;
     }
 }

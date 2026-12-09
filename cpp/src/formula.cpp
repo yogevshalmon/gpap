@@ -18,18 +18,13 @@
 #include <utility>
 #include <vector>
 
+using gpap::dimacs_from_lit_index;
 using gpap::set_error;
 
 /* DIMACS -> 2N index, or -1 if the literal is 0 or out of range (gpap::lit_index_from_dimacs
  * is the conversion; this only narrows). Do not take the magnitude before the range check. */
 static inline int32_t lit_index(int32_t ext, int32_t nv) {
     return (int32_t)gpap::lit_index_from_dimacs(ext, nv);
-}
-
-/* The inverse: 2N literal index -> signed DIMACS literal. */
-static inline int32_t to_dimacs(int32_t li) {
-    const int32_t v = (li >> 1) + 1;
-    return (li & 1) ? -v : v;
 }
 
 extern "C" gpap_status gpap_packed_envelope(int32_t num_vars, int32_t max_clause_len,
@@ -453,9 +448,10 @@ extern "C" gpap_status gpap_formula_clauses(const gpap_formula *f, int32_t *lits
             const int32_t p = -src - 1;            /* merged pair index */
             if (p < f->num_bin)
                 for (int i = 0; i < 2; ++i)
-                    lits_out[pos + i] = to_dimacs(f->bin_pairs[static_cast<size_t>(2 * p + i)]);
+                    lits_out[pos + i] =
+                        dimacs_from_lit_index(f->bin_pairs[static_cast<size_t>(2 * p + i)]);
             else
-                lits_out[pos] = to_dimacs(
+                lits_out[pos] = dimacs_from_lit_index(
                     f->unit_lits[static_cast<size_t>(p - f->num_bin)]);
         }
         pos += n;
@@ -463,7 +459,7 @@ extern "C" gpap_status gpap_formula_clauses(const gpap_formula *f, int32_t *lits
     const int64_t num_lits = 2ll * f->num_vars;
     for (int64_t l = 0; l < num_lits; ++l) {
         const int64_t in_clause = l ^ 1;                       /* the literal the clause holds */
-        const int32_t dimacs = to_dimacs(static_cast<int32_t>(in_clause));
+        const int32_t dimacs = dimacs_from_lit_index(static_cast<int32_t>(in_clause));
         for (int32_t k = f->occ_mid[static_cast<size_t>(l)];
              k < f->occ_offsets[static_cast<size_t>(l) + 1]; ++k)
             lits_out[long_pos[static_cast<size_t>(f->occ_clauses[static_cast<size_t>(k)])]++] =

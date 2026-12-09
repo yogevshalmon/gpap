@@ -44,6 +44,13 @@ inline int64_t lit_index_from_dimacs(int32_t lit, int32_t num_vars) {
     return 2 * (v - 1) + (lit < 0 ? 1 : 0);
 }
 
+/* The inverse: internal 2N index -> signed DIMACS literal, for an index the conversion above
+ * returns (never -1). */
+inline int32_t dimacs_from_lit_index(int32_t idx) {
+    const int32_t v = idx / 2 + 1;
+    return (idx & 1) ? -v : v;
+}
+
 #define GPAP_TRY(expr)                                                                   \
     do {                                                                                 \
         gpap_status _st = (expr);                                                        \
