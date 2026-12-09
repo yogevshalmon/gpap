@@ -672,3 +672,24 @@ def test_sampling_commands_refuse_the_opencl_backend_up_front(monkeypatch, tmp_p
         with pytest.raises(SystemExit, match="sampling needs the cuda backend"):
             cli_main(argv)
     assert not started, "gpap bench began its run on a backend that cannot sample"
+
+
+def test_info_lists_every_device_it_can_describe(monkeypatch, capsys):
+    """One device `gpap info` cannot describe gets its own error line, and the devices after it
+    are still listed: they are the numbers `--device` takes."""
+    import gpap.cli as _cli
+    import gpap.engine.device as device_mod
+    from gpap.engine import _core
+
+    def info(d=None):
+        if d == 0:
+            raise RuntimeError("cannot open it")
+        return {"backend": "opencl", "device": d, "name": "Y", "total": 4e9, "free": None,
+                "compute_units": 8, "capability": None}
+    monkeypatch.setattr(_core, "backend", lambda: "opencl")
+    monkeypatch.setattr(_core, "device_count", lambda: 2)
+    monkeypatch.setattr(device_mod, "device_info", info)
+    _cli._print_devices()
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("device 0: unavailable (cannot open it)"), lines
+    assert lines[1].startswith("device 1: Y"), lines

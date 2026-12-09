@@ -756,7 +756,11 @@ def _print_devices() -> None:
                   f"CANNOT run here (no CPU path){alt}")
             return
         for d in range(n):
-            i = device_info(d)
+            try:
+                i = device_info(d)
+            except Exception as e:  # noqa: BLE001 — that device's line; the others still follow
+                print(f"device {d}: unavailable ({e})  ({backend})")
+                continue
             free = f" ({i['free'] / 1e9:.1f} GB free)" if i["free"] else ""
             units = (f"SM {i['capability']} x{i['compute_units']}" if i["capability"]
                      else f"{i['compute_units']} compute units")
