@@ -121,6 +121,17 @@ PYFIX
     "$PY_BIN" -m pip install -q pycryptosat "python-sat>=0.1.8.dev0,<1.10" pandas tqdm \
         || echo "[warn] rival python deps (pycryptosat/python-sat/pandas/tqdm) failed to install"
 
+    # torch: all three samplers run on it, and gpap no longer installs it (issue 107). The build
+    # the artifact lock pins, from its index, unless one is installed already: a driver too old
+    # for that CUDA takes another build of the same torch first (requirements-artifact.txt).
+    if ! "$PY_BIN" -c "import torch" >/dev/null 2>&1; then
+        lock="$REPO_ROOT/eval/artifact/requirements-artifact.txt"
+        # shellcheck disable=SC2046  # the index line is two words on purpose
+        "$PY_BIN" -m pip install -q $(grep -E '^--extra-index-url ' "$lock") \
+            "$(grep -E '^torch==' "$lock")" \
+            || echo "[warn] torch, the compared samplers' dependency, failed to install"
+    fi
+
     # The engine. There is no Python fallback, so without libgpap every GPAP row of every stage
     # errors out: build it first and fail loudly.
     if ! bash "$REPO_ROOT/scripts/build_core.sh"; then

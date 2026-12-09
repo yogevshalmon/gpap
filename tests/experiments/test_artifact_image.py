@@ -122,3 +122,16 @@ def test_the_image_scripts_parse(name):
     """`bash -n`: a syntax error in these shows only when someone builds or starts an image."""
     r = subprocess.run(["bash", "-n", str(ARTIFACT / name)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_rivals_setup_installs_the_torch_the_lock_pins():
+    """gpap installs no torch (issue 107), and the compared samplers run on it, so the rivals'
+    setup installs the lock's torch from the lock's index where none is installed. What its two
+    grep lines pick out of the lock is exactly that index and that pin."""
+    setup = (REPO / "eval" / "rivals" / "rivals_setup.sh").read_text()
+    picks = ("$(grep -E '^--extra-index-url ' \"$lock\")", "\"$(grep -E '^torch==' \"$lock\")\"")
+    assert all(p in setup for p in picks), "rivals_setup.sh no longer installs the lock's torch"
+    r = subprocess.run(["bash", "-c", f"lock={shlex.quote(str(LOCK))}; echo {' '.join(picks)}"],
+                       capture_output=True, text=True, timeout=30)
+    index = re.search(r"^--extra-index-url\s+(\S+)", LOCK.read_text(), re.M).group(1)
+    assert r.stdout.split() == ["--extra-index-url", index, f"torch=={_locked('torch')}"], r
