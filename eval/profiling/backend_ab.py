@@ -244,7 +244,7 @@ def measure(cnf, arms, args):
     del eng
     chunks = int(min(args.max_chunks, max(args.min_chunks, round(args.target_s / max(t, 1e-6)))))
     tuples = tuples[:chunks * K]
-    first = tuples[:K].astype(np.int64)                 # DIMACS -> the engine's literal index
+    first = tuples[:K].astype(np.int32)                 # DIMACS -> the engine's literal index
     decisions = 2 * (np.abs(first) - 1) + (first < 0)
     row.update(chunks=chunks, tuples=int(len(tuples)))
 

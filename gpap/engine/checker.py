@@ -98,7 +98,7 @@ class AssumptionChecker:
 
     def chunk_size(self, n_sets: int, max_lits: int = 1) -> int:
         """Assumption sets one launch can hold — the K the caller never has to name. A binding of
-        the core's `gpap_check_chunk_size`: per-row state plus the (K, L) int64 decision tensor
+        the core's `gpap_check_chunk_size`: per-row state plus the (K, L) int32 decision tensor
         only this entry point allocates, read against LIVE free memory and bounded by the
         sampler's cap (an over-large chunk spills to host RAM silently)."""
         return self.engine.check_chunk_size(n_sets, max_lits)

@@ -98,7 +98,7 @@ def test_circuit_kernel_matches_reference(circuit_cnfs, name):
     eng = BCPEngine(f)
     eng.reset(K)
     asg = eng.assignment.cpu()
-    dec = torch.full((K, 8), -1, dtype=torch.int64)
+    dec = torch.full((K, 8), -1, dtype=torch.int32)
     for k in range(K):
         free = [v for v in range(nv) if asg[k, 2 * v] == 0 and asg[k, 2 * v + 1] == 0]
         for j, v in enumerate(rng.sample(free, min(8, len(free)))):

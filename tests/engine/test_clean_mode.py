@@ -102,7 +102,7 @@ def test_deep_row_guard_streams_exactly(mode):
     eng = _core.Engine(f, mode=mode)
     eng.reset(4)
     baseline = eng.packed_rows(np.arange(4))
-    d = np.array([[0], [2 * (nv - 1) + 1], [-1], [4]], dtype=np.int64)  # deep, deep, empty, deep
+    d = np.array([[0], [2 * (nv - 1) + 1], [-1], [4]], dtype=np.int32)  # deep, deep, empty, deep
     eng.reset(4)
     eng.apply_clean(d)
     a, c = eng.flags()
@@ -120,7 +120,7 @@ def test_k_shrink_grow_bookkeeping():
     eng = _core.Engine(f)
     eng.reset(64)
     baseline64 = eng.packed_rows(np.arange(64))
-    d = np.array([[0]] * 64, dtype=np.int64)
+    d = np.array([[0]] * 64, dtype=np.int32)
 
     eng.reset(64)                                    # lite (nothing dirtied since baseline read)
     eng.apply_clean(d)
@@ -154,7 +154,7 @@ def test_pure_binary_formula_is_stateless(mode):
     twin.reset(4)
     assert eng.packed_rows(np.arange(4)).shape == (4, 0)
 
-    d = np.array([[0], [2 * (nv - 1) + 1], [-1], [1]], dtype=np.int64)   # +1, -nv, pad, -1
+    d = np.array([[0], [2 * (nv - 1) + 1], [-1], [1]], dtype=np.int32)   # +1, -nv, pad, -1
     eng.apply_clean(d)
     twin.apply(d)
     ea, ec = eng.flags()
@@ -186,7 +186,7 @@ def test_plain_apply_and_trajectory_invalidate():
     eng = _core.Engine(f)
     eng.reset(8)
     baseline = eng.packed_rows(np.arange(8))
-    d = np.array([[0]] * 8, dtype=np.int64)
+    d = np.array([[0]] * 8, dtype=np.int32)
 
     eng.apply(d)                                     # plain apply: rows now dirty
     eng.reset(8)
@@ -211,14 +211,14 @@ def test_recache_moves_the_baseline():
     f = _core.Formula.from_clauses(nv, clauses)
     eng = _core.Engine(f)
     eng.reset(1)
-    eng.apply(np.array([[0]], dtype=np.int64))       # make x1 true -> x2 -> x3, ~x5
+    eng.apply(np.array([[0]], dtype=np.int32))       # make x1 true -> x2 -> x3, ~x5
     eng.recache_flush()
     eng.reset(6)
     full, lite = eng.reset_stats()
     assert lite == 0, "reset after recache must be a full broadcast"
     new_baseline = eng.packed_rows(np.arange(6))
     # probe ~x6 on the new baseline: falsifies +6 in (3|4|6), the one packed word here
-    eng.apply_clean(np.array([[2 * 5 + 1]] * 6, dtype=np.int64))
+    eng.apply_clean(np.array([[2 * 5 + 1]] * 6, dtype=np.int32))
     assert (eng.packed_rows(np.arange(6)) == new_baseline).all()
     eng.reset(6)
     assert eng.reset_stats()[1] == 1
@@ -235,7 +235,7 @@ def test_gpap_clean_env_disables(monkeypatch):
     eng.reset(4)
     baseline = eng.packed_rows(np.arange(4))
     eng.reset(4)
-    eng.apply_clean(np.array([[0]] * 4, dtype=np.int64))       # x1 -> x2 -> x3: dirties words
+    eng.apply_clean(np.array([[0]] * 4, dtype=np.int32))       # x1 -> x2 -> x3: dirties words
     assert (eng.packed_rows(np.arange(4)) != baseline).any(), \
         "with GPAP_CLEAN=0 the fixpoint state must survive the launch"
     eng.reset(4)
@@ -250,7 +250,7 @@ def _engine_after_clean():
     f = _core.Formula.from_clauses(8, [[-1, 2], [-2, 3], [3, 4], [-3, -5], [1, 6]])
     e = _core.Engine(f)
     e.reset(4)
-    e.apply_clean(np.array([[0]] * 4, dtype=np.int64))    # x1 TRUE -> propagates
+    e.apply_clean(np.array([[0]] * 4, dtype=np.int32))    # x1 TRUE -> propagates
     return e
 
 
@@ -276,7 +276,7 @@ def test_bitmap_readouts_are_served_after_clean():
         f = _core.Formula.from_clauses(8, [[-1, 2], [-2, 3], [3, 4], [-3, -5], [1, 6]])
         e = _core.Engine(f)
         e.reset(4)
-        dec = np.array([[0], [1], [-1], [8]], dtype=np.int64)   # x1, ~x1, nothing, x5
+        dec = np.array([[0], [1], [-1], [8]], dtype=np.int32)   # x1, ~x1, nothing, x5
         (e.apply_clean if clean else e.apply)(dec)
         e.selection_set(2, [0, 1, 2, 3])
         asg = e.assignment_rows(2, 4)
@@ -300,7 +300,7 @@ def test_plain_apply_leaves_everything_usable():
     f = _core.Formula.from_clauses(8, [[-1, 2], [-2, 3], [3, 4], [-3, -5], [1, 6]])
     e = _core.Engine(f)
     e.reset(4)
-    e.apply(np.array([[0]] * 4, dtype=np.int64))
+    e.apply(np.array([[0]] * 4, dtype=np.int32))
     assert e.sat_rows([0]).shape == (1, e.num_clauses)
     e.recache_flush()                                     # must not raise
     assert e.reset_stats()[1] == 0
@@ -316,12 +316,12 @@ def test_reset_clears_the_divergence():
 
 @pytest.mark.parametrize("rows", [1, 3, 8])
 def test_apply_validates_row_count(rows):
-    """Both entry points check the row count. The C side reads K*L int64s, so a short array
+    """Both entry points check the row count. The C side reads K*L int32s, so a short array
     would be read past its end and the garbage used as literal indices."""
     f = _core.Formula.from_clauses(6, [[1, 2], [-1, 3]])
     e = _core.Engine(f)
     e.reset(4)
-    d = np.zeros((rows, 1), dtype=np.int64)      # parametrized 1/3/8, never the sized 4
+    d = np.zeros((rows, 1), dtype=np.int32)      # parametrized 1/3/8, never the sized 4
     for fn in (e.apply, e.apply_clean):
         with pytest.raises(ValueError, match="rows but the engine is sized"):
             fn(d)

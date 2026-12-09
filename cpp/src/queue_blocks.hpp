@@ -57,10 +57,10 @@ constexpr double kQueueWatchdogSliceS = 1.0;
 int64_t queue_next_block(const QueueWork &w, double seconds_left);
 
 /* A queued sweep fills a launch from its source this many literals at a time (probe.cpp,
- * sweep_on_queue), through one small 64-bit buffer it reuses, into the launch's 32-bit matrix.
- * The host memory a launch touches then follows the matrix it uploads: drawn whole, a launch of
- * max_jobs sets would first hold its literals at twice the width, in a buffer that grows by
- * doubling into fresh pages (PROBE_QUEUE_FINDINGS.md §13). */
+ * sweep_on_queue), through one small buffer it reuses, into the launch's matrix. The host
+ * memory a launch touches then follows the matrix it uploads: drawn whole, a launch of max_jobs
+ * sets would first hold its literals a second time, in a buffer that grows by doubling into
+ * fresh pages (PROBE_QUEUE_FINDINGS.md §13). */
 constexpr int64_t kQueueHostSliceLits = 1 << 16;
 
 }  // namespace gpap

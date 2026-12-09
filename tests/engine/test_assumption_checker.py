@@ -116,7 +116,7 @@ def test_chunk_size_is_bounded_and_positive():
     assert ck.chunk_size(0, 1) == 1, "floor of 1 even for an empty ask (historical contract)"
     assert ck.chunk_size(10**9, 3) > 0
     assert ck.chunk_size(10**9, 100_000) >= 1, "a huge L must not drive it to zero"
-    assert ck.chunk_size(10**9, 3) >= ck.chunk_size(10**9, 100_000), "L costs 8 bytes/row"
+    assert ck.chunk_size(10**9, 3) >= ck.chunk_size(10**9, 100_000), "L costs 4 bytes/row"
 
 
 def test_engine_is_built_once_and_reused():

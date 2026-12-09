@@ -55,7 +55,7 @@ def test_check_sound_agrees_with_an_independent_recount(mode):
     core.reset(K)
     # Wide random assumptions: plenty of rows conflict, a few survive.
     dec = np.array([[2 * v + rng.randint(0, 1) for v in rng.sample(range(nv), 12)]
-                    for _ in range(K)], dtype=np.int64)
+                    for _ in range(K)], dtype=np.int32)
     core.apply(dec)
 
     rows = np.arange(K, dtype=np.int32)
@@ -137,7 +137,7 @@ def test_a_zero_width_launch_does_not_report_the_previous_one(entry):
         rounds = core.trajectory(np.empty(0, dtype=np.int32), 0, 1, 999)
         assert rounds == 0
     else:
-        core.apply(np.empty((K, 0), dtype=np.int64))
+        core.apply(np.empty((K, 0), dtype=np.int32))
     assert not core.num_propagated().any(), \
         f"a zero-width {entry} reported the previous launch's implications"
 
@@ -180,7 +180,7 @@ def test_m0_formula_resets_every_row():
     """With no clauses, reset still restores all K rows, not just row 0."""
     core = _core.Engine(_core.Formula.from_clauses(4, []))
     core.reset(2)
-    core.apply(np.array([[0], [3]], dtype=np.int64))       # lit indices: +x1 and -x2
+    core.apply(np.array([[0], [3]], dtype=np.int32))       # lit indices: +x1 and -x2
     act, conf = core.flags()
     assert act.all() and not conf.any()
     asg = core.rows_assignment(np.array([0, 1], dtype=np.int32))
@@ -327,7 +327,7 @@ def test_readout_slicing_matches_an_unsliced_read():
     core.reset(K)
     # Row r assumes its own free variable, so rows differ: after a reset every row is the same
     # baseline, and a slice loop that dropped its row offset would still compare equal.
-    core.apply(np.array([[2 * (1000 + r)] for r in range(K)], dtype=np.int64))
+    core.apply(np.array([[2 * (1000 + r)] for r in range(K)], dtype=np.int32))
     rows = np.arange(K, dtype=np.int32)
     core.selection_set(core.SCRATCH_SLOT, rows)
     cols = np.arange(nv, dtype=np.int32)
@@ -380,7 +380,7 @@ def test_a_row_never_writes_outside_itself(mode, shift):
 
     canaries = [i for i in range(K) if i % 3 == 1]
     L = 6
-    dec = np.full((K, L), -1, dtype=np.int64)
+    dec = np.full((K, L), -1, dtype=np.int32)
     for i in range(K):
         if i in canaries:
             continue                            # all padding: this row must not move

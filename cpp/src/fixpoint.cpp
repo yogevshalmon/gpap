@@ -370,7 +370,7 @@ class QueueRows {
         }
         return GPAP_OK;
     }
-    gpap_status fold(const std::vector<int64_t> &units, std::vector<int32_t> &fixed,
+    gpap_status fold(const std::vector<int32_t> &units, std::vector<int32_t> &fixed,
                      bool *conflict) {
         return q_.fold(units.data(), static_cast<int32_t>(units.size()), &fixed, conflict);
     }
@@ -394,20 +394,19 @@ class ChunkRows {
     bool stops() const { return false; }
     gpap_status launch(const int32_t *jobs, int64_t n, bool, int8_t *flags, int64_t *, double,
                        int64_t *done) {
-        dec_.assign(jobs, jobs + n);
         GPAP_TRY(gpap::engine_reset_keeping(e_, static_cast<int32_t>(n), batch_));
-        GPAP_TRY(gpap_engine_apply_clean(e_, dec_.data(), 1));
+        GPAP_TRY(gpap_engine_apply_clean(e_, jobs, 1));
         *done = n;
         return gpap_flags(e_, nullptr, flags, static_cast<int32_t>(n));
     }
-    gpap_status fold(const std::vector<int64_t> &units, std::vector<int32_t> &fixed,
+    gpap_status fold(const std::vector<int32_t> &units, std::vector<int32_t> &fixed,
                      bool *conflict) {
         const size_t n_lit = static_cast<size_t>(2) * static_cast<size_t>(e_->fs->num_vars);
         before_.resize(n_lit);
         after_.resize(n_lit);
         GPAP_TRY(gpap_engine_flushed_assignment(e_, before_.data()));
         lits_.resize(units.size());
-        for (size_t i = 0; i < units.size(); ++i) lits_[i] = dimacs_of(static_cast<int32_t>(units[i]));
+        for (size_t i = 0; i < units.size(); ++i) lits_[i] = dimacs_of(units[i]);
         GPAP_TRY(gpap_assume_units(e_, lits_.data(), static_cast<int32_t>(lits_.size())));
         *conflict = e_->fs->flush_conflict != 0;
         fixed.clear();
@@ -421,7 +420,6 @@ class ChunkRows {
   private:
     gpap_engine *e_;
     int32_t batch_;
-    std::vector<int64_t> dec_;
     std::vector<int8_t> before_, after_;
     std::vector<int32_t> lits_;
 };
@@ -443,9 +441,8 @@ class ChunkRows {
 template <typename Rows>
 gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Clock &clock,
                   gpap_probe *out) {
-    std::vector<int32_t> jobs, failed, fixed;
+    std::vector<int32_t> jobs, failed, fixed, units;
     std::vector<int8_t> flags;
-    std::vector<int64_t> units;
     int64_t left = o.max_tuples > 0 ? o.max_tuples : std::numeric_limits<int64_t>::max();
     double took = 0.0;     /* the last block's seconds, its literals, and the last launch's */
     int64_t ran = 0, step = 0;

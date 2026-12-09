@@ -17,7 +17,7 @@ flush's bitmap, the same fixpoints by confluence at a fraction of the per-row st
 
 Applications consume the engine through exactly two entry points. Batched assumption checking is
 K independent sets, one BCP fixpoint each — `reset(K)` then `apply_and_propagate(dec)`, a (K,L)
-int64 literal-index tensor with -1 padding, one launch to fixpoint, read back through `conflict`
+int32 literal-index tensor with -1 padding, one launch to fixpoint, read back through `conflict`
 / `assignment`; `check_sets(flat, offsets)` is the batched form the core chunks itself, and two
 one-call faces sit over it, `AssumptionChecker` ("propagate THESE sets") and `LiteralProbe`
 ("propagate every k-SUBSET of this pool, within this budget"), which also owns the incremental

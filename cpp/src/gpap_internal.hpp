@@ -270,7 +270,7 @@ class QueuedCall {
      * the fold set true. `*conflict_out` = the units conflict at the root: the baseline is then
      * that state (flush_conflict set, as gpap_assume_units leaves it) and no claim covers the
      * rows, so the caller ends the call. Only where can_fold(). */
-    gpap_status fold(const int64_t *units, int32_t n, std::vector<int32_t> *fixed_out,
+    gpap_status fold(const int32_t *units, int32_t n, std::vector<int32_t> *fixed_out,
                      bool *conflict_out);
     /* The call is engaged, begin reserved room for folds, and the plug has the rebase kernel. */
     bool can_fold() const;
@@ -522,7 +522,7 @@ struct FormulaGrowth {
      * them), and its bitmap unchanged. */
     std::vector<int32_t> words;
     std::vector<int32_t> bits;
-    std::vector<int64_t> forced;   /* literals a new clause forces under the old baseline */
+    std::vector<int32_t> forced;   /* literals a new clause forces under the old baseline */
     bool conflict = false;         /* a new clause is false under it, or empty */
     std::shared_ptr<FormulaState> state;   /* set by formula_growth_upload */
 };

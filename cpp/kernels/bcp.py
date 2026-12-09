@@ -230,6 +230,27 @@ def _propagate_any(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_
 
 
 @triton.jit
+def _seed(ab_row, trail_row, dec_ptr, r, B):
+    """Assign the literals of row `r` of an (R, B) int32 matrix of literal indices, -1 = padding,
+    and queue them on the trail: a fixpoint row's decisions (r = the row) or a queued job's
+    (r = the job). Returns (tail, conflict); the literals assigned ARE the decisions. A literal
+    already true is skipped, one already false conflicts."""
+    conflict = B * 0            # runtime-typed int32 scalars (loop-carried)
+    tail = B * 0
+    for j in range(0, B):
+        lit = tl.load(dec_ptr + r * B + j)
+        if (lit >= 0) & (conflict == 0):
+            w = tl.load(ab_row + (lit >> 5))        # lit / lit^1 share this word
+            if (w & (1 << ((lit ^ 1) & 31))) != 0:  # contradicts existing / earlier seed
+                conflict = 1
+            elif (w & (1 << (lit & 31))) == 0:
+                tl.store(ab_row + (lit >> 5), w | (1 << (lit & 31)))
+                tl.store(trail_row + tail, lit)
+                tail += 1
+    return tail, conflict
+
+
+@triton.jit
 def _seed_and_propagate(st_row, ab_row, trail_row, dec_ptr, k,
                         occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
                         active_ptr, conflict_ptr, nprops_ptr, nops_ptr, ndecs_ptr,
@@ -240,24 +261,10 @@ def _seed_and_propagate(st_row, ab_row, trail_row, dec_ptr, k,
     _bcp_fixpoint_kernel and _bcp_fixpoint_clean_kernel, which must agree EXACTLY: CLEAN mode's
     gate (tests/engine/test_clean_mode.py) is that a clean launch reaches state identical to a plain
     one, so a divergence here is a wrong answer, not a slowdown."""
-    conflict = B * 0            # runtime-typed int32 scalar (loop-carried)
-    tail = B * 0
-    head = B * 0
-    nops = B * 0
-
-    # --- seed: assign each decision literal and queue it ---
-    for j in range(0, B):
-        lit64 = tl.load(dec_ptr + k * B + j)
-        if (lit64 >= 0) & (conflict == 0):
-            lit = lit64.to(tl.int32)
-            w = tl.load(ab_row + (lit >> 5))        # lit / lit^1 share this word
-            if (w & (1 << ((lit ^ 1) & 31))) != 0:  # contradicts existing / earlier seed
-                conflict = 1
-            elif (w & (1 << (lit & 31))) == 0:
-                tl.store(ab_row + (lit >> 5), w | (1 << (lit & 31)))
-                tl.store(trail_row + tail, lit)
-                tail += 1
+    tail, conflict = _seed(ab_row, trail_row, dec_ptr, k, B)
     ndecs = tail                # seeds assigned so far ARE the decisions
+    head = B * 0                # runtime-typed int32 scalars (loop-carried)
+    nops = B * 0
 
     head, tail, conflict, nops = _propagate_any(
         st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
@@ -278,7 +285,7 @@ def _bcp_fixpoint_kernel(
     ab_ptr,        # (K, NW) int32 assignment BITMAP (bit l = literal l TRUE)
     active_ptr,    # (K,) int8 flags
     conflict_ptr,
-    dec_ptr,       # (K, B)  int64 literal indices, -1 = padding
+    dec_ptr,       # (K, B)  int32 literal indices, -1 = padding
     occ_off_ptr,   # (2N+1,) int32 CSR offsets (occ[l] = entries where ~l appears); occ_mid ends
     occ_mid_ptr,   #   the binary prefix of occ[l]; occ_cls payloads the other literal (binary)
     occ_cls_ptr,   #   or the long clause id
@@ -516,27 +523,6 @@ def _bcp_fixpoint_clean_kernel(
 
 
 @triton.jit
-def _seed_job(ab_row, trail_row, dec_ptr, job, B):
-    """Assign the literals of job `job` — row `job` of the (N_JOBS, B) int32 matrix, -1 = padding —
-    and queue them: the seeding of _seed_and_propagate, indexed by the job and not by the row.
-    Returns (tail, conflict); the literals assigned ARE the job's decisions. A literal already
-    true is skipped, one already false conflicts the job."""
-    conflict = B * 0
-    tail = B * 0
-    for j in range(0, B):
-        lit = tl.load(dec_ptr + job * B + j)
-        if (lit >= 0) & (conflict == 0):
-            w = tl.load(ab_row + (lit >> 5))        # lit / lit^1 share this word
-            if (w & (1 << ((lit ^ 1) & 31))) != 0:
-                conflict = 1
-            elif (w & (1 << (lit & 31))) == 0:
-                tl.store(ab_row + (lit >> 5), w | (1 << (lit & 31)))
-                tl.store(trail_row + tail, lit)
-                tail += 1
-    return tail, conflict
-
-
-@triton.jit
 def _clean_bitmap(ab_row, ab_init_ptr, trail_row, tail, NW, W: tl.constexpr):
     """Rewrite every bitmap word this row's job can have set back to the baseline row
     (`ab_init_ptr` = the post-units-flush bitmap) — the queue's second restore, beside
@@ -676,7 +662,7 @@ def _bcp_queue_kernel(
     sum_decs = k * 0
     job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
     while job < N_JOBS:
-        tail, conflict = _seed_job(ab_row, trail_row, dec_ptr, job, B)
+        tail, conflict = _seed(ab_row, trail_row, dec_ptr, job, B)
         ndecs = tail
         head = B * 0
         nops = B * 0

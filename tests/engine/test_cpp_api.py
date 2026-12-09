@@ -707,3 +707,51 @@ def test_the_cpp_vivify_wrapper_checks_what_only_it_can(tmp_path):
     assert "null offsets rejected: Engine::vivify: offsets is null|" in lines, lines
     bad = next(ln for ln in lines if ln.startswith("bad window "))
     assert bad.startswith("bad window rejected: ") and "window must be >= 0" in bad, bad
+
+
+_APPLY_SRC = r"""
+#include <gpap/gpap.hpp>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+int main(int, char **argv) {
+    gpap::AssumptionChecker checker(argv[1]);
+    gpap::Engine &e = checker.engine();
+    const std::vector<std::int32_t> dec = DEC;       // (4, 2) literal indices, -1 = padding
+    for (const bool clean : {false, true}) {
+        e.reset(4);
+        if (clean) e.apply_clean(dec, 2); else e.apply(dec, 2);
+        const auto conflict = e.flags().second;
+        const auto implied = e.num_propagated();
+        std::printf("%s", clean ? "apply_clean" : "apply");
+        for (int k = 0; k < 4; ++k)
+            if (conflict[k]) std::printf(" c"); else std::printf(" %d", implied[k]);
+        std::printf("\n");
+    }
+    std::printf("build %s\n", gpap::build_id().c_str());
+}
+"""
+
+
+def test_the_cpp_engine_applies_an_int32_matrix_as_python_does(tmp_path):
+    """`Engine::apply` and `Engine::apply_clean` hand the core the (K, L) int32 matrix it reads:
+    on the same formula and rows they give the conflict flags, and on the rows that do not
+    conflict the implied counts, that Python's `Engine.apply` gives."""
+    from gpap.engine import _core
+
+    rows = [[0, -1], [6, -1], [0, 6], [2, -1]]      # x1; x4; both, which conflict; x2
+    exe = _build_program(tmp_path, "apply", _APPLY_SRC.replace(
+        "DEC", "{" + ", ".join(str(x) for r in rows for x in r) + "}"))
+    cnf = tmp_path / "f.cnf"
+    cnf.write_text("p cnf 5 4\n-1 2 0\n-2 3 0\n-4 5 0\n-5 -3 0\n")   # x1 -> x2 -> x3; x4 -> x5 -> ~x3
+    out = subprocess.run([str(exe), str(cnf)], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    e = _core.Engine(_core.Formula.from_file(str(cnf)))
+    e.reset(4)
+    e.apply(rows)
+    conflict, implied = e.flags()[1], e.num_propagated()
+    assert conflict.tolist() == [0, 0, 1, 0]
+    want = " ".join("c" if c else str(int(p)) for c, p in zip(conflict, implied))
+    lines = out.stdout.splitlines()
+    assert f"build {_core.build_id()}" in lines, "the program ran another libgpap than Python"
+    assert lines[:2] == [f"apply {want}", f"apply_clean {want}"], (lines, want)

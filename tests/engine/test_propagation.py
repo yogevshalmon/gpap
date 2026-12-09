@@ -115,7 +115,7 @@ def _free_decisions(rng, engine, K, B, contradict_rows=()):
     """(K, B) literal indices over distinct free variables per row, as the sampler decides.
     Rows in `contradict_rows` get an l/~l pair instead, to take the conflict path."""
     asg = engine.assignment.cpu()
-    dec = np.full((K, B), -1, dtype=np.int64)
+    dec = np.full((K, B), -1, dtype=np.int32)
     for k in range(K):
         free = [v for v in range(asg.size(1) // 2) if asg[k, 2 * v] == 0 and asg[k, 2 * v + 1] == 0]
         if not free:
@@ -187,7 +187,7 @@ def test_scalar_and_wave_reach_the_same_fixpoint():
     rng = random.Random(19)
     nv, nc, K = 20, 55, 12
     clauses = random_cnf(rng, nv, nc, kmin=2)
-    dec = np.array([[rng.randrange(2 * nv)] for _ in range(K)], dtype=np.int64)
+    dec = np.array([[rng.randrange(2 * nv)] for _ in range(K)], dtype=np.int32)
     rows = np.arange(K, dtype=np.int32)
     out = {}
     for m in ("scalar", "wave"):
@@ -208,7 +208,7 @@ def test_the_wide_split_engages_past_the_16_bit_envelope():
     eng = _core.Engine(_core.Formula.from_clauses(nv, clauses))
     assert eng.shift == 8
     mid = 20_000
-    dec = np.array([[lit_idx(mid)], [lit_idx(-mid)]], dtype=np.int64)
+    dec = np.array([[lit_idx(mid)], [lit_idx(-mid)]], dtype=np.int32)
     eng.reset(2)
     eng.apply(dec)
     _, conflict = eng.flags()

@@ -215,9 +215,9 @@ def long_implied_clauses(rng, formula, nv, n, lo=20, hi=60, pads=2, back=2):
 
 
 def decision_matrix(sets):
-    """Assumption sets -> the engine's (n, L) int64 literal-index matrix, padded with -1."""
+    """Assumption sets -> the engine's (n, L) int32 literal-index matrix, padded with -1."""
     L = max(1, max((len(s) for s in sets), default=1))
-    d = np.full((len(sets), L), -1, dtype=np.int64)
+    d = np.full((len(sets), L), -1, dtype=np.int32)
     for i, s in enumerate(sets):
         for j, lit in enumerate(s):
             d[i, j] = lit_idx(lit)

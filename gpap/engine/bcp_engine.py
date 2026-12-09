@@ -43,14 +43,14 @@ def clauses_envelope(num_vars: int, clauses: list) -> "tuple[int | None, str]":
 
 def make_assumption_tensor(assumptions_lit_indices: list[list[int]],
                            device: torch.device) -> torch.Tensor:
-    """list[list[int]] -> a (K, L) int64 padded tensor for apply_and_propagate, L = the max
+    """list[list[int]] -> a (K, L) int32 padded tensor for apply_and_propagate, L = the max
     assumption count and -1 the pad. Build it once, before any timed path."""
     K = len(assumptions_lit_indices)
     L = max((len(lits) for lits in assumptions_lit_indices), default=0)
-    t = torch.full((K, L), -1, dtype=torch.long)
+    t = torch.full((K, L), -1, dtype=torch.int32)
     for k, lits in enumerate(assumptions_lit_indices):
         if lits:
-            t[k, :len(lits)] = torch.tensor(lits, dtype=torch.long)
+            t[k, :len(lits)] = torch.tensor(lits, dtype=torch.int32)
     return t.to(device)
 
 
@@ -62,7 +62,7 @@ class BCPEngine:
     """Packed-state BCP over K independent rows, on the C++ core.
 
         eng = BCPEngine(formula); eng.reset(K)   # occ + packed init + flush cache, then K rows
-        eng.apply_and_propagate(dec)             # (K,L) int64 lit indices, -1 pad; ONE launch
+        eng.apply_and_propagate(dec)             # (K,L) int32 lit indices, -1 pad; ONE launch
         eng.run_trajectory(order, n_support, B, seed, soft=...)   # sampling loop, ONE launch
         mid = eng.make_pair_mask(support_mask); n = eng.select_complete(mid, slot=0)
 
@@ -165,9 +165,9 @@ class BCPEngine:
         self._core.reset(K)
 
     def apply_and_propagate(self, decisions) -> None:
-        """Apply a (K, L) int64 decision tensor/array (-1 = padding) and BCP to fixpoint in ONE
-        launch (entry point 1). Duplicates are skipped; l/~l pairs and decisions contradicting
-        the assignment conflict the row."""
+        """Apply a (K, L) decision tensor/array of literal indices (-1 = padding; any integer
+        dtype, taken as int32) and BCP to fixpoint in ONE launch (entry point 1). Duplicates are
+        skipped; l/~l pairs and decisions contradicting the assignment conflict the row."""
         if isinstance(decisions, torch.Tensor):
             if decisions.dim() == 1:
                 decisions = decisions.unsqueeze(1)
@@ -184,11 +184,11 @@ class BCPEngine:
                         f"apply_and_propagate: decisions has {decisions.size(0)} rows but the "
                         f"engine is sized for K={k} — pass one row per assumption set, or "
                         f"reset({decisions.size(0)}) first")
-                d = decisions.to(torch.int64).contiguous()
+                d = decisions.to(torch.int32).contiguous()
                 self._core.apply_dev(d.data_ptr(), d.size(1))
                 return
             decisions = decisions.cpu().numpy()
-        d = np.ascontiguousarray(decisions, dtype=np.int64)
+        d = np.ascontiguousarray(decisions, dtype=np.int32)
         if d.ndim == 1:
             d = d.reshape(1, -1)
         if d.size == 0:
