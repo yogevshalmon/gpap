@@ -40,7 +40,7 @@ A sample is **projected** onto the formula's support:
 | `--k-cap` | `auto` | ceiling on the batch of trajectories per launch; `auto` is a number of rows per warp the GPU keeps resident ([ENGINE.md](ENGINE.md) §7), so it differs from card to card |
 | `--mem-limit` | no limit | most GPU memory GPAP may hold: `8G`, `512M`, `75%` of the device ([ENGINE.md](ENGINE.md) §7) |
 | `--mem-reserve` | 1 GiB | GPU memory GPAP leaves free for everything else: `2G`, `512M`, `5%`, `none` ([ENGINE.md](ENGINE.md) §7) |
-| `--device` | the current CUDA device | which GPU to run on |
+| `--device` | 0 | which device of the backend `GPAP_BACKEND` names (`gpap info` lists them) |
 | `--n-cov` | 0 (off) | after the run, collect this many full models to count distinct ones and verify them on the CPU; a self-check, kept out of every rate |
 
 **Portfolios.** A configuration is a variable order and a decision batch (how many variables a
