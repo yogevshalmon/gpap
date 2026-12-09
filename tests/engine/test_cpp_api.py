@@ -755,3 +755,31 @@ def test_the_cpp_engine_applies_an_int32_matrix_as_python_does(tmp_path):
     lines = out.stdout.splitlines()
     assert f"build {_core.build_id()}" in lines, "the program ran another libgpap than Python"
     assert lines[:2] == [f"apply {want}", f"apply_clean {want}"], (lines, want)
+
+
+def test_an_int64_device_matrix_no_longer_compiles(tmp_path):
+    """The device-pointer entry points take a typed `const int32_t *`: a caller written for 0.4,
+    which handed gpap_engine_apply_dev an int64 matrix as a bare address, fails to compile
+    instead of running with every literal misread, and an int32 device pointer compiles for
+    both entry points."""
+    import os
+    import shlex
+    import shutil
+    cxx = shlex.split(os.environ["CXX"]) if os.environ.get("CXX") else (
+        [c] if (c := shutil.which("c++") or shutil.which("g++")) else None)
+    if not cxx:
+        pytest.skip("no C++ compiler")
+    include = Path(__file__).parents[2] / "cpp/include"
+
+    def compiles(call):
+        src = tmp_path / "dev.cpp"
+        src.write_text("#include <gpap/gpap.h>\n#include <cstdint>\n"
+                       "void f(gpap_engine *e, const int64_t *dec64, const int32_t *dec32) {\n"
+                       f"    int32_t r = 0; (void)r; {call};\n}}\n")
+        return subprocess.run([*cxx, "-std=c++17", "-fsyntax-only", f"-I{include}", str(src)],
+                              capture_output=True, text=True, timeout=120).returncode == 0
+
+    assert not compiles("gpap_engine_apply_dev(e, (uintptr_t)dec64, 1)")
+    assert compiles("gpap_engine_apply_dev(e, dec32, 1)")
+    assert compiles("gpap_engine_trajectory_dev(e, dec32, 1, 1, 1, 5, 0, &r)")
+
