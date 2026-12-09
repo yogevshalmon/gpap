@@ -21,10 +21,8 @@ gets: the same answers, through the same API, with the differences below and the
 the first time the `cuda` backend is used, as the OpenCL plug opens the OpenCL library, so
 libgpap builds and loads on a machine without the NVIDIA driver, and an OpenCL engine never
 opens it. On such a machine only the `cuda` backend is missing. Under `GPAP_BACKEND=opencl` the
-Python faces and `gpap mine` / `gpap info` need no CUDA either: the engine takes host arrays,
-so their tensors live on the CPU, and a CUDA GPU in the same machine is left alone unless
-`--device` (or a `device` argument) names it. `gpap info` then lists that GPU as not the
-engine's; the engine's device is on its `GPU backend` line.
+Python faces and `gpap mine` / `gpap info` need no CUDA either: `--device` (or a `device`
+argument) numbers the OpenCL devices, GPUs first, and `gpap info` lists them.
 
 ## What it covers
 
@@ -116,8 +114,8 @@ runs on.
 Two sizing rules differ from CUDA, because OpenCL cannot answer the questions CUDA can:
 
 - **Free memory.** OpenCL has no free-memory query, so without a limit the budget starts from
-  the device's total memory. On a card that something else uses — another process, or torch in
-  the same one — say how much GPAP may hold with `--mem-limit` / `GPAP_MEM_LIMIT`
+  the device's total memory. On a card that something else uses — another process, or another
+  library in the same one — say how much GPAP may hold with `--mem-limit` / `GPAP_MEM_LIMIT`
   ([ENGINE.md](ENGINE.md) §7): on OpenCL the limit takes the place of the share of the total.
   GPAP's own engines on the device are counted either way: what the others hold comes out of
   the total before the share is taken, so two engines never both plan on the whole device.
@@ -241,7 +239,7 @@ reference (`opencl` marker: any OpenCL device, a CPU included) and with the CUDA
 for row (`gpu` and `opencl` together). Under `GPAP_BACKEND=opencl` the rest of the suite runs
 on OpenCL too. An `engine` test needs only an engine on the selected backend, so it runs on any
 OpenCL device; CI runs those on PoCL's CPU driver, on a runner with no NVIDIA driver. A `gpu`
-test needs CUDA tensors, a `cuda_only` one tests what only the CUDA backend has, and a test that
+test needs a CUDA device, a `cuda_only` one tests what only the CUDA backend has, and a test that
 samples is skipped when the backend refuses the trajectory kernel by name. Every other failure
 is a real one, and an OpenCL install that cannot compile `bcp.cl` fails the OpenCL tests
 instead of skipping them.

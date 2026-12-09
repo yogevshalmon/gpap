@@ -45,7 +45,7 @@ gpap/                    the Python package
   sampling/              the sampler: pipeline, portfolios, preprocessing, output writers
   circuits/              .bench / AIGER parsing, simulation, unrolling, encoders
   mining.py              entailed-clause mining, built on LiteralProbe
-  verdict.py             the soundness-verdict readers, importable without torch
+  verdict.py             the soundness-verdict readers, importable without numpy
   cli.py, benchmark.py   the `gpap` command and the `gpap bench` suite driver
 examples/                runnable Python examples (C++ examples are in cpp/examples/)
 eval/                    the evaluation layer: campaign drivers, rival harnesses, uniformity
@@ -137,7 +137,6 @@ The engine:
   `engine_batch` then cuts it to what fits beside the buffers the engine keeps), never from a
   runtime memory probe. Any change to that model changes the batch: re-validate it as
   [BENCHMARKING.md](docs/BENCHMARKING.md) §2 describes, and re-check dispatch.
-- `import gpap` must set `PYTORCH_CUDA_ALLOC_CONF` before torch initializes CUDA.
 - A CLEAN-mode launch restores the words it touched, so anything that reads state after the
   launch (assignments, satisfied-clause readout, selections, `recache_flush`) uses plain `apply`.
 - A queued launch leaves every row at the baseline, so only a sweep that needs a flag or a count
@@ -157,7 +156,7 @@ The engine:
   in `bcp.cl` (`tests/engine/test_kernel_table.py`).
 - `max_tuples` is a work budget. A per-width budget must give width 1 an explicit `0`, or the
   fallback silently caps the backbone (`pipeline.STAGE1_MAX_TUPLES`).
-- Application code reads results through the selection API; the tensor accessors are copies for
+- Application code reads results through the selection API; the array accessors are copies for
   tests.
 - The Python and C++ faces share their defaults as well as their loop
   (`tests/cli/test_cli_contracts.py`).

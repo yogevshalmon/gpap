@@ -205,7 +205,32 @@ change does not.
   `gpap_mem_available`'s fraction, `gpap_default_k_cap`) keep every signature; a caller that
   relied on the old ones needs the changes listed there.
 
+### Python face
+- gpap no longer depends on torch (issue 107). Every face takes and returns numpy arrays, as the
+  C++ face returns vectors, and the results live in host memory: `BCPEngine`'s accessors,
+  `AssumptionChecker.check_assumptions` and `CnfFormula.clause_sizes` included. A checker's
+  results are no longer device memory outside the memory limit (issue 75).
+- A device is a number of the backend `GPAP_BACKEND` names, as in the C ABI: `device=0`, not a
+  `torch.device` or `"cuda:0"`, on every face and in `--device`; None is 0. `CnfFormula()` takes
+  no device, `BCPEngine(formula, device=...)` does, and `LiteralProbe` now runs on the device it
+  is given (it ran on device 0). `gpap.engine.device_count()` and `device_info()` list them, and
+  `gpap info` prints them, with the name and memory libgpap reports.
+- `make_assumption_tensor` is `make_assumption_matrix` and takes no device. The device-pointer
+  entry points left the Python face; they stay in the C ABI and in the private
+  `_core.Engine.apply_dev` binding.
+- `import gpap` no longer sets `PYTORCH_CUDA_ALLOC_CONF`. `kernel_available()` asks whether
+  Triton compiles a kernel ahead of time, as the build does, instead of launching one.
+- Additive ABI, same soname: `gpap_device_count` and `gpap_device_info_get` (C++
+  `gpap::device_count`, `gpap::device_info`) describe a device without an engine.
+- The build asks the driver for the GPU's architecture (`cpp/tools/cuda_device.py`); Triton's
+  own query needs torch. The Docker tool image installs no torch; the artifact image gets it
+  from its lock, for the compared samplers.
+
 ### Sampling
+- The don't-care bits of `--out` and `out_cap` come from a numpy generator seeded from the run's
+  seed, so a seed delivers the same samples on every device. They came from torch's generator on
+  the formula's device, so a seed now delivers other samples than before. Model counts do not
+  change.
 - Fixed: a run's `phases` sum to `wall_total_s` in a fresh process too. The wire map is billed
   to `parse`, the library's first load to `construct`, and the run's report (provenance, memory,
   rates) to `output`; on an A100 node they had left about 15 ms of the first run unbilled.

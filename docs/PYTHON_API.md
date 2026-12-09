@@ -20,10 +20,10 @@ gpap.sample(path, n)                       tier 0 — one call, samples out
 ├── gpap.mining                                an application on LiteralProbe: the clauses
 │                                                a formula already entails
 │
-├── gpap.engine.BCPEngine / CnfFormula     tier 2 — the engine primitive (torch)
+├── gpap.engine.BCPEngine / CnfFormula     tier 2 — the engine primitive
 │     reset(K) / apply_and_propagate / check_sets / vivify / run_trajectory + selection readout
 │
-└── gpap.engine._core                      tier 3 — private ctypes binding (numpy)
+└── gpap.engine._core                      tier 3 — private ctypes binding
       └── libgpap (cpp/) — the ONE implementation; C++ callers enter at <gpap/gpap.hpp>
 ```
 
@@ -47,11 +47,11 @@ the tier the one-call faces are written on. Tier 3 is private: its surface track
   allocation that would leave less than half the reserve free.
 - **CUDA + a built `libgpap` are required** (`scripts/build_core.sh`; verify with `gpap info`).
   There is no CPU execution path. `gpap.engine.core_available()` is the programmatic check
-  (a stale library raises `LibraryVersionError` there).
-  Under `GPAP_BACKEND=opencl` mining and checking run on an OpenCL device instead, with CPU
-  tensors unless a device is named ([OPENCL.md](OPENCL.md)).
-- **Return types**: the sampling stack and `AssumptionChecker` speak torch (tensors on the
-  formula's device); `LiteralProbe` and everything below `BCPEngine`'s accessors speak numpy.
+  (a stale library raises `LibraryVersionError` there). Under `GPAP_BACKEND=opencl` mining and
+  checking run on an OpenCL device instead ([OPENCL.md](OPENCL.md)).
+- **A device is a number**: `device=` is a device of the backend `GPAP_BACKEND` names, 0 by
+  default, as in the C ABI; `gpap info` and `gpap.engine.device_info()` list them.
+- **Return types**: numpy arrays everywhere, in host memory, as the C++ face returns vectors.
 - **Errors**: out-of-envelope formulas raise `ValueError` at construction; a missing or stale
   library raises with the build instructions; out-of-range literals raise before any GPU work.
 - **`__all__` is the contract.** What `gpap`, `gpap.engine` and `gpap.sampling` export is the
@@ -88,8 +88,8 @@ device and batch, unless the budget cuts the call ([ENGINE.md](ENGINE.md) §3).
 
 Everything else is readout. Hot paths use the selection API (`make_pair_mask` +
 `select_complete` + `var_bits` / `check_sound` — counts and small matrices cross the bus, never
-row state); the tensor-shaped accessors (`assignment`, `conflict`, `active`) are copies for
-tests and off-hot-path consumers.
+row state); the array accessors (`assignment`, `conflict`, `active`) are copies for tests and
+off-hot-path consumers.
 
 BCP fixpoints are confluent, so kernel and chunking choices change speed but never answers on
 surviving rows (a conflicted row's non-`conflict` fields are snapshots — see

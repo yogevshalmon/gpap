@@ -88,7 +88,7 @@ with its driver, cmake, a C++17 compiler and Python 3.10 or later.
 ```bash
 git clone https://github.com/yogevshalmon/gpap.git && cd gpap
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e ".[build]"    # python side + triton (triton ships with torch on Linux/Colab)
+pip install -e ".[build]"    # python side + triton, which compiles the kernels
 scripts/build_core.sh        # the engine core, libgpap.so (cmake + a C++17 compiler; no CUDA toolkit)
 pip install -e ".[dev]"      # + pytest, ruff, python-sat
 gpap info                    # device, kernels, encoder, power-limit warning
