@@ -5,7 +5,7 @@
 > to the Triton ones.
 
 GPAP's engine reaches the GPU through one small interface, the GPU socket
-(`cpp/src/gpu_api.hpp`), with one plug per GPU library:
+(`cpp/include/gpap/gpu_api.hpp`), with one plug per GPU library:
 
 | plug | kernels | use it for |
 |---|---|---|
@@ -143,28 +143,33 @@ limit (`GPAP_MEM_LIMIT`): the device's memory is the host's RAM, the budget woul
 it, and a CPU gains little from a large batch
 ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §13).
 
-The launch shapes are fixed in the plug (`kSpecs`, `kGroup` in `cpp/src/gpu_opencl.cpp`), from
-measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §9).
+The launch shapes are fixed in the launch rules (`kSpecs`, `kGroup` in
+`cpp/include/gpap/opencl_launch.hpp`), from measurements
+([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §9).
 `GPAP_KERNEL` and `GPAP_CLEAN` pin the kernel and the mode as on CUDA.
 
 
 ## How it is built
 
-- **The socket.** `gpap::Gpu` (`cpp/src/gpu_api.hpp`) is every device operation the engine
+- **The socket.** `gpap::Gpu` (`cpp/include/gpap/gpu_api.hpp`) is every device operation the engine
   performs: allocate, copy, read back, and run a kernel named by its key over a work extent
   (rows, or rows × columns) with its arguments in the order of the Triton signature. The engine
   above it names no GPU library.
-- **The plug.** `cpp/src/gpu_opencl.cpp` owns the list of kernels the backend ships, how an
-  extent becomes a launch, and the parameter block. It opens the OpenCL library with `dlopen`.
-  One context and its compiled programs per device (a second where a row buffer may span
-  pieces) are shared by every engine in the process.
+- **The launch rules.** `cpp/include/gpap/opencl_launch.hpp` holds the list of kernels the
+  backend ships, how an extent becomes a launch, and the parameter block. It is public and
+  header-only, so a host that runs `bcp.cl` through its own GPU layer (a host plug,
+  `gpap::engine_create_on`) launches the kernels exactly as GPAP does; such a host compiles
+  `bcp.cl` as it is, for one piece and no clock.
+- **The plug.** `cpp/src/gpu_opencl.cpp` runs the kernels by those rules. It opens the OpenCL
+  library with `dlopen`. One context and its compiled programs per device (a second where a row
+  buffer may span pieces) are shared by every engine in the process.
 - **Row buffers.** The engine allocates the packed words and the trail as row buffers
   (`Gpu::alloc_rows`): K rows of one width. Where they pass the device's one-buffer limit, the
   plug holds each in pieces of whole rows, behind one handle that its copies, reads and writes
   resolve to the piece they touch; the engine moves a row at a time, and a transfer across two
   pieces is refused. The bitmap stays one buffer: a trail row is wider than sixteen bitmap
   rows, so it fits wherever the trail's pieces do. A row-buffer argument takes every piece
-  (`GPAP_ROW_PARAMS` in `bcp.cl`, at most three a kernel, marked in the plug's `kSpecs`, the
+  (`GPAP_ROW_PARAMS` in `bcp.cl`, at most three a kernel, marked in `kSpecs`, the
   two checked against each other) and finds a row's piece once, before any loop, so the
   kernels' inner loops are unchanged. The number of pieces is compiled into the program
   (`GPAP_PIECES`): as many as hold the whole device, at most 16. The plug builds that program
@@ -211,7 +216,7 @@ kernel first.
    both, in the same change. A change of **speed** need not be.
 2. Keep the translation function by function: each OpenCL function names its Triton
    counterpart, and the Triton docstring is the contract.
-3. A new OpenCL kernel is one entry in `kSpecs` (`gpu_opencl.cpp`) and one `gpap_<key>`
+3. A new OpenCL kernel is one entry in `kSpecs` (`opencl_launch.hpp`) and one `gpap_<key>`
    function in `bcp.cl`; `test_the_kernel_list_matches_bcp_cl` keeps the two lists equal. A
    kernel the plug launches a work group a row (`LANES`) declares that group size
    (`test_the_plug_launches_the_group_sizes_bcp_cl_is_written_for`).

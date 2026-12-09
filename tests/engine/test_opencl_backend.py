@@ -589,6 +589,9 @@ def test_an_unknown_backend_is_an_error():
 
 # ---------------------------------------------------------------- the kernel list
 
+#: THE launch rules of bcp.cl, shared by GPAP's OpenCL plug and any host plug (gpu_api.hpp).
+LAUNCH_RULES = os.path.join(REPO_ROOT, "cpp", "include", "gpap", "opencl_launch.hpp")
+
 #: A kernel bcp.cl writes out: `__kernel void gpap_x(`, or with its group size,
 #: `__kernel GPAP_WAVE_GROUP` and `void gpap_x(` on the next line. Group 1 holds the group-size
 #: attribute where there is one, group 2 the function's name.
@@ -598,10 +601,11 @@ _WRITTEN_OUT = r"^__kernel (GPAP_WAVE_GROUP\s+)?void (gpap_\w+)\("
 _KERNEL_MACRO = r"^#define (GPAP_\w+_KERNEL)\(NAME, SHIFT(?:, STOP)?\)((?:.*\\\n)+.*)$"
 
 def test_the_kernel_list_matches_bcp_cl():
-    """Every kernel key the OpenCL plug lists is defined in bcp.cl under the name the plug
-    derives from it, and bcp.cl defines no kernel the plug cannot reach. No device needed."""
-    plug = open(os.path.join(REPO_ROOT, "cpp", "src", "gpu_opencl.cpp")).read()
-    table = plug[plug.index("kSpecs[] = {"):plug.index("constexpr size_t kGroup")]
+    """Every kernel key the launch rules list is defined in bcp.cl under the name they derive
+    from it, and bcp.cl defines no kernel a plug cannot reach. No device needed."""
+    rules = open(LAUNCH_RULES).read()
+    start = rules.index("kSpecs[] = {")
+    table = rules[start:rules.index("};", start)]
     keys = re.findall(r'\{"([a-z0-9_.]+)",\s*(?:ROWS|GRID|GROUP|LANES)', table)
     assert len(keys) == len(set(keys)) >= 17, keys
 
@@ -688,7 +692,7 @@ def test_the_plugs_row_marks_match_bcp_cls_row_parameters():
     launch reports. Every kernel the plug lists marks the positions bcp.cl declares, reads the
     j-th one's rows per piece from the slot the plug fills for it, and every kernel that indexes
     rows declares at least one. No device needed."""
-    plug = open(os.path.join(REPO_ROOT, "cpp", "src", "gpu_opencl.cpp")).read()
+    plug = open(LAUNCH_RULES).read()   # the plug runs by these rules (opencl_launch.hpp)
     src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
     marks = _row_marks_in_the_plug(plug)
     declared = _row_params_in_bcp_cl(src)
@@ -714,7 +718,7 @@ def test_the_plugs_row_slots_and_piece_bounds_match_bcp_cl():
     pointers beside the row buffers' pieces: the widest kernel's other buffers and its parameter
     block. And every kernel the plug lists has its mark read by the check above: an entry whose
     mark is not one of the named masks would slip past it."""
-    plug = open(os.path.join(REPO_ROOT, "cpp", "src", "gpu_opencl.cpp")).read()
+    plug = open(LAUNCH_RULES).read()   # the plug runs by these rules (opencl_launch.hpp)
     src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
     num = lambda pattern, text: int(re.search(pattern, text).group(1))  # noqa: E731
     row_slots = num(r"constexpr int kRowSlots = (\d+);", plug)
@@ -759,7 +763,7 @@ def test_the_plug_launches_the_group_sizes_bcp_cl_is_written_for():
     an error. The plug's two constants equal bcp.cl's, and exactly the kernels the plug launches
     a group a row (LANES) declare the group size (reqd_work_group_size), so a host that launches
     them otherwise is refused."""
-    plug = open(os.path.join(REPO_ROOT, "cpp", "src", "gpu_opencl.cpp")).read()
+    plug = open(LAUNCH_RULES).read()   # the plug runs by these rules (opencl_launch.hpp)
     src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
     sizes = _launch_sizes(plug, src)
     assert sizes["plug_wave"] == sizes["cl_wave"]

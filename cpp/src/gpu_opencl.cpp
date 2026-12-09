@@ -6,7 +6,8 @@
  * backend there is an error that says what is missing.
  *
  * What the plug owns, so that bcp.cl and the engine stay ignorant of each other:
- *   * the kernel list (kSpecs): which keys exist here and how a work extent becomes a launch;
+ *   * the kernel list and how a work extent becomes a launch: gpap/opencl_launch.hpp, which
+ *     host plugs that run bcp.cl through their own GPU layer share;
  *   * the parameter block: scalars go into a small buffer, buffers follow in order (the
  *     layout is documented at the top of bcp.cl);
  *   * one context and its compiled programs per device, shared by every engine in the process
@@ -27,6 +28,7 @@
  *     kernels built to stop (the `_stop` keys), exist only where a clock does, and
  *     stated_clock_hz() says its rate. */
 #include "gpap_internal.hpp"
+#include "gpap/opencl_launch.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -172,141 +174,9 @@ gpap_status cl_fail(const char *what, cl_int rc) {
 
 /* ------------------------------------------------------------------ the kernel list */
 
-/* How a work extent (n0, n1) becomes an OpenCL launch. Always one-dimensional: an OpenCL built
- * over CUDA (PoCL's driver) limits every dimension but the first to 65,535 work groups, and a
- * batch has more rows than that. */
-enum Shape {
-    ROWS,    /* one work item per element of axis 0 */
-    GRID,    /* one work item per (row, block of `chunk` columns), numbered row * blocks + block */
-    GROUP,   /* a single work group, whatever the extent (the two reductions) */
-    LANES    /* a work group of `chunk` items per element of axis 0, numbered row * chunk + lane */
-};
-
-constexpr int kWaveW = 32;               /* GPAP_WAVE_W in bcp.cl: the lanes of a WAVE row */
-
-/* Which BUFFER arguments of a kernel are row buffers, as a mask of their positions among its
- * buffer arguments (prm not counted): the ones bcp.cl declares with GPAP_ROW_PARAMS, in order,
- * each taking the next rows-per-piece slot prm[3 + j]. At most kRowSlots (row_marks_fit). */
-constexpr uint32_t rows_at(std::initializer_list<int> positions) {
-    uint32_t m = 0;
-    for (int p : positions) m |= 1u << p;
-    return m;
-}
-constexpr uint32_t kNoRows = 0;
-constexpr uint32_t kFixRows = rows_at({0, 1, 8});      /* st, ab, ..., trail */
-constexpr uint32_t kCleanRows = rows_at({0, 1, 9});    /* st, ab, ..., init, trail */
-constexpr uint32_t kQueueRows = rows_at({0, 1, 8});    /* st, ab, ..., ab_init, trail; the
-                                                          * probe and vivify kernels' too */
-constexpr uint32_t kFirstRows = rows_at({0});          /* bcast_rows' dst, or ab */
-constexpr uint32_t kSoundRows = rows_at({0, 1});       /* st, ab */
-constexpr uint32_t kRebaseRows = rows_at({0, 1, 2});   /* st, ab, trail (the fold's: row 0) */
-constexpr int kRowSlots = 3;             /* prm[3], prm[4], prm[5] in bcp.cl */
-/* At most 16 pieces: GPAP_PIECES' bound in bcp.cl. */
-constexpr int kMaxPieces = 16;
-/* The pointer arguments of the widest kernel besides its row buffers: the queue's (or the
- * probe kernel's) ten other buffers and its parameter block. */
-constexpr int kOtherArgs = 11;
-/* Rows per piece of a row buffer in one piece: every row is in piece 0. */
-constexpr int64_t kOnePiece = (int64_t)1 << 62;
-
-/* THE list of kernels this plug ships: bcp.cl defines `gpap_<key with . as _>` for each. A key
- * missing here is a kernel the OpenCL backend does not have: the trajectory.
- * A scalar kernel (.w0) runs a row on one work item, a WAVE one (.w1) on a work group of
- * kWaveW. A row per work item, not per warp, because the scalar kernel is dispatched on
- * small formulas, where a warp per row loses (docs/findings/OPENCL_FINDINGS.md §9). The fold's
- * rebase runs a row on a work group of kWaveW whatever the queue's kernel, as Triton runs it.
- * bcast_rows copies 4 columns per work item (measured: §8). */
-struct ClSpec {
-    const char *key;
-    Shape shape;
-    int chunk;
-    uint32_t rows;                       /* its row-buffer arguments (rows_at) */
-    bool clocked = false;                /* compiled only with a clock (bcp.cl, GPAP_HAS_CLOCK) */
-};
-constexpr ClSpec kSpecs[] = {
-    {"fixpoint.s16.w0", ROWS, 1, kFixRows},
-    {"fixpoint.s8.w0", ROWS, 1, kFixRows},
-    {"fixpoint_clean.s16.w0", ROWS, 1, kCleanRows},
-    {"fixpoint_clean.s8.w0", ROWS, 1, kCleanRows},
-    {"fixpoint.s16.w1", LANES, kWaveW, kFixRows},
-    {"fixpoint.s8.w1", LANES, kWaveW, kFixRows},
-    {"fixpoint_clean.s16.w1", LANES, kWaveW, kCleanRows},
-    {"fixpoint_clean.s8.w1", LANES, kWaveW, kCleanRows},
-    {"queue.s16.w0", ROWS, 1, kQueueRows},
-    {"queue.s8.w0", ROWS, 1, kQueueRows},
-    {"queue.s16.w1", LANES, kWaveW, kQueueRows},
-    {"queue.s8.w1", LANES, kWaveW, kQueueRows},
-    {"probe.s16.w0", ROWS, 1, kQueueRows},
-    {"probe.s8.w0", ROWS, 1, kQueueRows},
-    {"probe.s16.w1", LANES, kWaveW, kQueueRows},
-    {"probe.s8.w1", LANES, kWaveW, kQueueRows},
-    {"queue_stop.s16.w0", ROWS, 1, kQueueRows, true},
-    {"queue_stop.s8.w0", ROWS, 1, kQueueRows, true},
-    {"queue_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
-    {"queue_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
-    {"probe_stop.s16.w0", ROWS, 1, kQueueRows, true},
-    {"probe_stop.s8.w0", ROWS, 1, kQueueRows, true},
-    {"probe_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
-    {"probe_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify.s16.w0", ROWS, 1, kQueueRows},
-    {"vivify.s8.w0", ROWS, 1, kQueueRows},
-    {"vivify.s16.w1", LANES, kWaveW, kQueueRows},
-    {"vivify.s8.w1", LANES, kWaveW, kQueueRows},
-    {"vivify_win.s16.w0", ROWS, 1, kQueueRows},
-    {"vivify_win.s8.w0", ROWS, 1, kQueueRows},
-    {"vivify_win.s16.w1", LANES, kWaveW, kQueueRows},
-    {"vivify_win.s8.w1", LANES, kWaveW, kQueueRows},
-    {"vivify_prefix.s16.w0", ROWS, 1, kQueueRows},
-    {"vivify_prefix.s8.w0", ROWS, 1, kQueueRows},
-    {"vivify_prefix.s16.w1", LANES, kWaveW, kQueueRows},
-    {"vivify_prefix.s8.w1", LANES, kWaveW, kQueueRows},
-    {"vivify_stop.s16.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_stop.s8.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify_win_stop.s16.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_win_stop.s8.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_win_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify_win_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify_prefix_stop.s16.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_prefix_stop.s8.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_prefix_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify_prefix_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
-    {"rebase", LANES, kWaveW, kRebaseRows},
-    {"clock", ROWS, 1, kNoRows, true},
-    {"bcast_rows", GRID, 4, kFirstRows},
-    {"fill_i8", ROWS, 1, kNoRows},
-    {"complete_mask", ROWS, 1, kFirstRows},
-    {"sound_rows.s16", ROWS, 1, kSoundRows},
-    {"sound_rows.s8", ROWS, 1, kSoundRows},
-    {"var_bits", GRID, 64, kFirstRows},
-    {"unpack_rows", GRID, 64, kFirstRows},
-    {"sum_i8_to", GROUP, 1, kNoRows},
-    {"sum_i32_acc", GROUP, 1, kNoRows},
-};
-
-/* run() fills prm[3 + j] for a kernel's j-th row buffer, and the block has kRowSlots of them: a
- * fourth would write a scalar's slot. tests/engine/test_opencl_backend.py ties the constants
- * here to bcp.cl's. */
-constexpr bool row_marks_fit() {
-    for (const ClSpec &s : kSpecs) {
-        int n = 0;
-        for (uint32_t m = s.rows; m; m &= m - 1) ++n;
-        if (n > kRowSlots) return false;
-    }
-    return true;
-}
-static_assert(row_marks_fit(), "a kernel marks more row buffers than the block has slots");
-
-constexpr size_t kGroup = 64;            /* work-group size of the ROWS and GRID kernels (the
-                                          * size made no difference: §8) */
-constexpr size_t kReduceGroup = 256;     /* GPAP_GROUP_MAX in bcp.cl */
-
-const ClSpec *find_spec(const char *key) {
-    for (const ClSpec &s : kSpecs)
-        if (std::strcmp(key, s.key) == 0) return &s;
-    return nullptr;
-}
+/* THE kernel list and launch rules: gpap/opencl_launch.hpp, shared with host plugs. */
+using namespace opencl;
+using ClSpec = opencl::Spec;
 
 /* ------------------------------------------------------------------ devices and programs */
 
@@ -583,10 +453,14 @@ gpap_status ensure_program(ClDevice *d) {
 
 /* ------------------------------------------------------------------ one open device */
 
+/* Whether a watchdog kills the device's long kernels: NVIDIA's query where it has one, else any
+ * GPU counts as having one (gpu_api.hpp). */
+bool timeout_of(const ClDevice *d);
+
 class OpenClGpu final : public Gpu {
   public:
     OpenClGpu(const ClDevice *d, cl_command_queue queue, cl_mem null_buf)
-        : d_(d), queue_(queue), null_buf_(null_buf), group_(std::min(kGroup, d->max_group)) {}
+        : d_(d), queue_(queue), null_buf_(null_buf) {}
 
     ~OpenClGpu() override {
         for (auto &kv : split_)
@@ -744,10 +618,10 @@ class OpenClGpu final : public Gpu {
      * have it, and the engine then dispatches scalar. The clock stamp and the queued kernels
      * built to stop exist only where bcp.cl was compiled with a clock. */
     bool has_kernel(const char *key) const override {
-        const ClSpec *s = find_spec(key);
-        if (!s || (s->clocked && d_->clock == ClClock::NONE)) return false;
-        return !(s->shape == LANES && (size_t)s->chunk > d_->max_group);
+        return kernel_available(key, d_->max_group, d_->clock != ClClock::NONE);
     }
+
+    bool kernel_timeout() const override { return timeout_of(d_); }
 
     /* `%globaltimer` counts nanoseconds by PTX's specification; the core checks that it does
      * on this device (device_clock_hz). */
@@ -775,24 +649,11 @@ class OpenClGpu final : public Gpu {
         /* The parameter block, then the buffers in order (the layout at the top of bcp.cl):
          * a row buffer is its pieces, padded with the null buffer to the device's count, and
          * its rows per piece go in the block's next row slot. */
-        const Shape shape = k->spec->shape;
-        const int chunk = k->spec->chunk;
-        std::vector<int64_t> prm = {n0, n1, chunk};
-        prm.resize(3 + kRowSlots, 0);
-        {
-            int pos = 0, row_slot = 0;
-            for (const GpuArg &a : args) {
-                if (a.kind != GpuArg::BUF) continue;
-                if (k->spec->rows & (1u << pos)) {
-                    auto it = split_.find(a.mem);
-                    prm[3 + row_slot++] =
-                        it == split_.end() ? kOnePiece : (int64_t)it->second->piece_rows;
-                }
-                ++pos;
-            }
-        }
-        for (const GpuArg &a : args)
-            if (a.kind != GpuArg::BUF) prm.push_back(a.value);
+        const std::vector<int64_t> prm =
+            param_block(*k->spec, n0, n1, args, [&](GpuMem m) {
+                auto it = split_.find(m);
+                return it == split_.end() ? kOnePiece : (int64_t)it->second->piece_rows;
+            });
         cl_mem prm_buf = nullptr;
         GPAP_TRY(params(k, prm, &prm_buf));
         GPAP_CL(g_cl.clSetKernelArg(k->kernel, 0, sizeof(cl_mem), &prm_buf));
@@ -842,18 +703,8 @@ class OpenClGpu final : public Gpu {
             if (st != GPAP_OK) break;
         }
         if (st == GPAP_OK) {
-            size_t global = 1, local = group_;
-            if (shape == LANES) {                   /* a group per row */
-                local = (size_t)chunk;
-                global = (size_t)n0 * local;
-            } else if (shape == ROWS) {
-                global = round_up((size_t)n0, local);
-            } else if (shape == GRID) {
-                const size_t blocks = ((size_t)n1 + chunk - 1) / chunk;
-                global = round_up((size_t)n0 * blocks, local);
-            } else {
-                local = global = std::min(kReduceGroup, d_->max_group);
-            }
+            const Launch l = launch(*k->spec, n0, n1, d_->max_group);
+            size_t global = l.global, local = l.local;
             const cl_int rc = g_cl.clEnqueueNDRangeKernel(queue_, k->kernel, 1, nullptr, &global,
                                                           &local, 0, nullptr, nullptr);
             if (rc != CL_SUCCESS) {
@@ -914,8 +765,6 @@ class OpenClGpu final : public Gpu {
         std::vector<Params> params;         /* the few parameter blocks this kernel runs with */
     };
 
-    static size_t round_up(size_t n, size_t to) { return (n + to - 1) / to * to; }
-
     gpap_status bind(const char *key, bool split, Bound **out) {
         auto &kernels = kernels_[split ? 1 : 0];
         auto it = kernels.find(key);
@@ -941,8 +790,7 @@ class OpenClGpu final : public Gpu {
                       d_->name.c_str(), d_->max_group);
             return GPAP_ERR_KERNEL;
         }
-        std::string fn = std::string("gpap_") + key;
-        std::replace(fn.begin(), fn.end(), '.', '_');
+        const std::string fn = function_name(key);
         /* A split buffer exists only where the device takes pieces, whose program was built
          * with the first (ensure_program). */
         cl_program program = split ? d_->program_pieces : d_->program;
@@ -1014,7 +862,6 @@ class OpenClGpu final : public Gpu {
     const ClDevice *d_;
     cl_command_queue queue_;                /* in order: a launch sees every earlier one */
     cl_mem null_buf_;                       /* what a kernel gets for a "no buffer" argument */
-    const size_t group_;                    /* work items per group, ROWS and GRID kernels */
     std::unordered_map<std::string, Bound> kernels_[2];   /* bound from each program: 1 = pieces */
     /* The row buffers past the limit, by the handle alloc_rows gave out: never a cl_mem, so a
      * call that forgot to resolve one fails instead of reaching its first piece alone. */
@@ -1057,6 +904,10 @@ bool opencl_kernel_timeout(int device) {
     std::lock_guard<std::mutex> lock(g_mu);
     ClDevice *d = nullptr;
     if (device_at(device, &d) != GPAP_OK) return true;
+    return timeout_of(d);
+}
+
+bool timeout_of(const ClDevice *d) {
     if (device_string(d->id, CL_DEVICE_EXTENSIONS).find("cl_nv_device_attribute_query") ==
         std::string::npos)
         return d->gpu;
