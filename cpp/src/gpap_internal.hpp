@@ -202,7 +202,9 @@ class QueuedCall {
      * $GPAP_CLEAN=0, since a queued row restores itself with CLEAN mode's restore), the
      * formula's own units conflict (no baseline to restore to), the engine's plug has no queue
      * kernel, or the call has no more sets than the queue has rows — every row would then take
-     * one set, which is a chunk with more bookkeeping. Otherwise the call is engaged on R rows,
+     * one set, which is a chunk with more bookkeeping — unless the caller has no chunk loop
+     * (`chunked` false, gpap_vivify), which runs on the queue however few its sets: `n_sets`
+     * then sizes the launch buffers only. Otherwise the call is engaged on R rows,
      * all at the baseline. `first_block` is the sets the caller's chunk loop gives one launch,
      * `width` the literals of its widest set.
      * ROWS: `requested` if > 0 (a caller's pin), else all that fit: engine_batch() with this
@@ -218,7 +220,8 @@ class QueuedCall {
      * dispatch rule, which chooses for a chunk; the call's end gives the engine that rule's
      * kernel back. */
     gpap_status begin(int32_t requested, int64_t n_sets, int64_t width, int64_t first_block,
-                      int64_t fold_units = 0, bool marks = false, int64_t extra_bytes = 0);
+                      int64_t fold_units = 0, bool marks = false, int64_t extra_bytes = 0,
+                      bool chunked = true);
     /* Whether begin started a call: the caller then launches, else it runs its chunk loop.
      * Read only after begin returned GPAP_OK: one that failed part-way may read true over rows
      * it never set up, and its caller returns the error instead. */

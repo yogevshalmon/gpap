@@ -776,6 +776,32 @@ def test_the_queue_runs_under_a_limit_that_holds_only_what_its_calls_take():
     assert _core.mem_peak(0) <= limit
 
 
+@pytest.mark.engine
+def test_vivify_runs_under_a_limit_that_holds_only_what_its_call_takes():
+    """gpap_vivify has no chunked path, so where its sizing over-counts, the call is refused,
+    not slowed. Its launches take a job matrix of a row per CLAUSE (int32) and the keep flags (a
+    byte a literal): under a limit of the device plus a few rows plus exactly those, 40,000
+    clauses of 40 literals vivify, with the flags of an unlimited call, and GPAP's peak never
+    passes the limit. Sized as if every literal were a job (16 MiB of matrix here), the call is
+    refused; and its keep flags (1.6 MB) are past the limit's slack, so leaving them out of the
+    sizing lets the rows take their room and the peak pass the limit."""
+    f = _formula(nv=400, nc=1200, seed=9)
+    e = _core.Engine(f)
+    nv = f.info.num_vars
+    n, width = 40_000, 40
+    lits, off = _flat(_sets(nv, n, width, seed=11))
+    calls = _queue_call_bytes(n, width) + n * width
+    _core.set_mem_limit(_settled_held() + calls + 16 * (_row_bytes(e) + 24 + 64) + 40 * nv
+                        + (1 << 20), 0)
+    _core.mem_reset_peak(0)
+    limit = _core.mem_limit(0)
+    keep, st = e.vivify(lits, off)
+    assert st.walked == n
+    assert _core.mem_peak(0) <= limit
+    _core.set_mem_limit(None, 0)
+    want, _ = e.vivify(lits, off)
+    assert np.array_equal(keep, want)
+
 @pytest.mark.gpu
 def test_the_fixpoint_folds_on_the_queue_under_a_limit_that_holds_its_units():
     """A fixpoint's queued call also holds a fold's units (at most one block's literals, int64)

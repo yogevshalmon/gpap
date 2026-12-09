@@ -344,15 +344,17 @@ extern "C" gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const in
     const int32_t kwin = o.prefix ? -1 : window >= 2 ? window : 0;
     /* The keep flags of one launch have the shape of its job matrix: at most kQueueMaxLits,
      * or one clause alone. Counted by begin, beside the matrix (queue_call_bytes). The rows
-     * a clause takes at most (`requested`), and one test a literal at most (`n_sets`, at least
-     * one more than the rows, so a call of a few clauses still engages). */
+     * a clause takes at most (`requested`), and a job a clause (`n_sets`): the matrix has a row
+     * a clause, so counting a job a literal over-counts it by the clauses' length, and with no
+     * chunk loop to fall back on (`chunked` false: begin engages however few the clauses), an
+     * over-count is a refusal. */
     const int64_t keep_bytes =
         std::min<int64_t>(n * width, std::max<int64_t>(gpap::kQueueMaxLits, width));
     const int64_t rows = std::min<int64_t>(n * (kwin > 0 ? 2 : 1),
                                            std::numeric_limits<int32_t>::max() - 1);
     gpap::QueuedCall q(e);
-    GPAP_TRY(q.begin(static_cast<int32_t>(rows), std::max<int64_t>(total, rows + 1), width, 4096, 0,
-                     false, keep_bytes));
+    GPAP_TRY(q.begin(static_cast<int32_t>(rows), n, width, 4096, 0, false, keep_bytes,
+                     /*chunked=*/false));
     if (!q.engaged()) {
         std::string why;
         if (const gpap_status st = q.memory_refusal(&why); st != GPAP_OK) {
