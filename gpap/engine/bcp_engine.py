@@ -209,15 +209,15 @@ class BCPEngine:
         """Shorten clauses the formula implies (a solver's learned clauses, say): any number of
         clauses, flattened DIMACS literals + (n+1,) offsets as `check_sets` takes sets, run by
         the CORE (`gpap_vivify`, cpp/src/check.cpp, one loop for every face). Returns `(keep,
-        stats)`: `keep` is (len(lits),) bool in input order, False where the literal goes, and
+        stats)`: `keep` is (offsets[-1],) bool in input order, False where the literal goes, and
         `stats` a `VivifyStats` (clauses asked and walked, tests, literals removed, clauses
         shortened, seconds, `stopped`). A literal goes when "it true, every other literal still
         in the clause false" propagates to a conflict (the walk, in the order given), so a
         clause less those literals is still implied, and it keeps at least one. The defaults
         are the core's: `window` 0 is its default window (the walk's tests share one base
         propagation among that many positions; 1 = none shared; the flags are the same at
-        every window), `prefix` True runs the prefix rule instead (one pass a clause, a weaker
-        result, also sound), and `seconds` > 0 is a budget: the clauses it did not reach keep
+        every window), `prefix` True runs the prefix rule instead (one pass a clause, usually a
+        weaker result, also sound; on one clause either rule may keep fewer literals), and `seconds` > 0 is a budget: the clauses it did not reach keep
         every literal and `stats.stopped` is "deadline". The call runs on the queue and leaves
         the engine as a flags-only `check_sets` does. It raises where the queue cannot engage:
         GPAP_QUEUE=0, GPAP_CLEAN=0, or a formula whose own units conflict."""

@@ -152,8 +152,9 @@ struct VivifyOptions {
      *  clause; 1 = no sharing, 0 = the core's default (gpap.h gives it). The flags are the same
      *  at every window. */
     std::int32_t window = 0;
-    /** The prefix rule in place of the walk: one propagation a clause, a weaker result, also
-     *  sound. `window` is not used then, but must still be >= 0. */
+    /** The prefix rule in place of the walk: one propagation a clause, usually a weaker
+     *  result, also sound (on one clause either rule may keep fewer literals). `window` is not
+     *  used then, but must still be >= 0. */
     bool prefix = false;
 
     gpap_vivify_options raw() const {

@@ -836,7 +836,7 @@ class Engine:
                seconds: float = 0.0) -> "tuple[np.ndarray, VivifyStats]":
         """Shorten clauses the formula implies (`gpap_vivify`, cpp/src/check.cpp): `lits` the
         clauses flattened as DIMACS literals, `offsets` (n+1,) int64. Returns (keep
-        (len(lits),) bool, stats): keep[i] says whether literal i stays in its clause. The
+        (offsets[-1],) bool, stats): keep[i] says whether literal i stays in its clause. The
         defaults are the core's: the walk with `window` 8 (0 = the default; 1 = no sharing; the
         flags are the same at every window), `prefix` True runs the prefix rule instead, and
         `seconds` > 0 is a budget, after which the clauses not walked keep every literal."""
