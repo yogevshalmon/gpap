@@ -425,6 +425,31 @@ def test_the_portfolio_is_part_of_the_arm_cache_key():
     assert k8 != k1, "two task dicts differing only in the portfolio must hash apart"
 
 
+def test_the_cache_key_reads_the_gpu_name_once_a_process(tmp_path, monkeypatch):
+    """The key names the GPU, and libgpap's query for the name also reads free memory, which makes
+    and frees a context where no engine holds the device: the name is read once a process for
+    each backend, which libgpap reads on every call."""
+    from eval.rivals import rival_common as rc
+    from gpap.engine import _core
+
+    class Info:
+        name = "X"
+    reads = []
+    monkeypatch.setattr(_core, "device_count", lambda: 1)
+    monkeypatch.setattr(_core, "device_info", lambda device=0: reads.append(device) or Info())
+    f = tmp_path / "x.cnf"
+    f.write_text("p cnf 1 1\n1 0\n")
+    rc._gpu_name.cache_clear()
+    try:
+        monkeypatch.setenv("GPAP_BACKEND", "cuda")
+        keys = {rc.gpap_cache_key(str(f), {"harness": "t"}) for _ in range(3)}
+        monkeypatch.setenv("GPAP_BACKEND", "opencl")
+        rc.gpap_cache_key(str(f), {"harness": "t"})
+    finally:
+        rc._gpu_name.cache_clear()          # no later test sees the fake name
+    assert len(keys) == 1 and reads == [0, 0]
+
+
 def test_the_results_csv_cleanup_strips_the_dot_like_the_readback_does():
     """Their `export_results` writes `sat_{dataset_str}_…` with the dot stripped from the instance
     name (`s208.1` -> `s2081`). Both the clean-up and the read-back globs must strip it, and a

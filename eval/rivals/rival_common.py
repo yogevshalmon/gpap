@@ -195,11 +195,20 @@ def gpap_cache_key(sampled_file: str, task: dict) -> str:
     # the grown-K inflation the cap exists to prevent, wearing the cap's own label.
     env["vram_cap_mib"] = int(_vram_cap_mib())
     try:
-        from gpap.engine import _core
-        env["gpu"] = _core.device_info(0).name if _core.device_count() else "cpu"
+        env["gpu"] = _gpu_name(os.environ.get("GPAP_BACKEND") or "cuda")
     except Exception:                       # noqa: BLE001
         env["gpu"] = "unknown"
     return hashlib.sha1(_canonical(env).encode()).hexdigest()
+
+
+@functools.lru_cache(maxsize=None)
+def _gpu_name(backend: str) -> str:
+    """Device 0's name on `backend`, or "cpu" where it has none. Read once a process for each
+    backend, which libgpap reads on every call: the query that names the device also reads its
+    free memory, which makes and frees a context where no engine holds the device. A read that
+    raises is not cached."""
+    from gpap.engine import _core
+    return _core.device_info(0).name if _core.device_count() else "cpu"
 
 
 CACHE_MISS = object()          # distinct from a stored None
