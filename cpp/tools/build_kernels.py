@@ -264,12 +264,14 @@ def main() -> int:
     args = ap.parse_args()
     _require_triton_gather()
 
-    if args.arch is None:
-        target = triton.runtime.driver.active.get_current_target()
-        arch = int(target.arch)
-    else:
-        arch = args.arch
-        target = triton.backends.compiler.GPUTarget("cuda", arch, 32)
+    arch = args.arch
+    if arch is None:
+        # Asked of the driver: Triton's own query needs torch (cuda_device.py).
+        from cuda_device import visible_cc
+        arch = visible_cc()
+        if arch is None:
+            ap.error("no CUDA GPU visible to name its architecture: pass --arch (e.g. 80)")
+    target = triton.backends.compiler.GPUTarget("cuda", arch, 32)
 
     mods = {"bcp": _load_module(REPO / "cpp" / "kernels" / "bcp.py", "gpap_kernels_src"),
             "helpers": _load_module(REPO / "cpp" / "kernels" / "helpers.py", "gpap_helpers_src")}

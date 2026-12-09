@@ -1,5 +1,5 @@
-# GPAP, the tool, in a container: the gpap package and command, torch and Triton, ABC, and what
-# compiles the engine. The engine itself, libgpap, is NOT in the image: its kernels are compiled
+# GPAP, the tool, in a container: the gpap package and command, Triton, ABC, and what compiles
+# the engine. The engine itself, libgpap, is NOT in the image: its kernels are compiled
 # ahead of time for one GPU architecture and the engine refuses any other (cpp/src/gpu_cuda.cpp),
 # so the entry point compiles it for the visible GPU on first use, in under a minute, into /cache.
 # A volume there keeps it.
@@ -12,12 +12,10 @@
 ARG UBUNTU=ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
 FROM ${UBUNTU}
 
-# The pins that can move a number. They equal eval/artifact/requirements-artifact.txt's, and a
-# test keeps them equal, so the artifact layer installs no second torch. A driver too old for
-# CUDA 12.8 takes the cu126 build of the same torch:
-#   --build-arg TORCH=2.11.0+cu126 --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu126
-ARG TORCH=2.11.0+cu128
-ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128
+# The pin that can move a number: the Triton that compiles the kernels. It equals
+# eval/artifact/requirements-artifact.txt's, and a test keeps them equal, so the artifact layer
+# installs no second Triton. gpap installs no torch; the artifact layer brings the lock's, for the
+# compared samplers.
 ARG TRITON=3.6.0
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -31,7 +29,7 @@ ENV VIRTUAL_ENV=/opt/venv \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN python3 -m venv /opt/venv \
- && pip install --extra-index-url "$TORCH_INDEX" "torch==$TORCH" "triton==$TRITON"
+ && pip install "triton==$TRITON"
 
 # GPAP_HOME holds the built tools (ABC here, CMSGen in the artifact layer) and the fetched
 # sources. GPAP_CACHE holds the compiled engine, one directory per build key and architecture.

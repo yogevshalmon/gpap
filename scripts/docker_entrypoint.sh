@@ -23,14 +23,11 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${GPAP_CACHE:?the image sets GPAP_CACHE}"
 KEY_FILE=/opt/gpap-image/build-key
 
-# The visible GPU's compute capability as two digits (89), or nothing without one. It asks torch,
-# which honours CUDA_VISIBLE_DEVICES as the engine does, so it names the device the engine uses.
+# The visible GPU's compute capability as two digits (89), or nothing without one. It asks the
+# driver, which honours CUDA_VISIBLE_DEVICES as the engine does, so it names the device the engine
+# uses.
 visible_cc() {
-    python3 -c '
-import torch
-if torch.cuda.is_available():
-    major, minor = torch.cuda.get_device_capability(0)
-    print(f"{major}{minor}")' 2>/dev/null
+    python3 "$REPO/cpp/tools/cuda_device.py" 2>/dev/null
 }
 
 # Prints the compute capability of a GPU the engine can run on; otherwise says why, and fails.
@@ -39,11 +36,10 @@ usable_cc() {
     cc="$(visible_cc)"
     if [ -z "$cc" ]; then
         # The toolkit mounts nvidia-smi with the GPU, so its answer separates "no GPU was given
-        # to the container" from "a GPU is here and CUDA cannot use it", which is a driver too
-        # old for the image's CUDA.
+        # to the container" from "a GPU is here and its CUDA driver cannot open it".
         if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
-            echo "gpap: a GPU is visible but CUDA cannot use it; is the driver older than CUDA" \
-                 "12.8 needs? (docs/DOCKER.md, When something goes wrong)" >&2
+            echo "gpap: a GPU is visible but its CUDA driver cannot open it" \
+                 "(docs/DOCKER.md, When something goes wrong)" >&2
         else
             echo "gpap: no NVIDIA GPU in this container; commands that run the engine need --gpus all" >&2
         fi

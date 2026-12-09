@@ -1,7 +1,7 @@
 """The artifact image, checked without Docker: what it pins, installs and copies agrees with the
 files it has to agree with. Building and running it is eval/artifact/check_image.sh's job.
 
-  * the tool image installs the torch and Triton the artifact lock pins;
+  * the tool image installs the Triton the artifact lock pins, and no torch;
   * the artifact layer installs the compared samplers' dependencies as rivals_setup.sh does;
   * every file an archive ships reaches the artifact image's /opt/gpap;
   * the entry point accepts exactly reproduce.sh's steps;
@@ -37,14 +37,13 @@ def _locked(name):
     return m.group(1)
 
 
-def test_the_tool_image_pins_the_torch_and_triton_the_artifact_locks():
-    """Every published row was measured with the lock's torch, and its Triton compiled the
-    kernels. The tool image installs the same two from the same index, so the artifact layer,
-    which installs the lock over it, changes neither and carries no second torch."""
-    assert _arg("TORCH") == _locked("torch")
+def test_the_tool_image_pins_the_triton_the_artifact_locks():
+    """Every published row's kernels were compiled by the lock's Triton. The tool image installs
+    the same one, so the artifact layer, which installs the lock over it, changes it not; and no
+    torch, which gpap does not use (GitHub issue 107): the lock brings it, for the compared
+    samplers."""
     assert _arg("TRITON") == _locked("triton")
-    index = re.search(r"^--extra-index-url\s+(\S+)", LOCK.read_text(), re.M)
-    assert index and _arg("TORCH_INDEX") == index.group(1)
+    assert not re.search(r"pip install[^\n]*torch", (REPO / "Dockerfile").read_text())
 
 
 def test_the_image_installs_the_compared_samplers_deps_as_rivals_setup_does():
