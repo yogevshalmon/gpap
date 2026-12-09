@@ -14,7 +14,7 @@
 #include <cstdint>
 
 #include "gpap/gpap.h"
-#include "gpu_api.hpp"
+#include "gpu_driver.hpp"
 
 namespace gpap {
 
