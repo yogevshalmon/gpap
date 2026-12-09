@@ -55,6 +55,8 @@ def make_assumption_tensor(assumptions_lit_indices: list[list[int]],
 
 
 def core_available() -> bool:
+    """Whether libgpap loads. One of another version than these bindings raises
+    `LibraryVersionError` instead, with the way to rebuild it."""
     return _core.available()
 
 

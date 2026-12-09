@@ -45,7 +45,7 @@ from gpap.engine.bcp_engine import (
     make_assumption_tensor,
     packed_envelope,
 )
-from gpap.engine._core import VivifyStats
+from gpap.engine._core import LibraryVersionError, VivifyStats
 from gpap.engine.checker import AssumptionChecker
 from gpap.engine.probe import FixpointResult, LiteralProbe, ProbeBudget, ProbeResult
 from gpap.engine._triton import kernel_available
@@ -57,7 +57,7 @@ from gpap.memory import memory, reset_peak, set_mem_limit, set_mem_reserve
 __all__ = [
     "CnfFormula", "read_dimacs", "BCPEngine", "make_assumption_tensor", "core_available",
     "AssumptionChecker", "LiteralProbe", "ProbeBudget", "ProbeResult", "FixpointResult",
-    "VivifyStats",
+    "VivifyStats", "LibraryVersionError",
     "kernel_available", "set_mem_limit", "set_mem_reserve", "memory", "reset_peak",
     "packed_envelope", "clauses_envelope",
     "ext_lit_to_lit_index", "lit_index_to_ext_lit", "lit_index_negation",
