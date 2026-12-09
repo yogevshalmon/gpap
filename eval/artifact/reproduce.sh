@@ -94,10 +94,10 @@ case "$VRAM_CAP" in
     *)    export GPAP_VRAM_BUDGET_MIB="$VRAM_CAP" ;;
 esac
 
-GPU_SLUG="$($PY -c "
-import re, torch
-n = torch.cuda.get_device_properties(0).name if torch.cuda.is_available() else 'cpu'
-print(re.sub(r'[^a-z0-9]+', '-', n.lower()).strip('-'))" 2>/dev/null || echo unknown-gpu)"
+# The card's name, asked of the driver (cpp/tools/cuda_device.py), before libgpap may exist.
+GPU_SLUG="$($PY "$REPO_ROOT/cpp/tools/cuda_device.py" --name 2>/dev/null)"
+GPU_SLUG="$(printf '%s' "${GPU_SLUG:-cpu}" | tr '[:upper:]' '[:lower:]' \
+            | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
 EXPERIMENTS="$(PYTHONPATH="$REPO_ROOT" "${PYTHON:-python3}" -m eval.paths experiments)"
 : "${EXPERIMENTS:?cannot resolve — python3 must be able to import the repo (eval/paths.py)}"
 OUT="${OUT:-$EXPERIMENTS/artifact/$GPU_SLUG-$STEP}"
@@ -141,38 +141,38 @@ step_check() {
     say "GPU memory vs the reference card"
     $PY - <<'EOF'
 import os
-try:
-    import torch
-    if not torch.cuda.is_available():
-        raise SystemExit("no CUDA device — only the `tables` step can run here")
-    free, total = torch.cuda.mem_get_info()
-    print(f"this card: {total/1e9:.1f} GB total, {free/1e9:.1f} GB free")
-    print(f"reference: NVIDIA L4, 23.7 GB total, 23.45 GB free on every recorded row")
-    # The warning first: the cap probe below asks the engine, which `setup` may not have built.
-    # The memory model is the engine's (cpp/src/calibrate.cpp), never copied here.
-    if total < 23e9:
-        print("WARNING: under 24 GB. Every one of the 92 pinned Recurrent rungs sits at the\n"
-              "         reference card's memory ceiling, so most cells will walk DOWN a rung.\n"
-              "         The run still completes and every walked-down cell is reported, but the\n"
-              "         rival gets less parallelism there than the paper gave it.")
-    from gpap.engine.calibrate import gpu_mem_available, vram_budget_cap_mib
-    cap = vram_budget_cap_mib()
-    if cap:
-        try:
-            got = gpu_mem_available(torch.device("cuda", 0))
-        except Exception as exc:                      # the core is not built yet
-            print(f"VRAM cap : {cap:,} MiB — whether it binds on this card is known once the\n"
-                  f"           engine is built (`setup`); not yet: {type(exc).__name__}")
-        else:
-            print(f"VRAM cap : {cap:,} MiB "
-                  + ("binds — our batch is held to the reference card's allowance"
-                     if got >= (cap << 20) else
-                     "inert — this card's own budget is already below the cap"))
-    elif os.environ.get("GPAP_VRAM_BUDGET_MIB"):
-        print(f"VRAM cap : IGNORED — GPAP_VRAM_BUDGET_MIB="
-              f"{os.environ['GPAP_VRAM_BUDGET_MIB']!r} is not a plain number of MiB")
-except ImportError:
-    raise SystemExit("torch is not installed — only the `tables` step can run here")
+import sys
+sys.path.insert(0, "cpp/tools")
+from cuda_device import visible_memory          # the driver's answer, before `setup` builds libgpap
+mem = visible_memory()
+if mem is None:
+    raise SystemExit("no CUDA device — only the `tables` step can run here")
+total, free = mem
+print(f"this card: {total/1e9:.1f} GB total, {free/1e9:.1f} GB free")
+print(f"reference: NVIDIA L4, 23.7 GB total, 23.45 GB free on every recorded row")
+# The warning first: the cap probe below asks the engine, which `setup` may not have built.
+# The memory model is the engine's (cpp/src/calibrate.cpp), never copied here.
+if total < 23e9:
+    print("WARNING: under 24 GB. Every one of the 92 pinned Recurrent rungs sits at the\n"
+          "         reference card's memory ceiling, so most cells will walk DOWN a rung.\n"
+          "         The run still completes and every walked-down cell is reported, but the\n"
+          "         rival gets less parallelism there than the paper gave it.")
+from gpap.engine.calibrate import gpu_mem_available, vram_budget_cap_mib
+cap = vram_budget_cap_mib()
+if cap:
+    try:
+        got = gpu_mem_available(0)
+    except Exception as exc:                      # the core is not built yet
+        print(f"VRAM cap : {cap:,} MiB — whether it binds on this card is known once the\n"
+              f"           engine is built (`setup`); not yet: {type(exc).__name__}")
+    else:
+        print(f"VRAM cap : {cap:,} MiB "
+              + ("binds — our batch is held to the reference card's allowance"
+                 if got >= (cap << 20) else
+                 "inert — this card's own budget is already below the cap"))
+elif os.environ.get("GPAP_VRAM_BUDGET_MIB"):
+    print(f"VRAM cap : IGNORED — GPAP_VRAM_BUDGET_MIB="
+          f"{os.environ['GPAP_VRAM_BUDGET_MIB']!r} is not a plain number of MiB")
 EOF
     say "reference rows"
     if [ -d "$REFERENCE" ]; then
@@ -272,9 +272,12 @@ run_rivals() {
     echo "VRAM cap      : ${GPAP_VRAM_BUDGET_MIB:-none} MiB"
     # Said here too, not only by `check`: a reviewer may go straight to a tier.
     $PY - <<'EOF'
-import torch
-if torch.cuda.is_available():
-    total = torch.cuda.get_device_properties(0).total_memory
+import sys
+sys.path.insert(0, "cpp/tools")
+from cuda_device import visible_memory
+mem = visible_memory()
+if mem is not None:
+    total = mem[0]
     print(f"this card     : {total/1e9:.1f} GB (reference: NVIDIA L4, 23.7 GB)"
           + ("\nWARNING       : under 24 GB — pinned rival rungs walk DOWN where they do not fit;"
              "\n                the run completes, and the comparison names every such cell"

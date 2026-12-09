@@ -41,10 +41,14 @@ if [[ -z "$PYTHON" ]]; then
     exit 1
 fi
 
-if [[ -z "$ARCH" ]] && ! "$PYTHON" -c \
-        "import triton; triton.runtime.driver.active.get_current_target()" >/dev/null 2>&1; then
-    ARCH=80
-    echo "==> no CUDA GPU visible: compiling the CUDA kernels for sm_$ARCH (--arch to choose)"
+# This GPU's architecture, asked of the driver (cpp/tools/cuda_device.py; Triton's own query needs
+# torch); sm_80 where none is visible.
+if [[ -z "$ARCH" ]]; then
+    ARCH="$("$PYTHON" "$REPO/cpp/tools/cuda_device.py")"
+    if [[ -z "$ARCH" ]]; then
+        ARCH=80
+        echo "==> no CUDA GPU visible: compiling the CUDA kernels for sm_$ARCH (--arch to choose)"
+    fi
 fi
 echo "==> compiling kernels ahead of time ($($PYTHON -c 'import triton;print("triton "+triton.__version__)'))"
 "$PYTHON" "$REPO/cpp/tools/build_kernels.py" ${ARCH:+--arch "$ARCH"}

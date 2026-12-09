@@ -42,7 +42,7 @@ docker run --rm --gpus all -v gpap-cache:/cache gpap pytest -q
 | message | what to do |
 |---|---|
 | `no NVIDIA GPU in this container` | add `--gpus all`; if the `nvidia-smi` check fails too, install the NVIDIA Container Toolkit and restart Docker |
-| `a GPU is visible but CUDA cannot use it` | the driver is older than CUDA 12.8: build with `--build-arg TORCH=2.11.0+cu126 --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu126` |
+| `a GPU is visible but its CUDA driver cannot open it` | run the `nvidia-smi` check above, and update a driver older than CUDA 12.8 |
 | `GPAP needs compute capability 8.0 or newer` | the GPU is too old for GPAP |
 | `the compile failed` | its log is under `/cache`; `GPAP_SKIP_BUILD=1` starts the container without compiling |
 
