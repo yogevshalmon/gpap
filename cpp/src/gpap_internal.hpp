@@ -207,7 +207,8 @@ class QueuedCall {
      * then sizes the launch buffers only. Otherwise the call is engaged on R rows,
      * all at the baseline. `first_block` is the sets the caller's chunk loop gives one launch,
      * `width` the literals of its widest set.
-     * ROWS: `requested` if > 0 (a caller's pin), else all that fit: engine_batch() with this
+     * ROWS: `requested` if > 0 (a caller's pin; for a caller with no chunk loop, the rows its
+     * sets can use, so the bound it reports is the work's), else all that fit: engine_batch() with this
      * call's launch buffers (queue_call_bytes) taken out of the budget, which bounds a pin too;
      * never more than the device runs at once (a row it is not running takes no job and only
      * costs memory; kQueueRowsUnknown where its library cannot say).
@@ -233,6 +234,10 @@ class QueuedCall {
         if (why) *why = refused_why_;
         return refused_;
     }
+    /* Why begin declined for any other reason, in words naming the one cause that applied (a
+     * switch, the formula, a kernel the plug lacks, too few sets); empty where it engaged or
+     * the memory refused it. For a caller with no chunk path, which reports it. */
+    const std::string &declined() const { return declined_; }
     /* Sets the next launch takes, with `seconds_left` of the call's deadline (infinity without
      * one): the block rule of queue_blocks.hpp, given `first_block`, the sets and seconds of
      * the last launch, the watchdog, and whether the call's launches stop themselves, which
@@ -336,6 +341,7 @@ class QueuedCall {
     int32_t rows_ = 0;
     gpap_status refused_ = GPAP_OK;  /* begin's sizing left no row (memory_refusal) */
     std::string refused_why_;
+    std::string declined_;           /* any other reason begin declined (declined) */
     int64_t first_ = 1, last_ = 0;   /* the first block, and the sets the last launch took */
     /* The most sets a launch takes: kQueueMaxJobs, or fewer where the device limits one
      * buffer, so the job matrix of the call's widest sets stays one buffer under it. */

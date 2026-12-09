@@ -902,8 +902,15 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     mark_ver_ = 0;
     /* A queued row restores itself with CLEAN mode's restore, so $GPAP_CLEAN=0, the escape
      * hatch from that restore, keeps the calls in chunks on the plain kernel too. */
-    if (!e->queue_enabled || !e->clean_enabled || !e->fs->flush_ready) return GPAP_OK;
-    if (e->fs->flush_conflict || e->fs->has_empty_clause) return GPAP_OK;
+    if (!e->queue_enabled || !e->clean_enabled || !e->fs->flush_ready ||
+        e->fs->flush_conflict || e->fs->has_empty_clause) {
+        declined_ = !e->queue_enabled         ? "the queue is off ($GPAP_QUEUE=0)"
+                    : !e->clean_enabled       ? "CLEAN mode is off ($GPAP_CLEAN=0)"
+                    : !e->fs->flush_ready     ? "the formula's root state is not built"
+                    : e->fs->has_empty_clause ? "the formula has an empty clause"
+                                              : "the formula's own units conflict";
+        return GPAP_OK;
+    }
     int32_t resident = e->dev->driver->resident_warps(e->dev->ordinal);
     if (resident <= 0) resident = kQueueRowsUnknown;
     /* The rows that fit with this call's launch buffers taken out of the budget. In bytes, not
@@ -946,15 +953,18 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         return GPAP_OK;
     }
     int64_t rows = requested > 0 ? std::min<int64_t>(requested, fit) : fit;
-    if (requested > 0 && requested <= fit) e->bound = GPAP_BOUND_PIN;
+    if (requested > 0 && requested <= fit) e->bound = chunked ? GPAP_BOUND_PIN : GPAP_BOUND_WORK;
     if (rows > resident) e->bound = GPAP_BOUND_USEFUL;   /* rows past it would take no job */
     rows = std::max<int64_t>(std::min<int64_t>(rows, resident), 1);
     if (chunked && n_sets <= rows) {        /* a caller with no chunk loop runs here anyway */
+        declined_ = "the call has no more sets than the queue has rows";
         e->bound = chunk_bound;
         e->refit_next = chunk_refit;
         return GPAP_OK;
     }
     if (!e->gpu->has_kernel(queue_key(e->fs->shift, wave, false).c_str())) {
+        declined_ = std::string("the ") + e->gpu->backend() + " backend has no queued " +
+                    (wave ? "WAVE" : "scalar") + " kernel for this formula";
         e->bound = chunk_bound;
         e->refit_next = chunk_refit;
         return GPAP_OK;
