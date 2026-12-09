@@ -210,6 +210,7 @@ def test_decisions_of_any_integer_dtype_reach_the_core_as_int32(dtype, where):
         assert torch.equal(g, w)
 
 
+@pytest.mark.cuda_only       # hands the engine a CUDA device pointer (apply_dev)
 def test_a_misaligned_device_view_reaches_the_core_aligned(monkeypatch):
     """A CUDA view of int32 decisions need not start on a 16-byte boundary, and the core's
     kernels are built to assume one (gpap.h): the face hands the core an aligned copy, which
