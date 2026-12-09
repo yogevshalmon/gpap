@@ -48,6 +48,7 @@ def test_resolve_passes_explicit_values_through_untouched():
 
 @pytest.mark.core
 def test_auto_resolves_to_the_default_cap():
+    """"auto" is the core's default cap for the device: the batch every face gets unasked."""
     assert resolve_k_cap("auto", 0) == default_k_cap(0)
 
 

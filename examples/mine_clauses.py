@@ -22,7 +22,7 @@ The command line front for layer 2 is `gpap mine` (see `gpap mine --help`).
 import sys
 from pathlib import Path
 
-from gpap.engine import device_count, read_dimacs
+from gpap.engine import core_available, device_count, read_dimacs
 from gpap.engine.probe import LiteralProbe, ProbeBudget
 from gpap.mining import mine_entailed
 
@@ -30,6 +30,9 @@ DEFAULT = Path(__file__).resolve().parent.parent / "benchmarks" / "sampling" / "
 
 
 def main(path: str) -> int:
+    if not core_available():
+        print("build the engine first: scripts/build_core.sh (then `gpap info` to confirm)")
+        return 1
     if not device_count():
         print("this example needs a GPU (there is no CPU execution path): a CUDA one, or an "
               "OpenCL device under GPAP_BACKEND=opencl")
