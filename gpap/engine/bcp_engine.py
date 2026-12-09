@@ -58,6 +58,24 @@ def core_available() -> bool:
     return _core.available()
 
 
+def _for_the_core(t: torch.Tensor) -> torch.Tensor:
+    """A CUDA tensor as the core's device-pointer calls read it: int32, contiguous, at an address
+    16-byte aligned (gpap.h: the kernels are built to assume it, and a view need not be), and in
+    order with the caller's stream. The core launches on the legacy default stream, which a
+    stream of the caller's own does not wait for: that stream's work so far, the copy made here
+    included, comes first, and the tensor's memory is not handed out again until the default
+    stream's work queued by then is done, so a temporary may go as soon as the call returns."""
+    d = t.to(torch.int32).contiguous()
+    if d.data_ptr() % 16:
+        d = d.clone()
+    current = torch.cuda.current_stream(d.device)
+    default = torch.cuda.default_stream(d.device)
+    if current != default:
+        default.wait_stream(current)
+        d.record_stream(default)
+    return d
+
+
 class BCPEngine:
     """Packed-state BCP over K independent rows, on the C++ core.
 
@@ -174,7 +192,8 @@ class BCPEngine:
             if decisions.numel() == 0:
                 return
             if decisions.is_cuda and self._core.backend == "cuda":
-                # The zero-copy path: a CUDA tensor's address is only meaningful to the CUDA
+                # The device path, with no copy where the tensor is already an aligned int32
+                # one (_for_the_core): a CUDA tensor's address is only meaningful to the CUDA
                 # backend; any other backend takes the host copy below.
                 # Memory safety, as in _core._decisions: apply_dev hands the core a raw pointer
                 # it reads K rows from, so a short tensor is an out-of-bounds device read.
@@ -184,7 +203,7 @@ class BCPEngine:
                         f"apply_and_propagate: decisions has {decisions.size(0)} rows but the "
                         f"engine is sized for K={k} — pass one row per assumption set, or "
                         f"reset({decisions.size(0)}) first")
-                d = decisions.to(torch.int32).contiguous()
+                d = _for_the_core(decisions)
                 self._core.apply_dev(d.data_ptr(), d.size(1))
                 return
             decisions = decisions.cpu().numpy()
@@ -240,7 +259,7 @@ class BCPEngine:
         from `seed` alone. Returns the max decision rounds any row used."""
         if (isinstance(order, torch.Tensor) and order.is_cuda
                 and self._core.backend == "cuda"):
-            o = order.to(torch.int32).contiguous()
+            o = _for_the_core(order)
             return self._core.trajectory_dev(o.data_ptr(), o.numel(), n_support, B, seed, soft)
         if isinstance(order, torch.Tensor):
             order = order.cpu().numpy()

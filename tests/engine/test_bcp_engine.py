@@ -182,6 +182,19 @@ def test_make_assumption_tensor_shapes():
     assert make_assumption_tensor([[], []], DEV).shape == (2, 0)
 
 
+# x1 -> x2 -> x3 and x4 -> x5 -> ~x3, and four rows of decisions (literal indices, -1 = padding):
+# x1; x4; both, which conflict; x2.
+_CHAIN = [[-1, 2], [-2, 3], [-4, 5], [-5, -3]]
+_CHAIN_ROWS = [[0, -1], [6, -1], [0, 6], [2, -1]]
+
+
+def _chain_answers(rows_tensor):
+    """The chain's engine after one apply of `rows_tensor`: its flags, assignment and counts."""
+    e = _engine(_CHAIN, num_vars=5, K=4)
+    e.apply_and_propagate(rows_tensor)
+    return e.conflict, e.assignment, e.num_propagated
+
+
 @pytest.mark.parametrize("dtype", [torch.int64, torch.int16])
 @pytest.mark.parametrize("where", ["host", "device"])
 def test_decisions_of_any_integer_dtype_reach_the_core_as_int32(dtype, where):
@@ -189,17 +202,33 @@ def test_decisions_of_any_integer_dtype_reach_the_core_as_int32(dtype, where):
     int32 matrix it reads: int64 and int16 decisions, as a host array or a CUDA tensor, give the
     int32 decisions' assignment, flags and counts. Handed over unconverted, an int64 matrix would
     be read as two int32 entries a literal, in the wrong rows."""
-    clauses = [[-1, 2], [-2, 3], [-4, 5], [-5, -3]]     # x1 -> x2 -> x3; x4 -> x5 -> ~x3
-    rows = [[0, -1], [6, -1], [0, 6], [2, -1]]          # x1; x4; both (conflict); x2
-    want = _engine(clauses, num_vars=5, K=4)
-    want.apply_and_propagate(torch.tensor(rows, dtype=torch.int32))
-    got = _engine(clauses, num_vars=5, K=4)
-    dec = torch.tensor(rows, dtype=dtype)
-    got.apply_and_propagate(dec.to(DEV) if where == "device" else dec.numpy())
-    assert want.conflict.tolist() == [0, 0, 1, 0]
-    assert torch.equal(got.conflict, want.conflict)
-    assert torch.equal(got.assignment, want.assignment)
-    assert torch.equal(got.num_propagated, want.num_propagated)
+    want = _chain_answers(torch.tensor(_CHAIN_ROWS, dtype=torch.int32))
+    dec = torch.tensor(_CHAIN_ROWS, dtype=dtype)
+    got = _chain_answers(dec.to(DEV) if where == "device" else dec.numpy())
+    assert want[0].tolist() == [0, 0, 1, 0]
+    for g, w in zip(got, want):
+        assert torch.equal(g, w)
+
+
+def test_a_misaligned_device_view_reaches_the_core_aligned(monkeypatch):
+    """A CUDA view of int32 decisions need not start on a 16-byte boundary, and the core's
+    kernels are built to assume one (gpap.h): the face hands the core an aligned copy, which
+    answers as an aligned tensor does."""
+    from gpap.engine import _core
+    want = _chain_answers(torch.tensor(_CHAIN_ROWS, dtype=torch.int32, device=DEV))
+    flat = torch.full((1 + 8,), -1, dtype=torch.int32, device=DEV)
+    view = flat[1:].view(4, 2)
+    view.copy_(torch.tensor(_CHAIN_ROWS, dtype=torch.int32))
+    assert view.data_ptr() % 16 == 4, "precondition: the view starts 4 bytes past a boundary"
+    seen = []
+    real = _core.Engine.apply_dev
+    monkeypatch.setattr(_core.Engine, "apply_dev",
+                        lambda self, ptr, L: (seen.append(ptr), real(self, ptr, L))[1])
+    got = _chain_answers(view)
+    assert seen and all(p % 16 == 0 for p in seen), seen
+    for g, w in zip(got, want):
+        assert torch.equal(g, w)
+
 
 
 # ---------------------------------------------------------------- check_sets
