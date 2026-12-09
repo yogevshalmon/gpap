@@ -166,7 +166,7 @@ conflicts. No host round-trips inside the loop (§5).
 **Readout never moves row state.** The selection API computes which rows are complete and sound
 on the device and hands back a count; `var_bits` then gathers only the columns asked for. The
 worked example is in [`cpp/README.md`](../cpp/README.md), "Getting answers out: the selection
-API". The tensor-shaped accessors (`assignment`, `conflict`, `active`) are copies for tests and
+API". The array accessors (`assignment`, `conflict`, `active`) are copies for tests and
 off-hot-path consumers.
 
 ## 4. Propagation: the scalar and WAVE kernels
@@ -407,7 +407,7 @@ Engines that size at the same moment in two threads share the room the limit lea
 one that allocates second can be refused.
 
 **The memory reserve** is what GPAP leaves free beside everything it holds, for what it cannot
-count: other processes and the desktop, the caller's own tensors, kernel code loaded at a first
+count: other processes and the desktop, the caller's own allocations, kernel code loaded at a first
 launch. The default batch is sized from free memory less the reserve, all of it: the call's
 later buffers are counted, so no fraction is held back. On CUDA every allocation keeps half the
 reserve too, so a pinned batch past the card fails with `GPAP_ERR_MEMORY` and names the reserve
@@ -430,8 +430,7 @@ runs on it. `gpap info` prints the limit in force and what a new engine's rows w
 sized against and the reserve; `gpap_mem_held` / `gpap_mem_peak` (Python `gpap.engine.memory()`)
 report what GPAP holds on a device, and a sampling run's stats carry `batch_bound`, `mem_limit`,
 `mem_reserve` and `mem_peak`. The count is not the driver's own context and kernel code, nor memory the caller
-owns: `_dev` pointers, and the tensors the Python face returns (GitHub issue 75). Leave room for
-the driver's context when you choose a limit.
+owns (`_dev` pointers). Leave room for the driver's context when you choose a limit.
 
 An idle engine can give its rows back and keep its formula (`gpap_engine_trim`, `.trim()`), so a
 second engine on the device sizes as if the first held none. A sampling run does that before
@@ -454,7 +453,6 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 | `GPAP_LIB=/path/libgpap.so` | which library the Python face loads | `$GPAP_BUILD_DIR`, `build/`, `cpp/build/`, then the installed copy |
 | `GPAP_MEM_LIMIT=<size>` | the most device memory GPAP's engines hold: `8G`, `512M`, `75%`, `none` (§7). A malformed value is an error, never "no limit" | unset (no limit) |
 | `GPAP_VRAM_BUDGET_MIB=<MiB>` | caps the memory bound the batch is sized from, for every caller of `gpap_mem_available` (C, C++ and Python alike). For reproduction: it lets a larger card reproduce a smaller card's batch, and changes nothing on a card with less free memory. To limit memory, use `GPAP_MEM_LIMIT` | unset (no cap) |
-| `PYTORCH_CUDA_ALLOC_CONF` | `import gpap` sets `expandable_segments:True` unless you set the variable yourself: the sampler's temporaries vary in size, and the default caching allocator fragments on them and loses batch size | set on import |
 | `WAVE_W` in `cpp/tools/build_kernels.py` | lane width, a power of two, baked at build time | 32 (both ways of raising it measured out) |
 
 ## 9. What is guaranteed
