@@ -5,14 +5,18 @@
   * the packager reads the tables where `reproduce.sh tables` writes them;
   * the packager resolves a relative output directory and a relative PYTHON where they were
     typed, not in the checkout;
-  * the packager writes the venue's zip from the archive's own README and licence.
+  * the packager writes the venue's zip from the archive's own README and licence;
+  * a run's folder is named `unknown-gpu`, never `cpu`, where the driver probe fails.
 """
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
+
+import pytest
 
 from tests.conftest import REPO_ROOT
 
@@ -123,3 +127,21 @@ def test_the_packager_zips_the_archives_own_readme_and_licence(tmp_path):
     with zipfile.ZipFile(out) as z:
         assert z.namelist() == ["README.md", "LICENSE"]
         assert z.read("README.md") == b"the guide\n" and z.read("LICENSE") == b"MIT\n"
+
+
+@pytest.mark.parametrize("script", ["artifact/reproduce.sh", "run_full_eval.sh"])
+def test_a_failed_probe_names_the_folder_unknown_gpu(script, tmp_path):
+    """A run's folder is named for the card. Where the driver probe names none it is `cpu`, and
+    where the probe itself fails it is `unknown-gpu`, as before torch left, so a broken probe
+    never files a GPU's results under a CPU label. Runs the script's own lines."""
+    text = (REPO / "eval" / script).read_text()
+    block = re.search(r'''^GPU_SLUG="\$\(\$PY .*?s/-\+\$//'\)"$''', text, re.M | re.S)
+    assert block, f"{script}: the folder-name lines moved; point this test at them"
+
+    def folder(py, **env):
+        r = subprocess.run(["bash", "-c", block.group(0) + '\nprintf %s "$GPU_SLUG"'],
+                           env={**os.environ, "PY": py, "REPO_ROOT": REPO_ROOT, **env},
+                           capture_output=True, text=True, timeout=120)
+        return r.stdout
+    assert folder("false") == "unknown-gpu"
+    assert folder(sys.executable, GPAP_CUDA_LIB=str(tmp_path / "no-libcuda.so.1")) == "cpu"

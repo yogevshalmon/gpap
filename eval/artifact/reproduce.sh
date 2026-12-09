@@ -94,8 +94,9 @@ case "$VRAM_CAP" in
     *)    export GPAP_VRAM_BUDGET_MIB="$VRAM_CAP" ;;
 esac
 
-# The card's name, asked of the driver (cpp/tools/cuda_device.py), before libgpap may exist.
-GPU_SLUG="$($PY "$REPO_ROOT/cpp/tools/cuda_device.py" --name 2>/dev/null)"
+# The card's name, asked of the driver (cpp/tools/cuda_device.py), before libgpap may exist;
+# `cpu` where it names none, `unknown-gpu` where the probe itself fails.
+GPU_SLUG="$($PY "$REPO_ROOT/cpp/tools/cuda_device.py" --name 2>/dev/null)" || GPU_SLUG=unknown-gpu
 GPU_SLUG="$(printf '%s' "${GPU_SLUG:-cpu}" | tr '[:upper:]' '[:lower:]' \
             | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
 EXPERIMENTS="$(PYTHONPATH="$REPO_ROOT" "${PYTHON:-python3}" -m eval.paths experiments)"
