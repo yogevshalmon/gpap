@@ -205,3 +205,14 @@ cap), but GPAP's own engine has no fraction: an older
 comparison is reproduced on the tag, or with GPAP's batch pinned to the recorded one. Not measured: whether a rival's autograd
 graph, which the old 20% also covered, fits its batch at the new budget on every cell. A re-run
 of the campaign on main is deferred; the paper reports the tag's.
+
+### 17h. The decision matrix narrows to 32 bits (2026-12-07)
+
+GitHub issue 47 made entry point 1's decision matrix int32 on main, as the queue's job matrix
+already was. A chunked check's or probe sweep's batch counts 4 bytes a literal for it instead of
+8, and a fixpoint's queued call reserves 4 bytes a fold unit instead of 8, so where memory or one
+buffer bounds those batches they hold more sets. On CUDA the evaluation's sweeps and checks run on
+the queue, whose rows carry no matrix and whose launches stop themselves, so their batches do not
+move; a fixpoint's rows can, on a memory-bound formula, by at most 4 MiB of rows. Not a protocol
+change: the paper's tag keeps the old width. The no-change gate gave main's answers, mined
+clauses and samples (an RTX 4080 laptop GPU; `$GPAP_RESULTS/int32_decisions_20261207/`).

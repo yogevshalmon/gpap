@@ -9,6 +9,11 @@ change does not.
 ## Unreleased
 
 ### Engine
+- ABI break, soname 2 (libgpap 0.5.0): `gpap_engine_apply`, `_clean` and `_dev` take the
+  decision matrix as int32 literal indices, as every other literal input does (issue 47). A
+  chunked check or probe sweep counts 4 bytes a literal for it instead of 8, so where memory or
+  one buffer bounds the batch it holds more sets. C++ `Engine::apply` takes
+  `std::vector<std::int32_t>`; Python's `apply_and_propagate` takes any integer dtype as int32.
 - Queued probe sweeps and flags-only checks with no time budget give every launch all the sets
   one launch may take, instead of growing launches until one takes 50 ms: a launch waits once
   for its slowest set, so on formulas with deep sets every short launch waited on it (issue 89).
