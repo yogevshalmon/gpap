@@ -1,8 +1,8 @@
 """What the first visible CUDA device is, asked of the NVIDIA driver with the standard library alone.
 
-    python cpp/tools/cuda_device.py            # its compute capability as two digits: 89
-    python cpp/tools/cuda_device.py --name     # NVIDIA L4
-    python cpp/tools/cuda_device.py --memory   # total and free bytes: 23580639232 23178313728
+    python cpp/tools/cuda_device.py            # its compute capability, two digits: <major><minor>
+    python cpp/tools/cuda_device.py --name     # the driver's name for it
+    python cpp/tools/cuda_device.py --memory   # <total bytes> <free bytes>
 
 It prints nothing, and exits 0, where there is no driver or no device. The kernels are compiled
 ahead of time for one architecture (cpp/tools/build_kernels.py), so the build asks which one this
