@@ -186,6 +186,18 @@ def test_the_findings_index_lists_every_findings_file_and_nothing_else():
         f"INSIGHTS.md links a file that is not there: {sorted(linked - on_disk - {'INSIGHTS.md'})}")
 
 
+def test_the_bindings_declare_the_library_version_cmake_builds():
+    """`ABI_VERSION` in `gpap/engine/_core.py`, the libgpap interface the ctypes bindings declare,
+    is the major.minor `cpp/CMakeLists.txt` builds: an ABI break moves both, or the bindings
+    refuse every library this tree builds."""
+    cmake = re.search(r"^project\(gpap VERSION (\d+)\.(\d+)\.\d+",
+                      (REPO / "cpp" / "CMakeLists.txt").read_text(), re.M)
+    core = re.search(r"^ABI_VERSION = \((\d+), (\d+)\)$",
+                     (REPO / "gpap" / "engine" / "_core.py").read_text(), re.M)
+    assert cmake and core, "a version declaration went missing"
+    assert cmake.groups() == core.groups(), (cmake.groups(), core.groups())
+
+
 def test_the_python_package_version_is_the_same_number_in_all_three_places():
     """`pyproject.toml`, `gpap/__init__.py` and `CITATION.cff` state the same package version.
     libgpap's ABI version (cpp/CMakeLists.txt, returned by `gpap_version()`) is independent on

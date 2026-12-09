@@ -51,8 +51,9 @@ the tier the one-call faces are written on. Tier 3 is private: its surface track
   tensors unless a device is named ([OPENCL.md](OPENCL.md)).
 - **Return types**: the sampling stack and `AssumptionChecker` speak torch (tensors on the
   formula's device); `LiteralProbe` and everything below `BCPEngine`'s accessors speak numpy.
-- **Errors**: out-of-envelope formulas raise `ValueError` at construction; a missing library
-  raises with the build instructions; out-of-range literals raise before any GPU work.
+- **Errors**: out-of-envelope formulas raise `ValueError` at construction; a missing library,
+  or one of another version than the bindings, raises with the build instructions; out-of-range
+  literals raise before any GPU work.
 - **`__all__` is the contract.** What `gpap`, `gpap.engine` and `gpap.sampling` export is the
   supported API; anything reached another way may change without notice.
 
