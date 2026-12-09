@@ -19,7 +19,11 @@ cmake_minimum_required(VERSION 3.18)
 # existing symbol or struct changed, so SOVERSION stays 1.
 # 0.4.0 — ADDITIVE: gpap_backend, gpap_engine_backend, gpap_engine_device_name (the OpenCL
 # backend). No existing symbol or struct changed, so SOVERSION stays 1.
-project(gpap VERSION 0.4.0 LANGUAGES C CXX)
+# 0.5.0 / SOVERSION 2 — the ABI break: gpap_engine_apply, _clean and _dev read the decision
+# matrix as int32, as every other literal input (issue 47). An old binary that only relinks
+# would pass int64 entries, which the library reads as two int32 entries each: wrong literals,
+# in the wrong rows, and no error.
+project(gpap VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -112,7 +116,7 @@ target_compile_definitions(gpap PRIVATE GPAP_VERSION_STR="${PROJECT_VERSION}")
 # dlopen, for the GPU libraries (both plugs open theirs at run time), and dladdr, so
 # gpap_build_id() can find and fingerprint the library's own file.
 target_link_libraries(gpap PRIVATE ${CMAKE_DL_LIBS})
-set_target_properties(gpap PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 1)
+set_target_properties(gpap PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 2)
 
 # ---------------------------------------------------------------- examples
 add_executable(gpap_c_api examples/c_api.c)                   # plain C, the raw ABI

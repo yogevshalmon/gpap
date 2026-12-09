@@ -126,8 +126,7 @@ static gpap_status build_flush_cache(gpap_engine *e, const gpap_formula *f) {
     GPAP_TRY(fill_flags(e, e->conflict, F.has_empty_clause ? 1 : 0, 1));
 
     if (!F.has_empty_clause && !f->unit_lits.empty()) {
-        std::vector<int64_t> units(f->unit_lits.begin(), f->unit_lits.end());
-        GPAP_TRY(gpap_engine_apply(e, units.data(), (int32_t)units.size()));
+        GPAP_TRY(gpap_engine_apply(e, f->unit_lits.data(), (int32_t)f->unit_lits.size()));
     }
     gpap::Gpu *g = e->gpu;
     if (F.num_long) {
@@ -686,24 +685,24 @@ extern "C" gpap_status gpap_engine_apply_dev(gpap_engine *e, uintptr_t decisions
     return apply_common(e, dec, L, 0);
 }
 
-extern "C" gpap_status gpap_engine_apply(gpap_engine *e, const int64_t *decisions_host,
+extern "C" gpap_status gpap_engine_apply(gpap_engine *e, const int32_t *decisions_host,
                                          int32_t L) {
     if (!e || L < 0 || (L > 0 && !decisions_host)) return GPAP_ERR_ARG;
     /* L == 0 is legal and a no-op ("is the formula itself conflicting?"). Handled in
      * apply_common, which is where the counters are zeroed. */
     if (L == 0) return apply_common(e, 0, 0, 0);
     GPAP_TRY(use_ctx(e));
-    GPAP_TRY(stage(e, e->staging_a, decisions_host, (size_t)e->K * L * sizeof(int64_t)));
+    GPAP_TRY(stage(e, e->staging_a, decisions_host, (size_t)e->K * L * sizeof(int32_t)));
     return apply_common(e, e->staging_a.ptr, L, 0);
 }
 
-extern "C" gpap_status gpap_engine_apply_clean(gpap_engine *e, const int64_t *decisions_host,
+extern "C" gpap_status gpap_engine_apply_clean(gpap_engine *e, const int32_t *decisions_host,
                                                int32_t L) {
     if (!e || L < 0 || (L > 0 && !decisions_host)) return GPAP_ERR_ARG;
     if (L == 0) return apply_common(e, 0, 0, 1);                             /* as above */
     if (!e->clean_enabled) return gpap_engine_apply(e, decisions_host, L);   /* GPAP_CLEAN=0 */
     GPAP_TRY(use_ctx(e));
-    GPAP_TRY(stage(e, e->staging_a, decisions_host, (size_t)e->K * L * sizeof(int64_t)));
+    GPAP_TRY(stage(e, e->staging_a, decisions_host, (size_t)e->K * L * sizeof(int32_t)));
     return apply_common(e, e->staging_a.ptr, L, 1);
 }
 
@@ -939,7 +938,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
      * counted so that a smaller slice cannot uncover them. */
     const int64_t fit = engine_batch(e, kQueueRowBytes, 0,
                                      queue_call_bytes(n_sets, width) +
-                                         fold_units * (int64_t)sizeof(int64_t) +
+                                         fold_units * (int64_t)sizeof(int32_t) +
                                          (want_marks ? probe_mark_bytes(e->fs->num_vars) : 0) +
                                          extra_bytes,
                                      false);
@@ -1037,7 +1036,7 @@ bool QueuedCall::can_fold() const {
     return rows_ > 0 && fold_units_ > 0 && e_->gpu->has_kernel("rebase");
 }
 
-gpap_status QueuedCall::fold(const int64_t *units, int32_t n, std::vector<int32_t> *fixed_out,
+gpap_status QueuedCall::fold(const int32_t *units, int32_t n, std::vector<int32_t> *fixed_out,
                              bool *conflict_out) {
     gpap_engine *e = e_;
     if (!can_fold() || !units || n <= 0 || n > fold_units_ || !fixed_out || !conflict_out) {
@@ -1064,7 +1063,7 @@ gpap_status QueuedCall::fold(const int64_t *units, int32_t n, std::vector<int32_
         }
         ++mark_ver_;
     }
-    GPAP_TRY(stage(e, e->fold_dec, units, (size_t)n * sizeof(int64_t)));
+    GPAP_TRY(stage(e, e->fold_dec, units, (size_t)n * sizeof(int32_t)));
     /* 1. The units on row 0 alone: the plain fixpoint kernel with one row of n decisions. Every
      *    queued row is at the baseline between launches, so row 0 propagates from it. */
     const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;

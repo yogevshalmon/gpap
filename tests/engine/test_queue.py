@@ -364,7 +364,7 @@ def test_the_engine_stays_exact_around_queued_sweeps(monkeypatch):
         assert sweep(eng, k, batch) == sweep(twin, k, batch), (k, batch)
     assert [1] in sweep(eng, 1, 5), "precondition: literal 1 must fail alone"
 
-    d = np.array([[lit_idx(3)], [lit_idx(-4)], [lit_idx(8)]], dtype=np.int64)
+    d = np.array([[lit_idx(3)], [lit_idx(-4)], [lit_idx(8)]], dtype=np.int32)
     for e in (eng, twin):
         e.reset(3)
         e.apply(d)                                   # a plain launch dirties rows the queue used
@@ -450,7 +450,7 @@ def test_a_sweep_after_a_clean_launch_rebuilds_the_bitmap(monkeypatch):
     eng.reset(4)
     clean_bitmap = eng.rows_assignment(np.arange(4))[:, BLOCK2_BITS]
     d = np.array([[lit_idx(B2 + 1)], [lit_idx(-(B2 + 4))], [lit_idx(B2 + 5)], [lit_idx(B2 + 3)]],
-                 dtype=np.int64)
+                 dtype=np.int32)
     eng.apply_clean(d)
     assert (eng.rows_assignment(np.arange(4))[:, BLOCK2_BITS] != clean_bitmap).any(), \
         "precondition: the CLEAN launch must leave block 2 assigned in the rows the sweep takes"
@@ -738,7 +738,7 @@ int main(int, char **argv) {
         gpap::QueuedCall q(e);
         report("begin", q.begin(4, 1 << 16, 1, 4));
         std::printf("engaged|%d|\n", q.engaged() ? 1 : 0);
-        const int64_t dec[4] = {0, 2, 4, 6};
+        const int32_t dec[4] = {0, 2, 4, 6};
         const int32_t order[1] = {0};
         int32_t rounds = 0;
         report("reset", gpap_engine_reset(e, 4));

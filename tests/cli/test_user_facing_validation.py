@@ -88,11 +88,11 @@ def test_device_path_apply_validates_row_count():
     f.init_formula(6, [[1, 2], [-1, 3]])
     eng = BCPEngine(f)
     eng.reset(4)
-    short = torch.full((2, 1), -1, dtype=torch.int64, device=dev)
+    short = torch.full((2, 1), -1, dtype=torch.int32, device=dev)
     with pytest.raises(ValueError, match="2 rows but the engine is sized for K=4"):
         eng.apply_and_propagate(short)
     # and the matching shape still goes through
-    eng.apply_and_propagate(torch.full((4, 1), -1, dtype=torch.int64, device=dev))
+    eng.apply_and_propagate(torch.full((4, 1), -1, dtype=torch.int32, device=dev))
 
 
 @pytest.mark.gpu

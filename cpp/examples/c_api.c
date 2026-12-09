@@ -26,7 +26,7 @@
     } while (0)
 
 /* DIMACS literal -> internal 2N literal index: +v -> 2(v-1), -v -> 2(v-1)+1, so l^1 negates. */
-static int64_t lit_index(int ext) { return 2 * (abs(ext) - 1) + (ext > 0 ? 0 : 1); }
+static int32_t lit_index(int ext) { return 2 * (abs(ext) - 1) + (ext > 0 ? 0 : 1); }
 
 /* ------------------------------------------------------------------ entry point 1
  * K assumption sets, propagated independently, in ONE launch. This is the primitive the whole
@@ -45,7 +45,7 @@ static int demo_assumptions(void) {
     CHECK("engine_reset", gpap_engine_reset(e, K));
 
     /* One row per assumption set, padded with -1. Row 0 assumes x1=TRUE, row 1 assumes x1=FALSE. */
-    int64_t decisions[2] = {lit_index(1), lit_index(-1)};
+    int32_t decisions[2] = {lit_index(1), lit_index(-1)};
     CHECK("engine_apply", gpap_engine_apply(e, decisions, /*L=*/1));
 
     int8_t active[2], conflict[2];

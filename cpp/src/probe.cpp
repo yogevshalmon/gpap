@@ -36,15 +36,15 @@ int64_t sat_mul(int64_t a, int64_t b) {
     return a * b;
 }
 
-inline int32_t to_dimacs(int64_t idx) {
-    const int32_t v = static_cast<int32_t>(idx / 2) + 1;
+inline int32_t to_dimacs(int32_t idx) {
+    const int32_t v = idx / 2 + 1;
     return (idx % 2) ? -v : v;
 }
 
 /* How many k-subsets of `pool` there are, EXACTLY, without generating any. Without distinct_vars
  * that is C(P, k); with it, the elementary symmetric polynomial e_k over how many literals of
  * each variable the pool holds. A two-sided pool gives C(v,k)*2^k, but one-sided ones exist. */
-int64_t count_candidates(const std::vector<int64_t> &pool, int32_t k, bool distinct_vars,
+int64_t count_candidates(const std::vector<int32_t> &pool, int32_t k, bool distinct_vars,
                          int32_t num_vars) {
     const int64_t P = static_cast<int64_t>(pool.size());
     if (k <= 0 || P < k) return 0;
@@ -60,7 +60,7 @@ int64_t count_candidates(const std::vector<int64_t> &pool, int32_t k, bool disti
     }
     /* multiplicity per variable, then e_k over the multiplicities */
     std::vector<int32_t> mult(static_cast<size_t>(num_vars), 0);
-    for (int64_t l : pool) mult[static_cast<size_t>(l / 2)] += 1;
+    for (int32_t l : pool) mult[static_cast<size_t>(l / 2)] += 1;
     std::vector<int64_t> e(static_cast<size_t>(k) + 1, 0);
     e[0] = 1;
     for (int32_t m : mult) {
@@ -77,13 +77,13 @@ int64_t count_candidates(const std::vector<int64_t> &pool, int32_t k, bool disti
  * up to `want` tuples and returns how many; 0 means finished. */
 class Combinations {
   public:
-    Combinations(const std::vector<int64_t> &pool, int32_t k, bool distinct_vars)
+    Combinations(const std::vector<int32_t> &pool, int32_t k, bool distinct_vars)
         : pool_(pool), k_(k), distinct_(distinct_vars), idx_(static_cast<size_t>(k), 0) {
         for (int32_t j = 0; j < k_; ++j) idx_[static_cast<size_t>(j)] = j;
         done_ = static_cast<int64_t>(pool_.size()) < k_;
     }
 
-    int64_t next_chunk(std::vector<int64_t> &out, int64_t want) {
+    int64_t next_chunk(std::vector<int32_t> &out, int64_t want) {
         out.clear();
         int64_t n = 0;
         while (n < want && !done_) {
@@ -114,7 +114,7 @@ class Combinations {
             idx_[static_cast<size_t>(t)] = idx_[static_cast<size_t>(t) - 1] + 1;
     }
 
-    const std::vector<int64_t> &pool_;
+    const std::vector<int32_t> &pool_;
     int32_t k_;
     bool distinct_;
     std::vector<int64_t> idx_;
@@ -131,7 +131,8 @@ int32_t gpap::probe_batch(gpap_engine *e, int32_t k, int64_t n_tuples, int32_t r
         e->bound = GPAP_BOUND_PIN;
         return static_cast<int32_t>(std::min<int64_t>(requested, n_tuples));
     }
-    const int32_t b = gpap::engine_batch(e, 8ll * std::max(k, 1), 0);
+    const int32_t b =
+        gpap::engine_batch(e, static_cast<int64_t>(sizeof(int32_t)) * std::max(k, 1), 0);
     if (b <= 0) return 0;
     if (n_tuples < b) e->bound = GPAP_BOUND_WORK;
     return static_cast<int32_t>(std::max<int64_t>(1, std::min<int64_t>(b, n_tuples)));
@@ -140,23 +141,21 @@ int32_t gpap::probe_batch(gpap_engine *e, int32_t k, int64_t n_tuples, int32_t r
 namespace {
 
 /* Append the conflicting tuples of one launch to `out`, in launch order. No redundancy filter,
- * on purpose: redundancy is a property of a CLAUSE against a FORMULA (gpap.mining's job).
- * `tuples` holds literal indices: 64-bit in a chunk, 32-bit in a queued launch's matrix. */
-template <typename Lit>
-void append_conflicts(const std::vector<Lit> &tuples, const std::vector<int8_t> &flags,
+ * on purpose: redundancy is a property of a CLAUSE against a FORMULA (gpap.mining's job). */
+void append_conflicts(const std::vector<int32_t> &tuples, const std::vector<int8_t> &flags,
                       int64_t rows, int32_t k, gpap_probe *out) {
     for (int64_t r = 0; r < rows; ++r) {
         if (!flags[static_cast<size_t>(r)]) continue;
         for (int32_t j = 0; j < k; ++j)
-            out->conflicts.push_back(to_dimacs(static_cast<int64_t>(
-                tuples[static_cast<size_t>(r) * static_cast<size_t>(k) + j])));
+            out->conflicts.push_back(
+                to_dimacs(tuples[static_cast<size_t>(r) * static_cast<size_t>(k) + j]));
         out->stats.conflicts += 1;
     }
 }
 
 /* Run one chunk of materialized tuples, appending conflicts to `out`. `keep` is the rows of the
  * sweep's first chunk, which a short last chunk keeps (gpap::engine_reset_keeping). */
-gpap_status probe_chunk(gpap_engine *e, const std::vector<int64_t> &tuples, int32_t k,
+gpap_status probe_chunk(gpap_engine *e, const std::vector<int32_t> &tuples, int32_t k,
                         int32_t keep, std::vector<int8_t> &flags, gpap_probe *out) {
     const int32_t rows = static_cast<int32_t>(tuples.size() / static_cast<size_t>(k));
     if (rows == 0) return GPAP_OK;
@@ -186,7 +185,7 @@ template <typename NextChunk>
 gpap_status sweep_in_chunks(gpap_engine *e, int32_t k, int64_t limit, int32_t batch,
                             const gpap_probe_options &o, const Stopwatch &clock, NextChunk &next,
                             gpap_probe *out) {
-    std::vector<int64_t> chunk;
+    std::vector<int32_t> chunk;
     std::vector<int8_t> flags;
     const int32_t keep = static_cast<int32_t>(std::min<int64_t>(batch, limit));
     while (out->stats.probed < limit) {
@@ -211,17 +210,17 @@ gpap_status sweep_in_chunks(gpap_engine *e, int32_t k, int64_t limit, int32_t ba
  * Where the call's launches stop themselves, the deadline stops the block's launch inside, and
  * the tuples it finished, a prefix, are the sweep's last; elsewhere it is checked between
  * launches, which the block rule keeps short.
- * The block's 32-bit matrix is filled a slice of literals at a time (kQueueHostSliceLits;
- * queue_blocks.hpp says why). Each slice is narrowed by index into the sized matrix, a loop the
- * compiler vectorises; a push_back per literal is not one, and on fast formulas the host's share
- * of a launch is large enough to show it (PROBE_QUEUE_FINDINGS.md §13). */
+ * The block's matrix is filled a slice of literals at a time (kQueueHostSliceLits;
+ * queue_blocks.hpp says why). Each slice is copied whole into the sized matrix; a push_back per
+ * literal is slower, and on fast formulas the host's share of a launch is large enough to show
+ * it (PROBE_QUEUE_FINDINGS.md §13). */
 template <typename NextChunk>
 gpap_status sweep_on_queue(gpap::QueuedCall &q, int32_t k, int64_t limit,
                            const gpap_probe_options &o, const Stopwatch &clock, NextChunk &next,
                            gpap_probe *out) {
     const int64_t max_block = gpap::kQueueMaxLits / std::max(k, 1);
     const int64_t slice = std::max<int64_t>(1, gpap::kQueueHostSliceLits / std::max(k, 1));
-    std::vector<int64_t> piece;
+    std::vector<int32_t> piece;
     std::vector<int32_t> jobs;
     std::vector<int8_t> flags;
     const double inf = std::numeric_limits<double>::infinity();
@@ -247,8 +246,8 @@ gpap_status sweep_on_queue(gpap::QueuedCall &q, int32_t k, int64_t limit,
             const int64_t g = next(piece, std::min(slice, want - got));
             if (g == 0) break;
             jobs.resize(static_cast<size_t>(got + g) * static_cast<size_t>(k));
-            int32_t *to = jobs.data() + static_cast<size_t>(got) * static_cast<size_t>(k);
-            for (size_t i = 0; i < piece.size(); ++i) to[i] = static_cast<int32_t>(piece[i]);
+            std::copy(piece.begin(), piece.end(),
+                      jobs.begin() + static_cast<std::ptrdiff_t>(got) * k);
             got += g;
         }
         if (got == 0) break;
@@ -314,14 +313,15 @@ gpap_status run_sweep(gpap_engine *e, int32_t k, int64_t total, const gpap_probe
 
 /* Validate + convert a DIMACS pool, or collect every free literal when the caller passed none. */
 gpap_status build_pool(gpap_engine *e, const int32_t *pool, int32_t pool_n,
-                       std::vector<int64_t> *out) {
+                       std::vector<int32_t> *out) {
     if (pool == nullptr) {
         int32_t count = 0;
         GPAP_TRY(gpap_free_literals(e, nullptr, &count));
         std::vector<int32_t> lits(static_cast<size_t>(std::max(count, 0)));
         if (count > 0) GPAP_TRY(gpap_free_literals(e, lits.data(), &count));
         out->reserve(lits.size());
-        for (int32_t l : lits) out->push_back(gpap::lit_index_from_dimacs(l, e->fs->num_vars));
+        for (int32_t l : lits)
+            out->push_back(static_cast<int32_t>(gpap::lit_index_from_dimacs(l, e->fs->num_vars)));
         return GPAP_OK;
     }
     out->reserve(static_cast<size_t>(std::max(pool_n, 0)));
@@ -333,7 +333,7 @@ gpap_status build_pool(gpap_engine *e, const int32_t *pool, int32_t pool_n,
                       pool[i], e->fs->num_vars, e->fs->num_vars, e->fs->num_vars);
             return GPAP_ERR_ARG;
         }
-        out->push_back(idx);
+        out->push_back(static_cast<int32_t>(idx));
     }
     return GPAP_OK;
 }
@@ -369,14 +369,15 @@ extern "C" gpap_status gpap_free_literals(gpap_engine *e, int32_t *out, int32_t 
 extern "C" gpap_status gpap_assume_units(gpap_engine *e, const int32_t *lits, int32_t n) {
     if (!e || (n > 0 && !lits)) return GPAP_ERR_ARG;
     if (n <= 0) return GPAP_OK;
-    std::vector<int64_t> row(static_cast<size_t>(n));
+    std::vector<int32_t> row(static_cast<size_t>(n));
     for (int32_t i = 0; i < n; ++i) {
-        row[static_cast<size_t>(i)] = gpap::lit_index_from_dimacs(lits[i], e->fs->num_vars);
-        if (row[static_cast<size_t>(i)] < 0) {
+        const int64_t idx = gpap::lit_index_from_dimacs(lits[i], e->fs->num_vars);
+        if (idx < 0) {
             set_error("gpap_assume_units: literal %d out of range (formula has %d variables)",
                       lits[i], e->fs->num_vars);
             return GPAP_ERR_ARG;
         }
+        row[static_cast<size_t>(i)] = static_cast<int32_t>(idx);
     }
     /* reset(1) + apply + recache: propagate the units on top of the current cache and make the
      * result the new baseline — the fixpoint a rebuilt formula's flush would reach. The engine's
@@ -392,7 +393,7 @@ extern "C" gpap_status gpap_probe_combinations(gpap_engine *e, const int32_t *po
     if (!e || !out || k < 1) return GPAP_ERR_ARG;
     if (pool && pool_n < 0) return GPAP_ERR_ARG;
     const gpap_probe_options o = opts ? *opts : kDefaults;
-    std::vector<int64_t> lits;
+    std::vector<int32_t> lits;
     GPAP_TRY(build_pool(e, pool, pool_n, &lits));
 
     auto *p = new gpap_probe();
@@ -400,7 +401,7 @@ extern "C" gpap_status gpap_probe_combinations(gpap_engine *e, const int32_t *po
     Combinations gen(lits, k, o.same_var == 0);
     const gpap_status rc = run_sweep(
         e, k, total, o,
-        [&gen](std::vector<int64_t> &c, int64_t want) { return gen.next_chunk(c, want); }, p);
+        [&gen](std::vector<int32_t> &c, int64_t want) { return gen.next_chunk(c, want); }, p);
     if (rc != GPAP_OK) { delete p; return rc; }
     *out = p;
     return GPAP_OK;
@@ -426,12 +427,13 @@ extern "C" gpap_status gpap_probe_tuples(gpap_engine *e, const int32_t *tuples, 
     int64_t cursor = 0;
     const gpap_status rc = run_sweep(
         e, k, n, o,
-        [&](std::vector<int64_t> &c, int64_t want) -> int64_t {
+        [&](std::vector<int32_t> &c, int64_t want) -> int64_t {
             c.clear();
             const int64_t take = std::min<int64_t>(want, n - cursor);
             for (int64_t i = 0; i < take; ++i)
                 for (int32_t j = 0; j < k; ++j)
-                    c.push_back(gpap::lit_index_from_dimacs(tuples[(cursor + i) * k + j], e->fs->num_vars));
+                    c.push_back(static_cast<int32_t>(
+                        gpap::lit_index_from_dimacs(tuples[(cursor + i) * k + j], e->fs->num_vars)));
             cursor += take;
             return take;
         },
@@ -445,7 +447,7 @@ extern "C" int64_t gpap_probe_count(gpap_engine *e, const int32_t *pool, int32_t
                                     int32_t k, const gpap_probe_options *opts) {
     if (!e || k < 1) return 0;
     const gpap_probe_options o = opts ? *opts : kDefaults;
-    std::vector<int64_t> lits;
+    std::vector<int32_t> lits;
     if (build_pool(e, pool, pool_n, &lits) != GPAP_OK) return 0;
     return count_candidates(lits, k, o.same_var == 0, e->fs->num_vars);
 }

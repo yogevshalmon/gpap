@@ -194,14 +194,15 @@ double gpap_engine_clock_hz(const gpap_engine *e);
  * resolve GPAP_MODE_AUTO for this K — every entry point resets, so every entry point dispatches. */
 gpap_status gpap_engine_reset(gpap_engine *e, int32_t K);
 
-/* Entry point 1 — apply a (K, L) matrix of INTERNAL literal indices (-1 = padding) and BCP to
- * fixpoint in one launch. Duplicates are skipped; l/~l pairs conflict the row.
+/* Entry point 1 — apply a (K, L) int32 matrix of INTERNAL literal indices (-1 = padding) and
+ * BCP to fixpoint in one launch. Duplicates are skipped; l/~l pairs conflict the row.
  * PRECONDITION, unchecked and the caller's: every entry is -1 or in [0, 2N). An index past the
  * row's bitmap writes into a LATER row's assignment, the call returns GPAP_OK, and no readout
  * can tell. gpap_check_sets and gpap_probe_* validate before any launch — prefer them.
- * The `_dev` variants take a DEVICE pointer that must be 16-byte aligned (the AOT cubins carry
- * a tt.divisibility(16) attribute on it); cuMemAlloc and framework allocators satisfy it. */
-gpap_status gpap_engine_apply(gpap_engine *e, const int64_t *decisions_host, int32_t L);
+ * The `_dev` variants take a DEVICE pointer to the same int32 data, 16-byte aligned (the AOT
+ * cubins carry a tt.divisibility(16) attribute on it); cuMemAlloc and framework allocators
+ * satisfy it. */
+gpap_status gpap_engine_apply(gpap_engine *e, const int32_t *decisions_host, int32_t L);
 gpap_status gpap_engine_apply_dev(gpap_engine *e, uintptr_t decisions_dev, int32_t L);
 
 /* CLEAN-mode apply: the same fixpoint launch — identical conflict flags and (K,) counters —
@@ -213,7 +214,7 @@ gpap_status gpap_engine_apply_dev(gpap_engine *e, uintptr_t decisions_dev, int32
  * are REFUSED — they would run against the baseline (gpap_packed_rows alone is not refused: the
  * CLEAN identity gate reads it). GPAP_CLEAN=0 in the environment (read at create) makes this a
  * plain apply and every reset a broadcast. */
-gpap_status gpap_engine_apply_clean(gpap_engine *e, const int64_t *decisions_host, int32_t L);
+gpap_status gpap_engine_apply_clean(gpap_engine *e, const int32_t *decisions_host, int32_t L);
 
 /* Entry point 2 — the whole randomized decide+propagate trajectory per row, one launch.
  * `order` is P variable indices (0-based), support variables first; a decision group never
@@ -276,7 +277,7 @@ gpap_status gpap_check_sets(gpap_engine *e, const int32_t *lits, const int64_t *
 
 /* Assumption sets one chunked launch holds (a call that reads row state; a flags-only call runs
  * on the queue, which sizes its own rows): the engine's per-row state (gpap_row_bytes) plus
- * the (chunk, max_lits) int64 decision matrix this entry point allocates, read against LIVE
+ * the (chunk, max_lits) int32 decision matrix this entry point allocates, read against LIVE
  * free memory and the memory limit, capped by gpap_default_k_cap and never larger than n_sets.
  * 0 when not even one set fits, gpap_last_error saying why: gpap_check_sets then fails with
  * GPAP_ERR_MEMORY rather than run a one-row batch. */

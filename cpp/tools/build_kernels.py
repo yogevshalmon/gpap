@@ -43,9 +43,10 @@ WAVE_W = 32
 
 _PTR_I32, _PTR_I8, _PTR_I64 = "*i32:16", "*i8:16", "*i64:16"
 
-# pointer tails: occ_off, occ_mid, occ_cls, trail, nprops, nops, ndecs (+ nrounds/order for
-# the trajectory kernel) — occ_mid is the binary/long split of each occ segment.
-_FIX_PTRS = [_PTR_I32, _PTR_I32, _PTR_I8, _PTR_I8, _PTR_I64] + [_PTR_I32] * 7
+# the fixpoint: st, ab, active, conflict, then dec (literal indices), occ_off, occ_mid, occ_cls,
+# trail, nprops, nops, ndecs, all int32; the trajectory kernel takes its order where dec is and
+# nrounds after the trail. occ_mid is the binary/long split of each occ segment.
+_FIX_PTRS = [_PTR_I32, _PTR_I32, _PTR_I8, _PTR_I8] + [_PTR_I32] * 8
 _FIX_CLEAN_PTRS = _FIX_PTRS[:8] + [_PTR_I32] + _FIX_PTRS[8:]   # + init_ptr after occ_cls
 _TRAJ_PTRS = [_PTR_I32, _PTR_I32, _PTR_I8, _PTR_I8] + [_PTR_I32] * 9
 # the queue: st, ab, dec, occ_off, occ_mid, occ_cls, init, ab_init, trail, next, then its three

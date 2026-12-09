@@ -215,6 +215,7 @@ def _wide_sets_workload(mode: str, shift: int) -> dict:
         out[f"chunk{k}"] = e.check_chunk_size(out["n"], k)
         c, p, a, _ = e.check_sets(lits, off, assignments=True)
         out[f"check{k}_rows"] = _promised(c, p, a)
+    out["chunk100"] = e.check_chunk_size(out["n"], 100)   # sized only: the matrix sets the batch
     return out
 
 
@@ -399,19 +400,20 @@ def test_wide_probes_and_checks_answer_as_one_buffer(mode, tmp_path):
     """Probe tuples and assumption sets of 5, 10, 20 and 50 literals under the limit: each queued
     launch holds as many as one buffer of their literals takes (81 at 50 literals), so a
     sweep or a flags-only check runs in exactly ceil(n / (limit / (4 bytes x the width)))
-    launches; a chunked check's batch is what one buffer of its decision matrix holds (8 bytes a
-    literal: 40 rows at 50), and it reads every row's assignment back across the pieces; and
-    every answer the check promises is the one given in one buffer. The planted model's half
-    never conflicts and some of the random half does, at every width."""
+    launches; a chunked check's batch is at most what one buffer of its decision matrix holds (4
+    bytes a literal too), and exactly that at 100 literals (40 rows), where the matrix and not
+    the packed rows' sixteen pieces bound it; it reads every row's assignment back across the
+    pieces; and every answer the check promises is the one given in one buffer. The planted
+    model's half never conflicts and some of the random half does, at every width."""
     split = _run("wide_sets", mode, 16, LIMIT, tmp_path)
     whole = _run("wide_sets", mode, 16, None, tmp_path)
     n = split["n"]
-    assert split["chunk50"] == LIMIT // (8 * 50)         # the decision matrix sets the batch
+    assert split["chunk100"] == LIMIT // (4 * 100)       # the decision matrix sets the batch
     for k in WIDE:
         per_launch = LIMIT // (4 * k)
         for call in (f"probe{k}", f"check{k}"):
             assert split["launches"][call] == [-(-n // per_launch), n], (call, split["launches"])
-        assert split[f"chunk{k}"] <= LIMIT // (8 * k), (k, split[f"chunk{k}"])
+        assert split[f"chunk{k}"] <= LIMIT // (4 * k), (k, split[f"chunk{k}"])
         for key in (f"probe{k}", f"check{k}", f"check{k}_rows"):
             assert split[key] == whole[key], key
         conflicts = sum(whole[f"check{k}"][0])

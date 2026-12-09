@@ -220,19 +220,20 @@ void gpap_propagate(__global uint *st_row, __global uint *ab_row, __global int *
     }
 }
 
-/* The seed loop of bcp.py::_seed_and_propagate: assign each decision literal of row k and queue
- * it. Leaves the cursor at tail = the decisions assigned, conflict = two seeds contradict. */
-void gpap_seed(__global uint *ab_row, __global int *trail_row, __global const long *dec,
-               const long k, const int B, gpap_trail *t)
+/* bcp.py::_seed: assign the literals of row `r` of an (R, B) int32 matrix of literal indices,
+ * -1 = padding, and queue them: a fixpoint row's decisions (r = the row) or a queued job's
+ * (r = the job). Leaves the cursor at tail = the decisions assigned, conflict = a literal
+ * already false. */
+void gpap_seed(__global uint *ab_row, __global int *trail_row, __global const int *dec,
+               const long r, const int B, gpap_trail *t)
 {
     t->head = 0;
     t->tail = 0;
     t->conflict = 0;
     t->nops = 0;
     for (int j = 0; j < B; ++j) {
-        const long lit64 = dec[k * (long)B + j];
-        if (lit64 >= 0 && t->conflict == 0) {
-            const int lit = (int)lit64;
+        const int lit = dec[r * (long)B + j];
+        if (lit >= 0 && t->conflict == 0) {
             const uint w = ab_row[lit >> 5];        /* lit and lit^1 share this word */
             if ((w & (1u << ((lit ^ 1) & 31))) != 0u) {
                 t->conflict = 1;                    /* contradicts existing / earlier seed */
@@ -291,7 +292,7 @@ void gpap_clean_packed(__global uint *st_row, __global const uint *init,
  * to fixpoint, write the flags and counters; with CLEAN, then restore the packed row (`init`
  * is read only then). One work item per row. */
 void gpap_scalar_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
-                     __global char *active, __global char *conflict, __global const long *dec,
+                     __global char *active, __global char *conflict, __global const int *dec,
                      __global const int *occ_off, __global const int *occ_mid,
                      __global const int *occ_cls, __global const uint *init,
                      const gpap_rows *trail, __global int *nprops, __global int *nops,
@@ -486,7 +487,7 @@ void gpap_wave_clean(__global uint *st_row, __global const uint *init,
 /* One WAVE row of the fixpoint kernels: lane 0 seeds it, the lanes propagate it, lane 0 writes
  * its results, and with CLEAN the lanes restore its packed words. */
 void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
-                   __global char *active, __global char *conflict, __global const long *dec,
+                   __global char *active, __global char *conflict, __global const int *dec,
                    __global const int *occ_off, __global const int *occ_mid,
                    __global const int *occ_cls, __global const uint *init,
                    const gpap_rows *trail, __global int *nprops, __global int *nops,
@@ -541,7 +542,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
 #define GPAP_FIXPOINT_KERNEL(NAME, SHIFT)                                                     \
     __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
                        __global char *active, __global char *conflict,                       \
-                       __global const long *dec, __global const int *occ_off,                \
+                       __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
                        GPAP_ROW_PARAMS(trail), __global int *nprops, __global int *nops,     \
                        __global int *ndecs)                                                  \
@@ -554,7 +555,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
 #define GPAP_FIXPOINT_CLEAN_KERNEL(NAME, SHIFT)                                               \
     __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
                        __global char *active, __global char *conflict,                       \
-                       __global const long *dec, __global const int *occ_off,                \
+                       __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
                        __global const uint *init, GPAP_ROW_PARAMS(trail),                    \
                        __global int *nprops, __global int *nops, __global int *ndecs)        \
@@ -577,7 +578,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
     __kernel GPAP_WAVE_GROUP                                                                  \
     void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),            \
                        __global char *active, __global char *conflict,                       \
-                       __global const long *dec, __global const int *occ_off,                \
+                       __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
                        GPAP_ROW_PARAMS(trail), __global int *nprops, __global int *nops,     \
                        __global int *ndecs)                                                  \
@@ -593,7 +594,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
     __kernel GPAP_WAVE_GROUP                                                                  \
     void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),            \
                        __global char *active, __global char *conflict,                       \
-                       __global const long *dec, __global const int *occ_off,                \
+                       __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
                        __global const uint *init, GPAP_ROW_PARAMS(trail),                    \
                        __global int *nprops, __global int *nops, __global int *ndecs)        \
@@ -660,29 +661,6 @@ __kernel void gpap_clock(__global const long *prm, __global long *next)
 #endif
 
 /* ------------------------------------------------------------------ the queue */
-
-/* bcp.py::_seed_job: gpap_seed, from row `job` of the (N_JOBS, B) int32 job matrix. */
-void gpap_seed_job(__global uint *ab_row, __global int *trail_row, __global const int *dec,
-                   const long job, const int B, gpap_trail *t)
-{
-    t->head = 0;
-    t->tail = 0;
-    t->conflict = 0;
-    t->nops = 0;
-    for (int j = 0; j < B; ++j) {
-        const int lit = dec[job * (long)B + j];
-        if (lit >= 0 && t->conflict == 0) {
-            const uint w = ab_row[lit >> 5];        /* lit and lit^1 share this word */
-            if ((w & (1u << ((lit ^ 1) & 31))) != 0u) {
-                t->conflict = 1;
-            } else if ((w & (1u << (lit & 31))) == 0u) {
-                ab_row[lit >> 5] = w | (1u << (lit & 31));
-                trail_row[t->tail] = lit;
-                t->tail += 1;
-            }
-        }
-    }
-}
 
 /* bcp.py::_clean_bitmap, the entries `first`, `first + step`, ... of the trail: rewrite the
  * bitmap words a job can have set back to the baseline `ab_init`. A bit set during a job is a
@@ -759,7 +737,7 @@ void gpap_queue_scalar_row(__global const long *prm, const gpap_rows *st, const 
         const int job = gpap_claim(next, start, deadline);
         if (job >= n_jobs) break;
         gpap_trail t;
-        gpap_seed_job(ab_row, trail_row, dec, (long)job, B, &t);
+        gpap_seed(ab_row, trail_row, dec, (long)job, B, &t);
         const int decided = t.tail;                 /* the literals assigned ARE the decisions */
         gpap_propagate(st_row, ab_row, trail_row, occ_off, occ_mid, occ_cls, &t, TRAIL_CAP, SHIFT);
         conf[job] = (char)(t.conflict != 0);
@@ -813,7 +791,7 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
             const int taken = gpap_claim(next, start, deadline);
             if (taken < n_jobs) {
                 gpap_trail t;
-                gpap_seed_job(ab_row, trail_row, dec, (long)taken, B, &t);
+                gpap_seed(ab_row, trail_row, dec, (long)taken, B, &t);
                 sh[GPAP_SH_JOB] = taken;
                 sh[GPAP_SH_TAIL] = t.tail;
                 sh[GPAP_SH_CONFLICT] = t.conflict;

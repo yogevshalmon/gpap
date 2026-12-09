@@ -389,7 +389,7 @@ def test_the_batch_fits_under_the_limit_and_says_so():
     fits when it is allocated; under a limit that leaves less than one row, sizing fails and
     says how much a row needs."""
     e = _core.Engine(_formula())
-    held, row = _settled_held(), _row_bytes(e) + 8 * 2
+    held, row = _settled_held(), _row_bytes(e) + 4 * 2
     room = 1 << 20
     _core.set_mem_limit(held + 400 * row + room, 0)
     k = e.check_chunk_size(10 ** 6, 2)
@@ -399,6 +399,21 @@ def test_the_batch_fits_under_the_limit_and_says_so():
     _core.set_mem_limit(held + 16, 0)
     with pytest.raises(MemoryError, match="not even one row fits"):
         e.check_chunk_size(10 ** 6, 2)
+
+
+@pytest.mark.engine
+def test_a_chunked_checks_decision_matrix_counts_four_bytes_a_literal():
+    """A chunked check's rows carry its decision matrix at 4 bytes a literal, the int32 the core
+    reads: under a limit of the engine plus 400 rows of state and of 4,000-literal sets, plus
+    room for what a call takes once, the batch takes the 400 rows and at most what the room
+    adds. At 8 bytes a literal the matrix would outweigh the state, and about 260 rows fit."""
+    e = _core.Engine(_formula())
+    width = 4000
+    held, row = _settled_held(), _row_bytes(e) + 4 * width
+    room = 1 << 20
+    _core.set_mem_limit(held + 400 * row + room, 0)
+    k = e.check_chunk_size(10 ** 6, width)
+    assert 400 <= k <= 400 + room // row and e.batch_bound == "limit"
 
 
 @pytest.mark.engine
@@ -804,20 +819,20 @@ def test_vivify_runs_under_a_limit_that_holds_only_what_its_call_takes():
 
 @pytest.mark.gpu
 def test_the_fixpoint_folds_on_the_queue_under_a_limit_that_holds_its_units():
-    """A fixpoint's queued call also holds a fold's units (at most one block's literals, int64)
+    """A fixpoint's queued call also holds a fold's units (at most one block's literals, int32)
     and its marks (an int32 per literal), which QueuedCall::begin takes off the budget with the
     launch buffers. Under a limit of the device plus a few rows plus exactly those, the fixpoint
-    runs on the queue, folds 16,384 failed literals at once (128 KiB of units), and GPAP's peak
+    runs on the queue, folds 16,384 failed literals at once (64 KiB of units), and GPAP's peak
     never passes the limit. Leaving the units or the marks out of begin's sizing would not fail
     this: every sizing also keeps a readout slice of 32 rows of 2N bytes (exact_terms), which a
-    fixpoint does not use and which always holds a fold's at most 16N bytes and the marks' 8N."""
+    fixpoint does not use and which always holds a fold's at most 8N bytes and the marks' 8N."""
     n = 20_000
     nv = 2 * n
     clauses = [c for v in range(1, n + 1) for c in ([-v, n + v], [-v, -(n + v)])]  # x_v fails
     f = _core.Formula.from_clauses(nv, clauses)
     e = _core.Engine(f)
     n_free = int(e.free_literals().size)               # the readouts' staging, warmed
-    calls = _queue_call_bytes(n_free, 1) + 8 * min(n_free, 1 << 20) + 8 * nv
+    calls = _queue_call_bytes(n_free, 1) + 4 * min(n_free, 1 << 20) + 8 * nv
     _core.set_mem_limit(_settled_held() + calls + 24 * (_row_bytes(e) + 24 + 64) + (1 << 16), 0)
     _core.mem_reset_peak(0)
     limit = _core.mem_limit(0)

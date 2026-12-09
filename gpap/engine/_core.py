@@ -220,9 +220,9 @@ def _declare(lib: ctypes.CDLL) -> None:
         ("gpap_engine_device_name", [c_void_p], c_char_p),
         ("gpap_engine_clock_hz", [c_void_p], ctypes.c_double),
         ("gpap_engine_reset", [c_void_p, c_int32], c_int),
-        ("gpap_engine_apply", [c_void_p, _I64P, c_int32], c_int),
+        ("gpap_engine_apply", [c_void_p, _I32P, c_int32], c_int),
         ("gpap_engine_apply_dev", [c_void_p, c_size_t, c_int32], c_int),
-        ("gpap_engine_apply_clean", [c_void_p, _I64P, c_int32], c_int),
+        ("gpap_engine_apply_clean", [c_void_p, _I32P, c_int32], c_int),
         ("gpap_engine_reset_stats", [c_void_p, POINTER(c_int64), POINTER(c_int64)], None),
         ("gpap_engine_queue_stats", [c_void_p, POINTER(c_int64), POINTER(c_int64),
                                      POINTER(c_int)], None),
@@ -747,11 +747,11 @@ class Engine:
         self._K = int(K)
 
     def _decisions(self, decisions: np.ndarray, what: str) -> np.ndarray:
-        """(K, L) int64, contiguous, with the ROW COUNT checked against the engine's K. The check
-        is memory safety: the C side stages K*L int64s from this pointer, so a short array is read
+        """(K, L) int32, contiguous, with the ROW COUNT checked against the engine's K. The check
+        is memory safety: the C side stages K*L int32s from this pointer, so a short array is read
         past its end and the garbage becomes literal indices — one past 2N writes into a later
         row."""
-        d = np.ascontiguousarray(decisions, dtype=np.int64)
+        d = np.ascontiguousarray(decisions, dtype=np.int32)
         if d.ndim == 1:
             d = d.reshape(1, -1)
         if d.ndim != 2:
@@ -764,9 +764,9 @@ class Engine:
         return d
 
     def apply(self, decisions: np.ndarray) -> None:
-        """(K, L) int64 internal literal indices, -1 = padding. ONE fixpoint launch."""
+        """(K, L) int32 internal literal indices, -1 = padding. ONE fixpoint launch."""
         d = self._decisions(decisions, "apply")
-        check(load().gpap_engine_apply(self._h, _p(d, c_int64), d.shape[1]), "apply")
+        check(load().gpap_engine_apply(self._h, _p(d, c_int32), d.shape[1]), "apply")
 
     def apply_dev(self, ptr: int, L: int) -> None:
         check(load().gpap_engine_apply_dev(self._h, ptr, L), "apply(dev)")
@@ -779,7 +779,7 @@ class Engine:
         readout the FIXPOINT, and recache_flush is REFUSED. $GPAP_CLEAN=0 restores apply()
         (docs/findings/CLEAN_MODE_FINDINGS.md)."""
         d = self._decisions(decisions, "apply_clean")
-        check(load().gpap_engine_apply_clean(self._h, _p(d, c_int64), d.shape[1]),
+        check(load().gpap_engine_apply_clean(self._h, _p(d, c_int32), d.shape[1]),
               "apply(clean)")
 
     def trajectory(self, order, n_support: int, B: int, seed: int, soft: bool = False) -> int:

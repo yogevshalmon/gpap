@@ -127,7 +127,7 @@ def test_reassume_implied_literal_is_noop():
     clauses = [[1], [-1, 2], [-2, 3, 4], [-3, 4, 5]]
     engine = _engine(clauses, num_vars=5, K=4)
     assert engine.assignment[0, 0].item() == 1 and engine.assignment[0, 2].item() == 1
-    dec = torch.tensor([[0], [2], [0], [6]], dtype=torch.long, device=DEV)  # x1,x2,x1,x4
+    dec = torch.tensor([[0], [2], [0], [6]], dtype=torch.int32, device=DEV)  # x1,x2,x1,x4
     engine.apply_and_propagate(dec)
     assert not engine.conflict.any(), "re-assuming an implied literal produced a false conflict"
     # sat counts must equal ground truth (non-falsified literals under the assignment)
@@ -177,9 +177,29 @@ def test_envelope_rejection():
 
 def test_make_assumption_tensor_shapes():
     t = make_assumption_tensor([[0, 2], [5]], DEV)
-    assert t.shape == (2, 2) and t.dtype == torch.int64
+    assert t.shape == (2, 2) and t.dtype == torch.int32
     assert t[1].tolist() == [5, -1]
     assert make_assumption_tensor([[], []], DEV).shape == (2, 0)
+
+
+@pytest.mark.parametrize("dtype", [torch.int64, torch.int16])
+@pytest.mark.parametrize("where", ["host", "device"])
+def test_decisions_of_any_integer_dtype_reach_the_core_as_int32(dtype, where):
+    """apply_and_propagate takes the literal indices in any integer dtype and hands the core the
+    int32 matrix it reads: int64 and int16 decisions, as a host array or a CUDA tensor, give the
+    int32 decisions' assignment, flags and counts. Handed over unconverted, an int64 matrix would
+    be read as two int32 entries a literal, in the wrong rows."""
+    clauses = [[-1, 2], [-2, 3], [-4, 5], [-5, -3]]     # x1 -> x2 -> x3; x4 -> x5 -> ~x3
+    rows = [[0, -1], [6, -1], [0, 6], [2, -1]]          # x1; x4; both (conflict); x2
+    want = _engine(clauses, num_vars=5, K=4)
+    want.apply_and_propagate(torch.tensor(rows, dtype=torch.int32))
+    got = _engine(clauses, num_vars=5, K=4)
+    dec = torch.tensor(rows, dtype=dtype)
+    got.apply_and_propagate(dec.to(DEV) if where == "device" else dec.numpy())
+    assert want.conflict.tolist() == [0, 0, 1, 0]
+    assert torch.equal(got.conflict, want.conflict)
+    assert torch.equal(got.assignment, want.assignment)
+    assert torch.equal(got.num_propagated, want.num_propagated)
 
 
 # ---------------------------------------------------------------- check_sets

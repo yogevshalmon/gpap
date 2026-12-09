@@ -64,6 +64,18 @@ gpap_status validate_sets(gpap_engine *e, const int32_t *lits, const int64_t *of
     return GPAP_OK;
 }
 
+/* Sets [a, b) as a (b - a, L) row-major matrix of literal indices with -1 padding: the matrix
+ * both paths launch, a chunk's (gpap_engine_apply) and a queued block's (QueuedCall::launch). */
+void pad_sets(const gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t a,
+              int64_t b, int64_t L, std::vector<int32_t> *out) {
+    out->assign(static_cast<size_t>(b - a) * static_cast<size_t>(L), -1);
+    for (int64_t i = a; i < b; ++i)
+        for (int64_t j = offsets[i]; j < offsets[i + 1]; ++j)
+            (*out)[static_cast<size_t>(i - a) * static_cast<size_t>(L) +
+                   static_cast<size_t>(j - offsets[i])] =
+                static_cast<int32_t>(lit_index_from_dimacs(lits[j], e->fs->num_vars));
+}
+
 /* FLAGS ONLY, on the queue: a launch takes a block of sets over the call's few rows; a row
  * takes its next set as it finishes one and puts back the words it touched
  * (QueuedCall::launch). That restore is why this path cannot serve assign_out or sat_out,
@@ -83,12 +95,7 @@ gpap_status check_on_queue(gpap_engine *e, gpap::QueuedCall &q, const int32_t *l
             L = L2;
             ++b;
         }
-        jobs.assign(static_cast<size_t>(b - a) * static_cast<size_t>(L), -1);
-        for (int64_t i = a; i < b; ++i)
-            for (int64_t j = offsets[i]; j < offsets[i + 1]; ++j)
-                jobs[static_cast<size_t>(i - a) * static_cast<size_t>(L) +
-                     static_cast<size_t>(j - offsets[i])] =
-                    static_cast<int32_t>(lit_index_from_dimacs(lits[j], e->fs->num_vars));
+        pad_sets(e, lits, offsets, a, b, L, &jobs);
         int64_t done = 0;    /* no deadline: a watchdog's slices are resumed inside launch */
         GPAP_TRY(q.launch(jobs.data(), b - a, static_cast<int32_t>(L), conflict_out + a,
                           propagated_out + a, std::numeric_limits<double>::infinity(), &done));
@@ -107,7 +114,7 @@ gpap_status check_in_chunks(gpap_engine *e, const int32_t *lits, const int64_t *
                             int64_t n, int64_t step, int8_t *conflict_out,
                             int32_t *propagated_out, int8_t *assign_out, int32_t *sat_out) {
     const size_t row_lits = 2 * static_cast<size_t>(e->fs->num_vars);
-    std::vector<int64_t> decisions;
+    std::vector<int32_t> decisions;
     std::vector<int32_t> rows;
     for (int64_t a = 0; a < n; a += step) {
         const int64_t b = std::min(a + step, n);
@@ -115,12 +122,7 @@ gpap_status check_in_chunks(gpap_engine *e, const int32_t *lits, const int64_t *
         /* Pad to the CHUNK's longest set, not the global one: (K, L) is the per-chunk upload. */
         int64_t L = 1;
         for (int64_t i = a; i < b; ++i) L = std::max(L, offsets[i + 1] - offsets[i]);
-        decisions.assign(static_cast<size_t>(K) * static_cast<size_t>(L), -1);
-        for (int64_t i = a; i < b; ++i)
-            for (int64_t j = offsets[i]; j < offsets[i + 1]; ++j)
-                decisions[static_cast<size_t>(i - a) * static_cast<size_t>(L) +
-                          static_cast<size_t>(j - offsets[i])] =
-                    lit_index_from_dimacs(lits[j], e->fs->num_vars);
+        pad_sets(e, lits, offsets, a, b, L, &decisions);
 
         /* The LAST chunk is short: reset to its own size (this is also where GPAP_MODE_AUTO
          * resolves), keeping the first chunk's rows, which the call's sizing counted. */
@@ -159,7 +161,8 @@ extern "C" int64_t gpap_check_chunk_size(gpap_engine *e, int64_t n_sets, int64_t
     if (!e) return 0;
     if (n_sets <= 0) return 1;      /* the documented floor: a launch always holds >= 1 set */
     /* The engine's batch, with the (chunk, L) decision matrix only this entry point allocates. */
-    const int32_t k = gpap::engine_batch(e, 8ll * std::max<int64_t>(max_lits, 1), 0);
+    const int32_t k = gpap::engine_batch(
+        e, static_cast<int64_t>(sizeof(int32_t)) * std::max<int64_t>(max_lits, 1), 0);
     if (k <= 0) return 0;           /* not even one set fits: engine_batch set the message */
     if (n_sets < k) e->bound = GPAP_BOUND_WORK;
     return std::min<int64_t>(k, n_sets);

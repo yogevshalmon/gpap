@@ -245,7 +245,7 @@ class Engine {
     void reset(std::int32_t K) { check(gpap_engine_reset(h_, K), "gpap_engine_reset"); }
 
     /** Entry point 1: K x L internal literal indices (-1 = padding), BCP to fixpoint. */
-    void apply(const std::vector<std::int64_t> &decisions, std::int32_t L) {
+    void apply(const std::vector<std::int32_t> &decisions, std::int32_t L) {
         require_matrix(decisions, L, "apply");
         check(gpap_engine_apply(h_, decisions.data(), L), "gpap_engine_apply");
     }
@@ -253,7 +253,7 @@ class Engine {
     /** apply() in CLEAN mode: identical flags and counters, but the launch restores its own packed
      *  rows to the baseline so the next reset(K) skips the K*M broadcast — so it is only for
      *  callers that read flags/counters. See gpap_engine_apply_clean in gpap.h. */
-    void apply_clean(const std::vector<std::int64_t> &decisions, std::int32_t L) {
+    void apply_clean(const std::vector<std::int32_t> &decisions, std::int32_t L) {
         require_matrix(decisions, L, "apply_clean");
         check(gpap_engine_apply_clean(h_, decisions.data(), L), "gpap_engine_apply_clean");
     }
@@ -399,9 +399,9 @@ class Engine {
     int device() const noexcept { return device_; }
 
   private:
-    /** Memory safety: the ABI reads K*L int64s unchecked, and an out-of-range literal index
+    /** Memory safety: the ABI reads K*L int32s unchecked, and an out-of-range literal index
      *  writes into a later row's bitmap, undetectably. */
-    void require_matrix(const std::vector<std::int64_t> &decisions, std::int32_t L,
+    void require_matrix(const std::vector<std::int32_t> &decisions, std::int32_t L,
                         const char *what) const {
         const std::size_t want = static_cast<std::size_t>(k()) * static_cast<std::size_t>(L);
         /* `<`, not `!=`: a larger buffer is safe. `L < 0` is not redundant — it can wrap small. */
