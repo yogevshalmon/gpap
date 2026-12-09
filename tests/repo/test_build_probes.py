@@ -80,3 +80,17 @@ def test_cuda_device_answers_as_libgpap_does():
     assert _probe("--name").stdout.strip() == i.name
     total, free = map(int, _probe("--memory").stdout.split())
     assert total == i.total_bytes and 0 < free <= total
+
+
+def test_the_build_falls_back_to_sm_80_when_the_probe_fails():
+    """A probe that crashes (a GPAP_CUDA_LIB that loads but is not the driver) leaves the build on
+    sm_80, as a machine with no GPU does, instead of stopping it. Runs build_core.sh's own lines."""
+    import re
+    text = (Path(REPO_ROOT) / "scripts" / "build_core.sh").read_text()
+    block = re.search(r'^if \[\[ -z "\$ARCH" \]\]; then\n.*?^fi$', text, re.M | re.S)
+    assert block and "cuda_device.py" in block.group(0), "the arch lines moved; point this test at them"
+    r = subprocess.run(["bash", "-c", "set -euo pipefail\nARCH=''\n" + block.group(0)
+                        + '\necho "ARCH=$ARCH"'],
+                       env={**os.environ, "PYTHON": "false", "REPO": REPO_ROOT},
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout.strip().endswith("ARCH=80"), r
