@@ -14,6 +14,7 @@ EXAMPLES = sorted((Path(REPO_ROOT) / "examples").glob("*.py"))
 
 
 def test_there_are_examples_to_run():
+    """The glob finds the examples, so the test below cannot pass by running none."""
     assert len(EXAMPLES) >= 3, EXAMPLES
 
 
@@ -21,6 +22,7 @@ def test_there_are_examples_to_run():
 @pytest.mark.cuda_only       # sample_solutions samples, which only the cuda backend does
 @pytest.mark.parametrize("script", EXAMPLES, ids=lambda p: p.name)
 def test_the_python_example_runs(script):
+    """The script exits 0 with no traceback on its default input, against this checkout."""
     env = {**os.environ,
            "PYTHONPATH": os.pathsep.join(p for p in (REPO_ROOT, os.environ.get("PYTHONPATH"))
                                          if p)}

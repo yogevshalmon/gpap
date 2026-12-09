@@ -215,7 +215,9 @@ change does not.
   no device, `BCPEngine(formula, device=...)` does, and `LiteralProbe` now runs on the device it
   is given (it ran on device 0). `gpap.engine.device_count()` and `device_info()` list them, and
   `gpap info` prints them, with the name and memory libgpap reports.
-- `make_assumption_tensor` is `make_assumption_matrix` and takes no device. The device-pointer
+- `make_assumption_tensor` is `make_assumption_matrix` and takes no device.
+  `apply_and_propagate` reads a 1-D array as one row, as it always read a numpy one; a 1-D
+  tensor was one decision per row. The device-pointer
   entry points left the Python face; they stay in the C ABI and in the private
   `_core.Engine.apply_dev` binding.
 - `import gpap` no longer sets `PYTORCH_CUDA_ALLOC_CONF`. `kernel_available()` asks whether

@@ -378,7 +378,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
     device = resolve_device(args.device)
     if args.device is not None:             # one the backend does not have fails every row
-        from gpap.engine import _core
+        from gpap.engine import _core, core_available
+        if not core_available():
+            raise SystemExit("the engine core (libgpap) is not built. Run scripts/build_core.sh, "
+                             "then `gpap info` to confirm.")
         if device >= _core.device_count():
             raise SystemExit(f"--device {device}: the backend GPAP_BACKEND names has "
                              f"{_core.device_count()} device(s), numbered from 0. See `gpap info`.")

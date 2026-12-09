@@ -38,6 +38,7 @@ def test_cuda_device_says_nothing_without_a_driver(option, tmp_path):
 
 
 def test_cuda_device_refuses_an_unknown_option():
+    """A typo is a usage error, never an empty answer the build would read as "no GPU"."""
     r = _probe("--bogus")
     assert r.returncode != 0 and "usage" in r.stderr, r
 
