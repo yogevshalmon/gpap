@@ -920,7 +920,7 @@ def _bcp_vivify_kernel(
 
     Rows across clauses are the parallel work; within a clause the tests run in order, since
     each depends on the removals before it. A test seeds its literals one at a time in thread 0
-    as _seed_job does, so a literal whose negation is already true conflicts the test.
+    as _seed does, so a literal whose negation is already true conflicts the test.
 
     Memory order: the keep flags are the job's own words, stored by thread 0 and read by every
     thread at the next position, after the barrier that ends the restore (or, for the first
@@ -988,7 +988,7 @@ def _bcp_vivify_kernel(
 def _seed_set(ab_row, trail_row, row_dec, row_keep, lo, hi, p, B, tail):
     """Seed the job's kept literals onto a row's trail, from `tail` on. With p >= 0: inside
     [lo, hi) the literal at p TRUE and the others FALSE (a test). With p < 0: every kept literal
-    OUTSIDE [lo, hi) FALSE (a window's base). Thread 0 alone, as _seed_job: a literal whose
+    OUTSIDE [lo, hi) FALSE (a window's base). Thread 0 alone, as _seed: a literal whose
     negation is already true conflicts. Returns (tail, conflict)."""
     conflict = B * 0
     for j in range(0, B):
