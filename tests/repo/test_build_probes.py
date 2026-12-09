@@ -21,11 +21,35 @@ def _probe(*args, env=None):
 
 
 def test_kernel_available_compiles_where_triton_is_installed():
-    """With triton installed, a trivial kernel compiles ahead of time for a fixed target, with no
-    GPU and no torch, as cpp/tools/build_kernels.py compiles the real ones."""
+    """With triton installed, a trivial kernel compiles ahead of time, with no GPU and no torch,
+    as cpp/tools/build_kernels.py compiles the real ones."""
     pytest.importorskip("triton")
     from gpap.engine._triton import kernel_available
     assert kernel_available()
+
+
+def test_kernel_available_compiles_for_the_architecture_the_build_targets(monkeypatch):
+    """The trivial kernel is compiled for the architecture scripts/build_core.sh would target, so
+    `gpap info` cannot say the kernels rebuild on a GPU whose architecture this Triton cannot
+    target."""
+    triton = pytest.importorskip("triton")
+    from gpap.engine import _triton
+    real, targets = triton.compile, []
+
+    def spy(src, target=None, options=None):
+        targets.append(target.arch)
+        return real(src, target=target, options=options)
+    monkeypatch.setattr(triton, "compile", spy)
+    monkeypatch.setattr(_triton, "_avail_cache", None)
+    monkeypatch.setattr(_triton, "_target_arch", lambda: 86)
+    assert _triton.kernel_available() and targets == [86]
+
+
+def test_the_build_target_is_sm_80_without_a_driver(tmp_path, monkeypatch):
+    """Where the driver names no device the build compiles for sm_80, and so does the probe."""
+    from gpap.engine._triton import _target_arch
+    monkeypatch.setenv("GPAP_CUDA_LIB", str(tmp_path / "no-libcuda.so.1"))
+    assert _target_arch() == 80
 
 
 @pytest.mark.parametrize("option", ["--arch", "--name", "--memory"])
@@ -51,6 +75,8 @@ def test_cuda_device_answers_as_libgpap_does():
     with use_backend("cuda"):
         i = _core.device_info(0)
     assert _probe().stdout.strip() == f"{i.cc_major}{i.cc_minor}"
+    from gpap.engine._triton import _target_arch
+    assert _target_arch() == i.cc_major * 10 + i.cc_minor, "Triton's check targets another GPU"
     assert _probe("--name").stdout.strip() == i.name
     total, free = map(int, _probe("--memory").stdout.split())
     assert total == i.total_bytes and 0 < free <= total
