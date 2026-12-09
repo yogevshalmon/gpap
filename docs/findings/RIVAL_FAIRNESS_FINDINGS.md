@@ -216,3 +216,16 @@ the queue, whose rows carry no matrix and whose launches stop themselves, so the
 move; a fixpoint's rows can, on a memory-bound formula, by at most 4 MiB of rows. Not a protocol
 change: the paper's tag keeps the old width. The no-change gate gave main's answers, mined
 clauses and samples (an RTX 4080 laptop GPU; `$GPAP_RESULTS/int32_decisions_20261207/`).
+
+### 17i. Torch leaves the harness (2026-12-09)
+
+GitHub issue 107 removed torch from gpap on main. The rivals keep their allocator setting:
+`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, which `import gpap` set and the harnesses
+passed to every rival's process, is now set by `rival_common`. What changes is the harness
+process: it no longer holds torch's CUDA context while a rival runs, and libgpap releases its own
+when its last engine goes. So a rival started after a GPAP arm may find about one context's
+memory more free, and a rival batch at the card's limit may step down less often. Not measured.
+Not a protocol change: the paper's tag keeps torch. Rival rows record the rival's torch build
+(`gpu.torch`) from the installed package. GPAP's own answers did not move (the no-change gate, an
+RTX 4080 laptop GPU; `$GPAP_RESULTS/torch_removal_20261209/`); the samples it delivers differ in
+their don't-care columns, whose generator moved from torch's to numpy's.
