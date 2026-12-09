@@ -33,9 +33,7 @@ def tutorial() -> None:
     # `assignments=True` also returns the (n, 2N) state. It is the expensive part of a large
     # call, so it is opt-in; 'conflict' and 'num_propagated' always come back.
     r = checker.check_assumptions(sets, assignments=True)
-    conflict = r["conflict"].cpu().numpy()
-    implied = r["num_propagated"].cpu().numpy()
-    assign = r["assignment"].cpu().numpy()
+    conflict, implied, assign = r["conflict"], r["num_propagated"], r["assignment"]
 
     print(f"{len(sets)} assumption sets, {int(conflict.sum())} conflicted:\n")
     for i, label in enumerate(labels):
@@ -74,7 +72,7 @@ def survey(path: str) -> None:
           f"{checker.chunk_size(n_sets, n_lits):,} per launch")
     print(f"  {n_sets - conflicted:,} survived BCP, {conflicted:,} conflicted  "
           f"({secs * 1e3:.1f} ms, {n_sets / secs:.2e} sets/s)")
-    print(f"  {float(r['num_propagated'].double().mean()):.1f} implications per set on average")
+    print(f"  {float(r['num_propagated'].mean()):.1f} implications per set on average")
 
 
 def main(argv: list) -> int:
