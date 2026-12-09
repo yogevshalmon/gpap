@@ -17,6 +17,12 @@ import os
 import subprocess
 import time
 
+# The compared samplers' torch allocator. `import gpap` set this until 0.5 (GitHub issue 107), and
+# every harness imports gpap and starts its rival with this process's environment, so every
+# published rival row ran under it. Set here, which every harness imports, so the rivals still do:
+# without it their allocator fragments, and a rung at the card's ceiling walks down.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 VARIANTS = ("raw", "abc")
 
 
@@ -746,11 +752,19 @@ def host_provenance(device):
     interpretable without the CPU — CMSGen is single-core and hosts differ by more than a factor
     of two on it alone (docs/BENCHMARKING.md). `vram_cap_mib` joins them because it changes what
     BOTH sides were granted, so a row measured under a cap is not comparable to one without."""
+    from importlib.metadata import PackageNotFoundError, version
+
     from gpap.benchmark import _cpu_info, _gpu_info
     try:
         gpu = _gpu_info(device)
     except Exception:                       # noqa: BLE001 — provenance must never break a sweep
         gpu = {"name": str(device)}
+    # The compared samplers run on torch: every row records its build (`gpu.torch`, as in
+    # eval/artifact/requirements-artifact.txt), read from the installed package, never imported.
+    try:
+        gpu["torch"] = version("torch")
+    except PackageNotFoundError:
+        gpu["torch"] = None
     out = {"cpu": _cpu_info(), "gpu": gpu}
     cap = _vram_cap_mib()
     if cap > 0:
