@@ -22,7 +22,7 @@ cmake_minimum_required(VERSION 3.18)
 # 0.5.0 / SOVERSION 2 — the ABI break: gpap_engine_apply, _clean and _dev read the decision
 # matrix as int32, as every other literal input (issue 47). An old binary that only relinks
 # would pass int64 entries, which the library reads as two int32 entries each: wrong literals,
-# in the wrong rows, and no error.
+# in the wrong rows, and no error. The entry points added since 0.4.0 (CHANGELOG) ship with it.
 project(gpap VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
