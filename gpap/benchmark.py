@@ -554,18 +554,27 @@ def _cpu_info():
     return info
 
 
+#: `_gpu_info`'s answers, by (backend, device): read once a process.
+_GPU_INFO: dict = {}
+
+
 def _gpu_info(device=None):
     """The device a run used, as libgpap sees it (`gpap.engine.device_info`), or "none" where it
-    sees none: provenance never stops a run that wrote rows without a device (all skipped)."""
-    from gpap.engine.device import device_info
+    sees none: provenance never stops a run that wrote rows without a device (all skipped). Read
+    once a process, since a read where no engine holds the device makes and frees its context
+    and the bench saves after every instance: `free_gb` is the first read's. A copy each call."""
+    from gpap.engine.device import device_info, resolve_device
     try:
-        i = device_info(device)
-    except Exception:  # noqa: BLE001 — no device, or no library
+        key = (os.environ.get("GPAP_BACKEND") or "cuda", resolve_device(device))
+        if key not in _GPU_INFO:
+            i = device_info(device)
+            _GPU_INFO[key] = {"name": i["name"], "backend": i["backend"], "device": i["device"],
+                              "total_gb": round(i["total"] / 1e9, 2),
+                              "free_gb": round(i["free"] / 1e9, 2) if i["free"] else None,
+                              "sms": i["compute_units"], "capability": i["capability"]}
+    except Exception:  # noqa: BLE001 — no device, or no library: not remembered
         return {"name": "none"}
-    return {"name": i["name"], "backend": i["backend"], "device": i["device"],
-            "total_gb": round(i["total"] / 1e9, 2),
-            "free_gb": round(i["free"] / 1e9, 2) if i["free"] else None,
-            "sms": i["compute_units"], "capability": i["capability"]}
+    return dict(_GPU_INFO[key])
 
 
 # The quality-pass metrics, computed OFF the throughput timing path (the timed run is
