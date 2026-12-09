@@ -34,7 +34,7 @@
  *     piece. Such an argument is GPAP_PIECES parameters (GPAP_ROW_PARAMS); the kernel gathers
  *     them with their rows per piece (GPAP_ROW_SET) and finds a row's piece once, through
  *     gpap_row, before any loop. A kernel takes at most three row buffers, and the plug's
- *     kernel list marks the same arguments (`kSpecs` in gpu_opencl.cpp;
+ *     kernel list marks the same arguments (`kSpecs` in gpap/opencl_launch.hpp;
  *     tests/engine/test_opencl_backend.py checks the two agree). Its other arguments that index
  *     rows (flags, counters) are one buffer each. The plug compiles this file for one piece,
  *     which every launch whose row buffers are each one buffer runs, and on a device that takes
