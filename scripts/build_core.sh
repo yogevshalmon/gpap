@@ -42,9 +42,9 @@ if [[ -z "$PYTHON" ]]; then
 fi
 
 # This GPU's architecture, asked of the driver (cpp/tools/cuda_device.py; Triton's own query needs
-# torch); sm_80 where none is visible.
+# torch); sm_80 where none is visible or the probe fails.
 if [[ -z "$ARCH" ]]; then
-    ARCH="$("$PYTHON" "$REPO/cpp/tools/cuda_device.py")"
+    ARCH="$("$PYTHON" "$REPO/cpp/tools/cuda_device.py" 2>/dev/null)" || ARCH=""
     if [[ -z "$ARCH" ]]; then
         ARCH=80
         echo "==> no CUDA GPU visible: compiling the CUDA kernels for sm_$ARCH (--arch to choose)"
