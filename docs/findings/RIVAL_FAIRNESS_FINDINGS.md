@@ -219,13 +219,13 @@ clauses and samples (an RTX 4080 laptop GPU; `$GPAP_RESULTS/int32_decisions_2026
 
 ### 17i. Torch leaves the harness (2026-12-09)
 
-GitHub issue 107 removed torch from gpap on main. The rivals keep their allocator setting:
-`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, which `import gpap` set and the harnesses
-passed to every rival's process, is now set by `rival_common`. What changes is the harness
-process: it no longer holds torch's CUDA context while a rival runs, and libgpap releases its own
-when its last engine goes. So a rival started after a GPAP arm may find about one context's
-memory more free, and a rival batch at the card's limit may step down less often. Not measured.
-Not a protocol change: the paper's tag keeps torch. Rival rows record the rival's torch build
-(`gpu.torch`) from the installed package. GPAP's own answers did not move (the no-change gate, an
-RTX 4080 laptop GPU; `$GPAP_RESULTS/torch_removal_20261209/`); the samples it delivers differ in
-their don't-care columns, whose generator moved from torch's to numpy's.
+GitHub issue 107 removed torch from gpap on main. Not a protocol change: the paper's tag keeps
+torch. Rivals keep their allocator setting (`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, now
+set by `rival_common` in place of `import gpap`), and their rows record their torch build
+(`gpu.torch`). The harness no longer holds torch's CUDA context while a rival runs, and libgpap
+releases its own when its last engine goes, so a rival started after a GPAP arm may find about one
+context's memory more free and step its batch down less often (not measured). GPAP's answers did not
+move (the no-change gate), nor did its batch, peak memory or rate at the default settings; mining's
+rebuild takes about 0.08 s longer, outside the timed run, as libgpap re-creates the context the
+un-mined sampler freed (an RTX 4080 laptop GPU; `$GPAP_RESULTS/torch_removal_20261209/`). Its
+samples' don't-care columns now come from numpy's generator.
