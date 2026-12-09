@@ -428,3 +428,13 @@ def test_both_invariants_actually_fire():
     line = _format_row(glued, args, False, False, False)
     assert len(line) == len(hdr), "precondition: this row is the RIGHT length"
     assert len(line.split()) < len(hdr.split()), "...but two of its cells ran together"
+
+
+def test_bench_refuses_a_device_the_backend_does_not_have(monkeypatch, tmp_path):
+    """`--device N` past the backend's device count stops before the suite, which would otherwise
+    run every instance into an error row."""
+    from gpap import benchmark
+    from gpap.engine import _core
+    monkeypatch.setattr(_core, "device_count", lambda: 1)
+    with pytest.raises(SystemExit, match="has 1 device"):
+        benchmark.main(["--glob", str(tmp_path / "*.cnf"), "--device", "1"])

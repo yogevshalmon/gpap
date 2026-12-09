@@ -10,7 +10,8 @@ from gpap.circuits.aig2cnf import build_cnf_aig
 from gpap.circuits.aiger import read_aiger
 from gpap.circuits.bench import build_cnf, parse_bench
 from gpap.cli import _k_cap_arg
-from gpap.engine import BCPEngine, CnfFormula, LiteralProbe
+from gpap.engine import BCPEngine, CnfFormula, LiteralProbe, checker
+from gpap.engine.checker import AssumptionChecker
 
 
 TINY_BENCH = """\
@@ -70,6 +71,29 @@ def test_sample_clauses_support_is_validated_as_zero_based():
     import gpap
     with pytest.raises(ValueError, match="0-BASED"):
         gpap.sample_clauses(4, [[1, 2]], n=10, support=[4])
+
+
+# --------------------------------------------------------------------- devices and results
+# Host-only: both are refused or sized before any library call.
+
+@pytest.mark.parametrize("bad", ["cuda", "cuda:1", 1.0, True, -1])
+def test_a_device_is_a_number(bad):
+    """Every face names the device as the C ABI does, by its number on the backend
+    $GPAP_BACKEND names: a torch-style name, a float, a bool or a negative number is refused
+    before any work, with what to pass instead."""
+    with pytest.raises((TypeError, ValueError), match="device"):
+        BCPEngine(CnfFormula(), device=bad)
+
+
+def test_the_result_guard_measures_host_memory(monkeypatch):
+    """A checker's results are host arrays on every backend (GitHub issue 107), so the guard asks
+    what the host can give, four fifths of it, whatever the device's size: no device memory, and
+    no device at all, enters it."""
+    monkeypatch.setattr(checker, "_host_available_bytes", lambda: 10 << 20)    # a 10 MiB host
+    ck = AssumptionChecker()
+    ck._check_result_fits(1000, 4096, assignments=True, sat_count=False)      # 4 MB fits in 8
+    with pytest.raises(MemoryError, match="host memory"):
+        ck._check_result_fits(1000, 9000, assignments=True, sat_count=False)  # 9 MB does not
 
 
 # --------------------------------------------------------------------- engine (GPU)
