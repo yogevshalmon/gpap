@@ -443,12 +443,16 @@ def main(argv=None):
         except Exception as e:  # noqa: BLE001
             print(f"[resume] could not read {args.output} ({e}); starting fresh", file=sys.stderr)
 
+    gpu = {"name": "none"}       # the run's device, read at the first save that finds one
+
     def _save():
         if not args.output:
             return
+        if gpu["name"] == "none":       # once a run (`_gpu_info`); a read that found none reruns
+            gpu.update(_gpu_info(device))
         os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
         payload = {"schema": SCHEMA, "device": device, "tag": args.tag,
-                   "gpu": _gpu_info(device), "cpu": _cpu_info(), "args": vars(args),
+                   "gpu": gpu, "cpu": _cpu_info(), "args": vars(args),
                    "encoders": [enc_key(e, o) for e, o in specs],
                    "cmsgen_patched": cms_patched, "results": results}
         tmp = args.output + ".tmp"
@@ -554,27 +558,21 @@ def _cpu_info():
     return info
 
 
-#: `_gpu_info`'s answers, by (backend, device): read once a process.
-_GPU_INFO: dict = {}
-
-
 def _gpu_info(device=None):
-    """The device a run used, as libgpap sees it (`gpap.engine.device_info`), or "none" where it
-    sees none: provenance never stops a run that wrote rows without a device (all skipped). Read
-    once a process, since a read where no engine holds the device makes and frees its context
-    and the bench saves after every instance: `free_gb` is the first read's. A copy each call."""
-    from gpap.engine.device import device_info, resolve_device
+    """The device as libgpap sees it now (`gpap.engine.device_info`), or "none" where it sees
+    none: provenance never stops a run that wrote rows without a device (all skipped). Each call
+    reads afresh, so a rival row's `free_gb` is its own: the paper's tables flag a cell from its
+    row's reading (`host_provenance`). Where no engine holds the device a read makes and frees a
+    context, so the bench, which saves after every instance, reads once a run (`main`)."""
+    from gpap.engine.device import device_info
     try:
-        key = (os.environ.get("GPAP_BACKEND") or "cuda", resolve_device(device))
-        if key not in _GPU_INFO:
-            i = device_info(device)
-            _GPU_INFO[key] = {"name": i["name"], "backend": i["backend"], "device": i["device"],
-                              "total_gb": round(i["total"] / 1e9, 2),
-                              "free_gb": round(i["free"] / 1e9, 2) if i["free"] else None,
-                              "sms": i["compute_units"], "capability": i["capability"]}
-    except Exception:  # noqa: BLE001 — no device, or no library: not remembered
+        i = device_info(device)
+    except Exception:  # noqa: BLE001 — no device, or no library
         return {"name": "none"}
-    return dict(_GPU_INFO[key])
+    return {"name": i["name"], "backend": i["backend"], "device": i["device"],
+            "total_gb": round(i["total"] / 1e9, 2),
+            "free_gb": round(i["free"] / 1e9, 2) if i["free"] else None,
+            "sms": i["compute_units"], "capability": i["capability"]}
 
 
 # The quality-pass metrics, computed OFF the throughput timing path (the timed run is
