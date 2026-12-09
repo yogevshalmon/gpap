@@ -44,8 +44,9 @@ export PYTHONPATH="${PYTHONPATH:-.}"
 GPAP_HOME="$(PYTHONPATH="$REPO_ROOT" "${PYTHON:-python3}" -m gpap.paths home)"
 : "${GPAP_HOME:?cannot resolve — python3 must be able to import the repo (gpap/paths.py, eval/paths.py)}"
 CMSGEN="${CMSGEN:-$GPAP_HOME/bin/cmsgen}"
-# The card's name, asked of the driver (cpp/tools/cuda_device.py), before libgpap may exist.
-GPU_SLUG="$($PY "$REPO_ROOT/cpp/tools/cuda_device.py" --name 2>/dev/null)"
+# The card's name, asked of the driver (cpp/tools/cuda_device.py), before libgpap may exist;
+# `cpu` where it names none, `unknown-gpu` where the probe itself fails.
+GPU_SLUG="$($PY "$REPO_ROOT/cpp/tools/cuda_device.py" --name 2>/dev/null)" || GPU_SLUG=unknown-gpu
 GPU_SLUG="$(printf '%s' "${GPU_SLUG:-cpu}" | tr '[:upper:]' '[:lower:]' \
             | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
 OUT_EXPLICIT="${OUT:-}"          # remember whether the caller chose the directory (smoke needs it)
