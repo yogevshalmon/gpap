@@ -129,6 +129,11 @@ struct GpuDriver {
      * (queue_blocks.hpp). A GPU the plug cannot ask counts as having one: the safe answer,
      * since a launch its watchdog kills loses the device. */
     bool (*kernel_timeout)(int device);
+    /* How many devices the library sees; 0, with the error set, where it sees none. */
+    int32_t (*count)();
+    /* The device's name, total memory, compute units and compute capability (gpap.h,
+     * gpap_device_info); free memory is Gpu::memory's, read by gpap_device_info_get. */
+    gpap_status (*describe)(int device, gpap_device_info *out);
 };
 
 /* The plug new engines get: $GPAP_BACKEND = cuda (the default) or opencl, read on every call

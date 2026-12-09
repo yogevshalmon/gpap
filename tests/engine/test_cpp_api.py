@@ -453,6 +453,49 @@ def test_the_cpp_engine_reports_the_clock_python_reports(tmp_path):
     assert f"clock {eng.clock_hz:.0f}" in lines, (lines, eng.clock_hz)
 
 
+_DEVICE_SRC = r"""
+#include <gpap/gpap.hpp>
+#include <cstdio>
+int main() {
+    std::printf("build %s\n", gpap::build_id().c_str());
+    const int n = gpap::device_count();
+    std::printf("count %d\n", n);
+    for (int d = 0; d < n; ++d) {
+        const gpap_device_info i = gpap::device_info(d);
+        std::printf("device %d|%s|%lld|%d|%d.%d\n", d, i.name, (long long)i.total_bytes,
+                    i.compute_units, i.cc_major, i.cc_minor);
+    }
+    try {
+        gpap::device_info(n);
+        std::printf("past the count: no error\n");
+    } catch (const gpap::Error &e) {
+        std::printf("past the count: %s\n", e.what());
+    }
+}
+"""
+
+
+def test_the_cpp_face_lists_the_devices_python_lists(tmp_path):
+    """`gpap::device_count` and `gpap::device_info` are the C++ face of the engine-less device
+    query (gpap_device_count, gpap_device_info_get): they list the devices Python lists, with
+    the same name, memory, compute units and capability, and an ordinal past the count throws
+    with the core's reason."""
+    from gpap.engine import _core
+    exe = _build_program(tmp_path, "devices", _DEVICE_SRC)
+    out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    lines = out.stdout.splitlines()
+    assert f"build {_core.build_id()}" in lines, "the program ran another libgpap than Python"
+    n = _core.device_count()
+    assert n >= 1 and f"count {n}" in lines
+    for d in range(n):
+        i = _core.device_info(d)
+        assert (f"device {d}|{i.name}|{i.total_bytes}|{i.compute_units}|"
+                f"{i.cc_major}.{i.cc_minor}") in lines, lines
+    past = next(ln for ln in lines if ln.startswith("past the count: "))
+    assert "does not exist" in past, past
+
+
 # ------------------------------------------------------- vivification on the C++ Engine
 
 def _write_cnf(path, nv, clauses):

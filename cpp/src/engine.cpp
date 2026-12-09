@@ -288,6 +288,20 @@ extern "C" const char *gpap_engine_backend(const gpap_engine *e) {
 extern "C" const char *gpap_engine_device_name(const gpap_engine *e) {
     return e ? e->gpu->device_name() : "";
 }
+extern "C" int32_t gpap_device_count(void) {
+    const gpap::GpuDriver *d = gpap::gpu_driver();
+    return d ? d->count() : 0;
+}
+extern "C" gpap_status gpap_device_info_get(int device, gpap_device_info *out) {
+    if (!out) return GPAP_ERR_ARG;
+    const gpap::GpuDriver *d = gpap::gpu_driver();
+    if (!d) return GPAP_ERR_ARG;
+    GPAP_TRY(d->describe(device, out));
+    gpap::GpuMemory mem;
+    if (d->memory(device, &mem) == GPAP_OK && mem.source == gpap::GpuMemory::DEVICE)
+        out->free_bytes = mem.free;
+    return GPAP_OK;
+}
 extern "C" double gpap_engine_clock_hz(const gpap_engine *e) {
     return e ? e->dev->clock_hz : 0.0;
 }
