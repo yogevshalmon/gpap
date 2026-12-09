@@ -374,6 +374,7 @@ def _bias_range(text):
 
 
 def main():
+    from gpap.engine.device import device_arg
     ap = argparse.ArgumentParser()
     ap.add_argument("cnfs", nargs="*", help="CNF instances (must carry `c ind` sampling sets)")
     ap.add_argument("--sampler", default="gpap", choices=["gpap", "pipe", "cmsgen", "spur", "spur-raw"],
@@ -392,7 +393,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--max", type=int, default=sys.maxsize,
                     help="cap on total samples (capping ends the test WITHOUT a verdict)")
-    ap.add_argument("--device", type=int, default=0,
+    ap.add_argument("--device", type=device_arg, default=0,
                     help="gpap device number (sampling runs on the cuda backend; there is no "
                          "CPU path)")
     ap.add_argument("--config", default="b8", choices=list(CONFIGS),

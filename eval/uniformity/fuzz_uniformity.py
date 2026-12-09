@@ -463,6 +463,7 @@ def verdict(res, alpha):
 # --------------------------------------------------------------------------- driver
 
 def main(argv=None):
+    from gpap.engine.device import device_arg
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--count", type=int, default=24, help="instances to generate")
     ap.add_argument("--kinds", nargs="+", default=["cnf", "circuit"], choices=["cnf", "circuit"])
@@ -499,7 +500,7 @@ def main(argv=None):
                          "broken and no verdict here means anything); values > 0 measure the "
                          "test's POWER against a real skew of that size at this n, which is what "
                          "makes an 'ok' interpretable. Pass --controls with no values to disable")
-    ap.add_argument("--device", type=int, default=0, help="gpap device number")
+    ap.add_argument("--device", type=device_arg, default=0, help="gpap device number")
     ap.add_argument("--alpha", type=float, default=1e-3,
                     help="per-instance significance for the SKEW flag. The default keeps the "
                          "family-wise error near 5%% over ~50 instances (Bonferroni)")

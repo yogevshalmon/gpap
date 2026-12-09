@@ -27,6 +27,12 @@ def resolve_device(device) -> int:
     return n
 
 
+def device_arg(text: str) -> int:
+    """`--device`'s argparse type: a device number, 0 or more. argparse turns the error into a
+    usage message."""
+    return resolve_device(int(text))
+
+
 def device_count() -> int:
     """How many devices the backend a new engine gets sees: 0 where it sees none (no GPU, or no
     driver library), the reason in `gpap.engine._core.last_error()`."""
