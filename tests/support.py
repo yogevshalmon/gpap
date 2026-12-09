@@ -78,6 +78,15 @@ def use_backend(name):
             os.environ["GPAP_BACKEND"] = saved
 
 
+def pin_check_chunks(monkeypatch, rows):
+    """Every `BCPEngine.check_sets` call runs `rows` rows of engine state a launch. The faces let
+    the core size their chunks, so a test that must cross a chunk boundary pins them here."""
+    from gpap.engine.bcp_engine import BCPEngine
+    real = BCPEngine.check_sets
+    monkeypatch.setattr(BCPEngine, "check_sets", lambda self, lits, off, **kw: real(
+        self, lits, off, **{**kw, "chunk": rows}))
+
+
 # ---------------------------------------------------------------- random formulas
 
 def random_cnf(rng, nv, nc, kmin=1, kmax=4):
