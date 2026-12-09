@@ -97,6 +97,7 @@ def run_gpap(cnf, n_time, device, time_limit=60.0, n_cov=1000):
 
 
 def main():
+    from gpap.engine.device import device_arg
     ap = argparse.ArgumentParser()
     ap.add_argument("cnfs", help="glob of CNF instances (same files go to both samplers)")
     ap.add_argument("--hts", default=HTS_DEFAULT)
@@ -113,7 +114,7 @@ def main():
                     help="models collected for the distinct-fraction readout "
                          "(off the timing path, but its Python reconstruction is "
                          "real wall — keep it small)")
-    ap.add_argument("--device", type=int, default=0, help="GPAP's device number")
+    ap.add_argument("--device", type=device_arg, default=0, help="GPAP's device number")
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
                     help="per-run wall cap for the HTS subprocess (s), per batch size")
     ap.add_argument("--gpap-time-limit", type=float, default=60.0,

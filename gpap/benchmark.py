@@ -208,7 +208,8 @@ def _build_argparser():
     ap.add_argument("--glob", default="benchmarks/sampling/*.cnf",
                     help="instances: DIMACS .cnf and/or circuits (.bench/.aig/.aag, converted "
                          "first with the encoder flags below)")
-    ap.add_argument("--device", type=int, default=None,
+    from gpap.engine.device import device_arg
+    ap.add_argument("--device", type=device_arg, default=None,
                     help="device number of the backend GPAP_BACKEND names (default 0)")
     ap.add_argument("--cmsgen", default=None,
                     help="path to a cmsgen binary (enables the comparison). Prefer one built by "
