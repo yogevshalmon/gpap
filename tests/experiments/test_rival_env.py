@@ -41,3 +41,15 @@ def test_rival_rows_record_the_torch_the_samplers_ran_on(monkeypatch):
         raise md.PackageNotFoundError(name)
     monkeypatch.setattr(md, "version", missing)
     assert rival_common.host_provenance(0)["gpu"]["torch"] is None
+
+
+def test_each_rival_row_records_the_free_memory_it_ran_with(monkeypatch):
+    """`gpu.free_gb` is read for every row, never once a process: the paper's tables flag a cell
+    whose GPAP arm ran with under half the card free from that row's own reading."""
+    import gpap.engine.device as device_mod
+    from eval.rivals import rival_common
+    free = iter([23e9, 8e9])
+    monkeypatch.setattr(device_mod, "device_info", lambda device=None: {
+        "backend": "cuda", "device": 0, "name": "X", "total": 24e9, "free": next(free),
+        "compute_units": 1, "capability": "8.9"})
+    assert [rival_common.host_provenance(0)["gpu"]["free_gb"] for _ in range(2)] == [23.0, 8.0]

@@ -441,19 +441,20 @@ def test_bench_refuses_a_device_the_backend_does_not_have(monkeypatch, tmp_path)
         benchmark.main(["--glob", str(tmp_path / "*.cnf"), "--device", "1"])
 
 
-def test_the_gpu_is_read_once_a_process(monkeypatch):
-    """The bench writes its rows after every instance, and each read of a device's memory where no
-    engine holds it makes and frees a context: the device's description is read once a process,
-    and every caller gets its own copy to add to."""
+def test_the_bench_reads_the_device_once_a_run(monkeypatch, tmp_path):
+    """The bench saves after every instance, and a read of the device where no engine holds it
+    makes and frees a context: the file's `gpu` is read at the first save that finds the device,
+    and a save that found none reads again. Two skipped instances make three saves."""
     from gpap import benchmark
-    import gpap.engine.device as device_mod
+    for n in range(2):
+        (tmp_path / f"big{n}.cnf").write_text("p cnf 10 999999\n1 2 0\n")
+    answers = iter([{"name": "none"}, {"name": "X", "free_gb": 1.0}, {"name": "Y"}])
     calls = []
 
-    def info(d=None):
-        calls.append(d)
-        return {"backend": "cuda", "device": 0, "name": "X", "total": 2e9, "free": 1e9,
-                "compute_units": 1, "capability": "8.9"}
-    monkeypatch.setattr(benchmark, "_GPU_INFO", {})
-    monkeypatch.setattr(device_mod, "device_info", info)
-    a, b = benchmark._gpu_info(0), benchmark._gpu_info(0)
-    assert len(calls) == 1 and a == b and a is not b and a["name"] == "X"
+    def read(device=None):
+        calls.append(device)
+        return next(answers)
+    monkeypatch.setattr(benchmark, "_gpu_info", read)
+    out = tmp_path / "res.json"
+    benchmark.main(["--glob", str(tmp_path / "*.cnf"), "--max-clauses", "10", "--output", str(out)])
+    assert len(calls) == 2 and json.load(open(out))["gpu"] == {"name": "X", "free_gb": 1.0}
