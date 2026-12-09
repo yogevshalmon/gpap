@@ -180,22 +180,23 @@ const char *gpap_backend(void);    /* what a new engine would get; NULL (and an 
                                     * $GPAP_BACKEND names no backend */
 const char *gpap_engine_backend(const gpap_engine *e);
 const char *gpap_engine_device_name(const gpap_engine *e);
-/* The devices of the backend $GPAP_BACKEND names now, asked without an engine: how many there
- * are (the ordinals a `device` option takes are 0 to the count less one), and what the backend
- * can say about one. A count of 0 sets gpap_last_error to the reason, a missing driver
- * library among them. A field of 0 is one the backend cannot report. */
+/* How many devices there are, and what each one is. Neither call needs an engine; both ask the
+ * backend that $GPAP_BACKEND chooses at the time of the call.
+ * gpap_device_count: the number of devices. A `device` option takes 0 up to this number minus
+ * one. When it returns 0, gpap_last_error says why, for example a missing driver library. */
 int32_t gpap_device_count(void);
-typedef struct {
-    char    name[256];      /* the driver's name; on opencl with its OpenCL version, as
-                             * gpap_engine_device_name gives it */
-    int64_t total_bytes;    /* device memory */
-    int64_t free_bytes;     /* free device memory now (cuda); 0 on opencl, which cannot say */
-    int32_t compute_units;  /* streaming multiprocessors (cuda), compute units (opencl) */
-    int32_t cc_major;       /* compute capability (cuda); 0 on opencl */
+typedef struct {            /* a field the backend cannot report is 0 */
+    char    name[256];      /* as gpap_engine_device_name gives it; on opencl, with the OpenCL
+                             * version */
+    int64_t total_bytes;    /* memory size */
+    int64_t free_bytes;     /* memory free now; 0 on opencl, which cannot tell */
+    int32_t compute_units;  /* SMs on cuda, compute units on opencl */
+    int32_t cc_major;       /* compute capability on cuda; 0 on opencl */
     int32_t cc_minor;
 } gpap_device_info;
-/* GPAP_ERR_ARG for an ordinal past the count; an error of the backend's if it cannot open the
- * device. Reading free memory makes the device's context, as gpap_mem_available does. */
+/* gpap_device_info_get: fills `out` for one device. Returns GPAP_ERR_ARG if `device` is not
+ * below the count, or the backend's own error if it cannot open the device. Reading free memory
+ * creates the device's context when no engine holds it, as gpap_mem_available does. */
 gpap_status gpap_device_info_get(int device, gpap_device_info *out);
 /* Ticks a second of the device clock this engine's queued launches read to stop at a deadline
  * (docs/ENGINE.md §6b): 1e9 where the device has one, on CUDA and NVIDIA's OpenCL driver, whose
