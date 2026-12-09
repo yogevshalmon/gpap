@@ -832,7 +832,7 @@ namespace gpap {
 
 gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
                               int64_t first_block, int64_t fold_units, bool marks,
-                              int64_t extra_bytes) {
+                              int64_t extra_bytes, bool chunked) {
     gpap_engine *e = e_;
     if (!e || rows_ > 0 || fold_units < 0 || extra_bytes < 0) {
         set_error("QueuedCall::begin: %s", !e ? "engine must not be NULL"
@@ -949,7 +949,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     if (requested > 0 && requested <= fit) e->bound = GPAP_BOUND_PIN;
     if (rows > resident) e->bound = GPAP_BOUND_USEFUL;   /* rows past it would take no job */
     rows = std::max<int64_t>(std::min<int64_t>(rows, resident), 1);
-    if (n_sets <= rows) {
+    if (chunked && n_sets <= rows) {        /* a caller with no chunk loop runs here anyway */
         e->bound = chunk_bound;
         e->refit_next = chunk_refit;
         return GPAP_OK;
