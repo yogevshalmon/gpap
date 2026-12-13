@@ -43,9 +43,11 @@ A host with its own GPU layer brings its own plug: implement `gpap::Gpu` from
 `gpap::engine_create_on` (C API only: the C++ wrapper cannot hold such an engine). Such a plug
 runs the OpenCL kernels by the launch rules in
 [`include/gpap/opencl_launch.hpp`](include/gpap/opencl_launch.hpp); `gpap::open_gpu` opens
-GPAP's own plug, for a host that wraps it. [`examples/host_plug.cpp`](examples/host_plug.cpp)
-is a plug that checks the contract, and [`examples/embed/`](examples/embed/) a host project that
-embeds libgpap static and without CUDA.
+GPAP's own plug, for a host that wraps it. The engine's memory is the host's to count: it is on
+no ledger of GPAP's, so no memory limit applies and it does not see the process's other engines,
+and it keeps the reserve (`GPAP_MEM_RESERVE`) unless its plug reports a `GRANT`.
+[`examples/host_plug.cpp`](examples/host_plug.cpp) is a plug that checks the contract, and
+[`examples/embed/`](examples/embed/) a host project that embeds libgpap static and without CUDA.
 
 `build_kernels.py` targets the local GPU; `--arch 89` cross-compiles (no GPU needed). Rerun it
 whenever a kernel changes — the only step that regenerates GPU code.

@@ -1582,14 +1582,16 @@ static void no_row_message(const gpap_engine *e, const SizeRequest &r, const Siz
                   fmt_bytes(fixed, f));
         return;
     }
+    /* gpap_set_mem_reserve sets an account's reserve: a host's plug has none (mem_host_reserve). */
+    const char *lower =
+        e->mem.account ? ". Lower the reserve (GPAP_MEM_RESERVE, gpap_set_mem_reserve) or free "
+                         "memory; GPAP_VRAM_BUDGET_MIB caps the budget, where set"
+                       : ". Lower the reserve (GPAP_MEM_RESERVE) or free memory; "
+                         "GPAP_VRAM_BUDGET_MIB caps the budget, where set";
     set_error("not even one row fits on %s: a row of this formula needs %s, and %s leaves %s "
               "beside the %s this call takes once%s", dev, fmt_bytes(s.per_row, a),
               s.bound == GPAP_BOUND_GRANT ? "the host's grant" : memory, fmt_bytes(s.left, b),
-              fmt_bytes(fixed, c),
-              s.bound == GPAP_BOUND_MEMORY
-                  ? ". Lower the reserve (GPAP_MEM_RESERVE, gpap_set_mem_reserve) or free memory; "
-                    "GPAP_VRAM_BUDGET_MIB caps the budget, where set"
-                  : "");
+              fmt_bytes(fixed, c), s.bound == GPAP_BOUND_MEMORY ? lower : "");
 }
 
 int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
@@ -1602,7 +1604,12 @@ int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
     if (e->sizing_status != GPAP_OK) return 0;                   /* the plug said why */
     MemState acct;
     e->sizing_status = mem_state(e->mem.account, &acct);
-    if (e->sizing_status != GPAP_OK) return 0;                   /* a malformed limit */
+    /* An engine on a host's plug has no account. Free memory it measures, or a total, is the
+     * device's and not GPAP's, so it keeps the reserve as GPAP's own engines do; a GRANT is
+     * what the host counted for GPAP, and keeps none. */
+    if (e->sizing_status == GPAP_OK && !e->mem.account && m.source != GpuMemory::GRANT)
+        e->sizing_status = mem_host_reserve(m.total, &acct.reserve);
+    if (e->sizing_status != GPAP_OK) return 0;        /* a malformed limit or reserve */
     /* The rows this call reuses: a grow frees them before it allocates, so a new batch never
      * needs these bytes and its own at once. Counted back where `free` excludes them (DEVICE,
      * GRANT) and against the ledger for a limit, never on an unmeasured total, which never took

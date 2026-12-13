@@ -251,8 +251,9 @@ change does not.
   is such a host.
 - A host can bring its own GPU plug. The GPU socket moved from `cpp/src/gpu_api.hpp` to the
   public `<gpap/gpu_api.hpp>`, which states the plug contract: `gpap::engine_create_on` creates an
-  engine on a `gpap::Gpu` the host opened (its memory is the host's to count: it reports a
-  `GRANT`, and no memory limit applies), `gpap::open_gpu` opens GPAP's own plug and
+  engine on a `gpap::Gpu` the host opened (its memory is the host's to count: it is on no ledger
+  of GPAP's, so no memory limit applies and it does not see other engines, and it keeps the
+  reserve unless the plug reports a `GRANT`), `gpap::open_gpu` opens GPAP's own plug and
   `gpap::set_error` sets a plug's message. `Gpu::resident_warps()` (default 0) and
   `Gpu::kernel_timeout()` (default true) answer what the engine asked GPAP's driver table, which
   stays internal; a host plug's stated clock is checked as GPAP's own. The OpenCL launch rules,
