@@ -29,7 +29,7 @@
  *     The buffers of the Triton signature follow, in its order.
  *   * A ROW BUFFER MAY COME IN PIECES. A device limits one buffer's size, and the row state
  *     (K rows each) may be larger, so the plug may hold a row buffer in up to GPAP_PIECES
- *     buffers of whole rows (Gpu::alloc_rows, cpp/src/gpu_api.hpp). The engine splits the packed
+ *     buffers of whole rows (Gpu::alloc_rows, gpap/gpu_api.hpp). The engine splits the packed
  *     words and the trail; the bitmap, narrower than a sixteenth of a trail row, comes as one
  *     piece. Such an argument is GPAP_PIECES parameters (GPAP_ROW_PARAMS); the kernel gathers
  *     them with their rows per piece (GPAP_ROW_SET) and finds a row's piece once, through

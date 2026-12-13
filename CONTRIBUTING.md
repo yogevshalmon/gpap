@@ -40,8 +40,7 @@ cpp/                     the engine: libgpap, a C ABI and a header-only C++ wrap
   kernels/bcp.cl         the fixpoint and support kernels in OpenCL C; follows bcp.py
   tools/build_kernels.py compiles the Triton kernels into the library ahead of time
 gpap/                    the Python package
-  engine/                the Python face of the core (ctypes): BCPEngine, AssumptionChecker,
-                         LiteralProbe, batch sizing
+  engine/                the Python face (ctypes): BCPEngine, AssumptionChecker, LiteralProbe, sizing
   sampling/              the sampler: pipeline, portfolios, preprocessing, output writers
   circuits/              .bench / AIGER parsing, simulation, unrolling, encoders
   mining.py              entailed-clause mining, built on LiteralProbe
@@ -104,9 +103,8 @@ Each kind of fact has one home; everything else links to it.
 The engine:
 - On every options struct, `{0}` and a NULL pointer mean the same thing: each field's zero is its
   default, and a field whose useful default is "on" is named for the opt-out (`same_var`).
-- An ABI break moves the soname (`cpp/CMakeLists.txt`); an additive change to the C ABI does not.
-  A host plug compiles in `gpap::Gpu`, `GpuArg`, `GpuMemory`, `opencl_launch.hpp` and `bcp.cl`, so
-  any change to them but a kernel's speed moves the soname, a virtual added last with a default too.
+- An ABI break moves the soname (`cpp/CMakeLists.txt`), an additive C ABI change does not; any change
+  but speed to what a host plug compiles in does (`gpu_api.hpp`, `opencl_launch.hpp`, `bcp.cl`).
 - Key any cache of results on `gpap_build_id()`, never on `gpap_version()`.
 - A kernel binary the kernel cannot tell apart is not shipped: `build_kernels.vscan_is_read` and
   `engine.cpp::traj_key` are one rule (`tests/engine/test_kernel_table.py`). Kernel binaries embed
