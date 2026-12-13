@@ -47,18 +47,20 @@ inline GpuArg i64(int64_t v) { return {GpuArg::I64, 0, 0, v}; }
  * `max_buffer`, where zero means the device limits no single buffer: a plug whose device does
  * must say so, or a buffer past it fails at the allocation. */
 struct GpuMemory {
-    /* What `free` is. */
+    /* What `free` is. Under TOTAL and DEVICE the engine leaves the memory reserve free
+     * (GPAP_MEM_RESERVE, 1 GiB by default), on a host's plug too. */
     enum Source : int32_t {
         /* Not a measurement: the device total (OpenCL has no free-memory query), or a guess.
-         * GPAP keeps a share of it, or a limit stands in for it. */
+         * GPAP plans on a share of it less the reserve, or a limit stands in for it. */
         TOTAL = 0,
         /* Measured free device memory (cuMemGetInfo). It already excludes what this device's
          * allocations hold, the engine's own included, so the engine counts back the rows it
-         * will reuse. GPAP keeps a safety margin under it. */
+         * will reuse. GPAP plans on it less the reserve. */
         DEVICE = 1,
         /* A host's own count of what it still lets GPAP allocate, its other GPU work and its
-         * own transients already deducted: exact, so GPAP keeps no margin under it. Like
-         * DEVICE, it excludes what this engine already holds. What a host plug reports. */
+         * own transients already deducted: exact, so GPAP keeps no reserve under it. Like
+         * DEVICE, it excludes what this engine already holds. What a host that budgets GPAP's
+         * memory reports. */
         GRANT = 2,
     };
     int64_t total = 0;          /* device bytes; 0 = unknown */
@@ -149,16 +151,20 @@ class Gpu {
 /* An engine on a device the CALLER opened: gpap_engine_create with `gpu` in place of the plug
  * $GPAP_BACKEND would open (opts->device is ignored). The engine owns `gpu` from here on, and
  * frees it on any failure too, setting *out to NULL. A NULL f, gpu or out is GPAP_ERR_ARG. Its
- * memory is the host's to count: a memory limit (gpap_set_mem_limit) does not apply to it, and
- * the engine sizes its batches by what gpu->memory() reports, a GRANT for a host that budgets
- * GPAP. The C++ wrapper (gpap.hpp) cannot hold such an engine: use the C API on it. */
+ * memory is the host's to count: it is on no ledger of GPAP's, so neither a memory limit nor
+ * gpap_set_mem_reserve reaches it, gpap_mem_held does not count it, and it does not see the
+ * process's other engines. A host that runs several engines on one device reports a GRANT. The
+ * engine sizes its batches by what gpu->memory() reports: a GRANT as it is, DEVICE or TOTAL less
+ * the reserve GPAP_MEM_RESERVE sets (1 GiB by default). The C++ wrapper (gpap.hpp) cannot hold
+ * such an engine: use the C API on it. */
 gpap_status engine_create_on(const gpap_formula *f, const gpap_engine_options *opts,
                              std::unique_ptr<Gpu> gpu, gpap_engine **out);
 
 /* GPAP's own plug for `backend` ("cuda" or "opencl"; NULL or "" = $GPAP_BACKEND, as
  * gpap_engine_create) on device ordinal `device`: for a host that wraps it, or hands it to
- * engine_create_on. GPAP_ERR_ARG, with the message set, for a backend this libgpap does not
- * have (a build without CUDA has opencl only). */
+ * engine_create_on, whose engine is a host's all the same: it does not join GPAP's ledger for
+ * the device. GPAP_ERR_ARG, with the message set, for a backend this libgpap does not have (a
+ * build without CUDA has opencl only). */
 gpap_status open_gpu(const char *backend, int device, std::unique_ptr<Gpu> *out);
 
 #if defined(__GNUC__) || defined(__clang__)

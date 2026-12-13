@@ -99,6 +99,11 @@ struct MemState {
 /* GPAP_ERR_ARG for a malformed GPAP_MEM_LIMIT or GPAP_MEM_RESERVE, or a share of a device whose
  * total is unknown. */
 gpap_status mem_state(MemAccount *a, MemState *out);
+/* The reserve of an engine on a host's plug, which has no account, so no gpap_set_mem_reserve
+ * reaches it: GPAP_MEM_RESERVE, else kDefaultMemReserve, a share of `total`, the device total
+ * its plug reports. Its sizing keeps it unless the plug reports a GRANT (engine_batch). Errors
+ * as mem_state's. */
+gpap_status mem_host_reserve(int64_t total, int64_t *reserve);
 void mem_set_limit(MemAccount *a, const MemSpec &s);
 void mem_set_reserve(MemAccount *a, const MemSpec &s);
 void mem_reset_peak(MemAccount *a);

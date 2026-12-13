@@ -178,6 +178,10 @@ target_link_libraries(gpap_test_size_rows PRIVATE gpap)
 add_executable(gpap_test_queue_blocks tests/queue_blocks.cpp)
 target_include_directories(gpap_test_queue_blocks PRIVATE src)
 target_link_libraries(gpap_test_queue_blocks PRIVATE gpap)
+# An engine on a host's plug over host memory (tests/engine/test_host_plug.py): the batch it
+# sizes from what the plug reports, with no device. Not installed.
+add_executable(gpap_test_host_memory tests/host_memory.cpp)
+target_link_libraries(gpap_test_host_memory PRIVATE gpap)
 endif()  # GPAP_BUILD_EXAMPLES
 
 # ---------------------------------------------------------------- install / find_package

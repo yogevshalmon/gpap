@@ -76,9 +76,10 @@ gpap_status resolve(MemAccount *a, int64_t *limit, gpap_limit_source *source) {
     return GPAP_OK;
 }
 
-/* The reserve in force, under a->mu. "none" is no reserve. */
-gpap_status resolve_reserve(MemAccount *a, int64_t *reserve) {
-    MemSpec s = a->reserve;
+/* The reserve `s` sets on device `name` of `total` bytes: UNSET follows GPAP_MEM_RESERVE, else
+ * kDefaultMemReserve; "none" is no reserve. One rule for an account's reserve and for an engine
+ * on a host's plug, which has no account (mem_host_reserve). */
+gpap_status reserve_bytes(MemSpec s, int64_t total, const char *name, int64_t *reserve) {
     if (s.kind == MemSpec::UNSET) {
         const char *env = std::getenv("GPAP_MEM_RESERVE");
         if (!env || blank(env)) {
@@ -87,14 +88,18 @@ gpap_status resolve_reserve(MemAccount *a, int64_t *reserve) {
         }
         GPAP_TRY(parse_mem_spec(env, "GPAP_MEM_RESERVE=", &s));
     }
-    if (s.kind == MemSpec::SHARE && a->total <= 0) {
+    if (s.kind == MemSpec::SHARE && total <= 0) {
         set_error("a memory reserve of %g%% on %s needs the device's total memory, which it does "
-                  "not report: give the reserve in bytes (1G, 512M)", s.percent,
-                  a->name.c_str());
+                  "not report: give the reserve in bytes (1G, 512M)", s.percent, name);
         return GPAP_ERR_ARG;
     }
-    *reserve = mem_spec_bytes(s, a->total);
+    *reserve = mem_spec_bytes(s, total);
     return GPAP_OK;
+}
+
+/* The reserve in force, under a->mu. */
+gpap_status resolve_reserve(MemAccount *a, int64_t *reserve) {
+    return reserve_bytes(a->reserve, a->total, a->name.c_str(), reserve);
 }
 
 const char *source_name(gpap_limit_source s) {
@@ -278,6 +283,10 @@ gpap_status mem_state(MemAccount *a, MemState *out) {
     out->total = a->total;
     GPAP_TRY(resolve(a, &out->limit, &out->source));
     return resolve_reserve(a, &out->reserve);
+}
+
+gpap_status mem_host_reserve(int64_t total, int64_t *reserve) {
+    return reserve_bytes(MemSpec{}, total, mem_account_name(nullptr), reserve);
 }
 
 void mem_set_limit(MemAccount *a, const MemSpec &s) {

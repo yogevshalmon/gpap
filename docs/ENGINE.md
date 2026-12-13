@@ -352,9 +352,9 @@ cap       = 64 · resident warps                   (262,144 where they are unkno
 
 | memory bound | where it applies | bytes it leaves for the call |
 |---|---|---|
-| memory | CUDA always; OpenCL unless a limit is set | free memory less the reserve (below), under `GPAP_VRAM_BUDGET_MIB`; OpenCL, which cannot measure free memory, takes 0.80 of its total less what GPAP's other engines hold there and the reserve |
+| memory | CUDA always; OpenCL unless a limit is set; a host's own plug that reports no grant | free memory less the reserve (below), under `GPAP_VRAM_BUDGET_MIB`; OpenCL, which cannot measure free memory, takes 0.80 of its total less what GPAP's other engines hold there and the reserve |
 | limit | a memory limit is set (below) | the limit, at most the device, less what GPAP holds there |
-| grant | a host's own plug | what the host still grants GPAP, as it is |
+| grant | a host's own plug that reports a grant | what the host still grants GPAP, as it is |
 
 Each bound's bytes, less what the call allocates once (a queued call's launch buffers, for its
 own sets and its widest set), divided by the bytes of a row, gives its rows; the batch is the
