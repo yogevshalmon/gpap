@@ -45,7 +45,31 @@ enum Shape {
     LANES    /* a work group of `chunk` items per element of axis 0, numbered row * chunk + lane */
 };
 
-constexpr int kWaveW = 32;               /* GPAP_WAVE_W in bcp.cl: the lanes of a WAVE row */
+struct Spec {
+    const char *key;
+    Shape shape;
+    int chunk;
+    uint32_t rows;                       /* its row-buffer arguments (rows_at) */
+    bool clocked = false;                /* compiled only with a clock (bcp.cl, GPAP_HAS_CLOCK) */
+};
+
+struct Launch {
+    size_t global;   /* work items, a multiple of `local` */
+    size_t local;    /* work items per group */
+};
+
+/* Everything below is hidden: libgpap and every host plug that includes this header keep their
+ * own copy, and the library exports none. An exported one is bound once per process (the kernel
+ * list as a unique symbol, a function as a weak one), so a host built against another release's
+ * header would replace the library's own (tests/repo/test_exports.py). The types above stay
+ * visible: they hold no symbol, and GCC warns on a host class with a field of a hidden type.
+ * The constants are inline variables, so the inline functions that use them name one entity in
+ * every translation unit (the one-definition rule). */
+#if defined(__GNUC__)
+#pragma GCC visibility push(hidden)
+#endif
+
+inline constexpr int kWaveW = 32;           /* GPAP_WAVE_W in bcp.cl: the lanes of a WAVE row */
 
 /* Which BUFFER arguments of a kernel are row buffers, as a mask of their positions among its
  * buffer arguments (prm not counted): the ones bcp.cl declares with GPAP_ROW_PARAMS, in order,
@@ -55,30 +79,22 @@ constexpr uint32_t rows_at(std::initializer_list<int> positions) {
     for (int p : positions) m |= 1u << p;
     return m;
 }
-constexpr uint32_t kNoRows = 0;
-constexpr uint32_t kFixRows = rows_at({0, 1, 8});      /* st, ab, ..., trail */
-constexpr uint32_t kCleanRows = rows_at({0, 1, 9});    /* st, ab, ..., init, trail */
-constexpr uint32_t kQueueRows = rows_at({0, 1, 8});    /* st, ab, ..., ab_init, trail; the
-                                                          * probe and vivify kernels' too */
-constexpr uint32_t kFirstRows = rows_at({0});          /* bcast_rows' dst, or ab */
-constexpr uint32_t kSoundRows = rows_at({0, 1});       /* st, ab */
-constexpr uint32_t kRebaseRows = rows_at({0, 1, 2});   /* st, ab, trail (the fold's: row 0) */
-constexpr int kRowSlots = 3;             /* prm[3], prm[4], prm[5] in bcp.cl */
+inline constexpr uint32_t kNoRows = 0;
+inline constexpr uint32_t kFixRows = rows_at({0, 1, 8});    /* st, ab, ..., trail */
+inline constexpr uint32_t kCleanRows = rows_at({0, 1, 9});  /* st, ab, ..., init, trail */
+inline constexpr uint32_t kQueueRows = rows_at({0, 1, 8});  /* st, ab, ..., ab_init, trail; the
+                                                             * probe and vivify kernels' too */
+inline constexpr uint32_t kFirstRows = rows_at({0});        /* bcast_rows' dst, or ab */
+inline constexpr uint32_t kSoundRows = rows_at({0, 1});     /* st, ab */
+inline constexpr uint32_t kRebaseRows = rows_at({0, 1, 2}); /* st, ab, trail (the fold's: row 0) */
+inline constexpr int kRowSlots = 3;                         /* prm[3], prm[4], prm[5] in bcp.cl */
 /* At most 16 pieces: GPAP_PIECES' bound in bcp.cl. */
-constexpr int kMaxPieces = 16;
+inline constexpr int kMaxPieces = 16;
 /* The pointer arguments of the widest kernel besides its row buffers: the queue's (or the
  * probe kernel's) ten other buffers and its parameter block. */
-constexpr int kOtherArgs = 11;
+inline constexpr int kOtherArgs = 11;
 /* Rows per piece of a row buffer in one piece: every row is in piece 0. */
-constexpr int64_t kOnePiece = (int64_t)1 << 62;
-
-struct Spec {
-    const char *key;
-    Shape shape;
-    int chunk;
-    uint32_t rows;                       /* its row-buffer arguments (rows_at) */
-    bool clocked = false;                /* compiled only with a clock (bcp.cl, GPAP_HAS_CLOCK) */
-};
+inline constexpr int64_t kOnePiece = (int64_t)1 << 62;
 
 /* THE list of kernels bcp.cl defines, as `gpap_<key with . as _>`. A key missing here is a
  * kernel the OpenCL backend does not have: the trajectory.
@@ -162,9 +178,9 @@ constexpr bool row_marks_fit() {
 }
 static_assert(row_marks_fit(), "a kernel marks more row buffers than the block has slots");
 
-constexpr size_t kGroup = 64;            /* work-group size of the ROWS and GRID kernels (the
-                                          * size made no difference: §8) */
-constexpr size_t kReduceGroup = 256;     /* GPAP_GROUP_MAX in bcp.cl */
+inline constexpr size_t kGroup = 64;        /* work-group size of the ROWS and GRID kernels (the
+                                             * size made no difference: §8) */
+inline constexpr size_t kReduceGroup = 256; /* GPAP_GROUP_MAX in bcp.cl */
 
 /* The spec of `key`, or NULL for a key bcp.cl does not define. */
 inline const Spec *find_spec(const char *key) {
@@ -224,11 +240,6 @@ inline std::vector<int64_t> param_block(const Spec &s, int64_t n0, int64_t n1,
 /* Is buffer argument `pos` (counted among the buffer arguments) of the kernel a row buffer? */
 inline bool is_row_arg(const Spec &s, int pos) { return (s.rows & (1u << pos)) != 0; }
 
-struct Launch {
-    size_t global;   /* work items, a multiple of `local` */
-    size_t local;    /* work items per group */
-};
-
 /* The one-dimensional launch of a non-empty extent (n0, n1 >= 1). */
 inline Launch launch(const Spec &s, int64_t n0, int64_t n1, size_t max_group) {
     const auto round_up = [](size_t n, size_t to) { return (n + to - 1) / to * to; };
@@ -249,6 +260,10 @@ inline Launch launch(const Spec &s, int64_t n0, int64_t n1, size_t max_group) {
     }
     }
 }
+
+#if defined(__GNUC__)
+#pragma GCC visibility pop
+#endif
 
 }  // namespace opencl
 }  // namespace gpap
