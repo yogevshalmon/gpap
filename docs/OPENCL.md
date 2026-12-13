@@ -141,9 +141,8 @@ limit (`GPAP_MEM_LIMIT`): the device's memory is the host's RAM, the budget woul
 it, and a CPU gains little from a large batch
 ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §13).
 
-The launch shapes are fixed in the launch rules (`kSpecs`, `kGroup` in
-`cpp/include/gpap/opencl_launch.hpp`), from measurements
-([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §9).
+The launch shapes are fixed in the launch rules (`kSpecs`, `kGroup` in `opencl_launch.hpp`), from
+measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §9).
 `GPAP_KERNEL` and `GPAP_CLEAN` pin the kernel and the mode as on CUDA.
 
 
@@ -153,14 +152,10 @@ The launch shapes are fixed in the launch rules (`kSpecs`, `kGroup` in
   performs: allocate, copy, read back, and run a kernel named by its key over a work extent
   (rows, or rows × columns) with its arguments in the order of the Triton signature. The engine
   above it names no GPU library.
-- **The launch rules.** `cpp/include/gpap/opencl_launch.hpp` holds the list of kernels the
-  backend ships, how an extent becomes a launch, and the parameter block. It is public and
-  header-only, so a host that runs `bcp.cl` through its own GPU layer (a host plug,
-  `gpap::engine_create_on`) launches the kernels exactly as GPAP does; such a host compiles
-  `bcp.cl` as it is, for one piece and no clock.
-- **The plug.** `cpp/src/gpu_opencl.cpp` runs the kernels by those rules. It opens the OpenCL
-  library with `dlopen`. One context and its compiled programs per device (a second where a row
-  buffer may span pieces) are shared by every engine in the process.
+- **The plug.** `cpp/src/gpu_opencl.cpp` opens OpenCL with `dlopen` and launches by the public,
+  header-only `cpp/include/gpap/opencl_launch.hpp` (the kernel list, extents, parameter block), as a
+  host plug that compiles `bcp.cl` as it is (one piece, no clock) does. One context and its programs
+  per device (a second where a row buffer may span pieces) are shared by every engine in the process.
 - **Row buffers.** The engine allocates the packed words and the trail as row buffers
   (`Gpu::alloc_rows`): K rows of one width. Where they pass the device's one-buffer limit, the
   plug holds each in pieces of whole rows, behind one handle that its copies, reads and writes
