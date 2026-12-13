@@ -31,6 +31,8 @@ MiB, GiB = 1 << 20, 1 << 30
 @pytest.mark.engine
 @pytest.mark.parametrize("cnf", [None, "unit_prop_chain.cnf", "conflict_2v.cnf"])
 def test_an_engine_on_a_host_plug_keeps_the_plug_contract(cnf):
+    """An engine on a recording plug over GPAP's own mines what `gpap_engine_create`'s mines, and
+    keeps the contract the module docstring lists, on each formula (or the built-in one)."""
     need_binary(HOST_PLUG_BIN)
     args = [str(HOST_PLUG_BIN)]
     if cnf:
