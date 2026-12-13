@@ -15,8 +15,7 @@ triton at build time only, for the AOT kernel compile. The NVIDIA driver is need
 the `cuda` backend: libgpap opens `libcuda.so.1` at run time, so it builds and loads without it.
 
 ```bash
-scripts/build_core.sh                    # both steps below, with diagnostics
-# ...which is just:
+scripts/build_core.sh                    # the two lines below, with diagnostics
 python cpp/tools/build_kernels.py        # kernels/{bcp,helpers}.py -> src/generated/*.c
 cmake -S cpp -B build && cmake --build build -j
 
@@ -24,43 +23,21 @@ cmake -S cpp -B build && cmake --build build -j
 ./build/gpap_sample formula.cnf 16384    # sample solutions (C++ wrapper)
 ```
 
-From another CMake project:
-
-```cmake
-find_package(gpap REQUIRED)
-target_link_libraries(my_solver PRIVATE gpap::gpap)
-```
-
-Or inside the host's own build (`add_subdirectory`, or `FetchContent` with `SOURCE_SUBDIR cpp`),
-with these options:
-- `GPAP_WITH_CUDA` (ON). OFF builds without `cuda.h` and the generated kernels, leaving the OpenCL
-  plug, which is then the default backend.
-- `GPAP_SHARED` (ON). OFF builds a static library.
-- `GPAP_BUILD_EXAMPLES` (ON only when GPAP is the top-level project).
-
-A host with its own GPU layer brings its own plug: implement `gpap::Gpu` from
-[`include/gpap/gpu_api.hpp`](include/gpap/gpu_api.hpp) and create the engine with
-`gpap::engine_create_on` (C API only: the C++ wrapper cannot hold such an engine). Such a plug
-runs the OpenCL kernels by the launch rules in
-[`include/gpap/opencl_launch.hpp`](include/gpap/opencl_launch.hpp); `gpap::open_gpu` opens
-GPAP's own plug, for a host that wraps it. The engine's memory is the host's to count: it is on
-no ledger of GPAP's, so no memory limit applies and it does not see the process's other engines,
-and it keeps the reserve (`GPAP_MEM_RESERVE`) unless its plug reports a `GRANT`.
-[`examples/host_plug.cpp`](examples/host_plug.cpp) is a plug that checks the contract, and
-[`examples/embed/`](examples/embed/) a host project that embeds libgpap static and without CUDA.
+From another CMake project, `find_package(gpap REQUIRED)` and `target_link_libraries(my_solver
+PRIVATE gpap::gpap)`; or inside the host's own build (`add_subdirectory`, or `FetchContent` with
+`SOURCE_SUBDIR cpp`), where `GPAP_WITH_CUDA=OFF` builds without `cuda.h` and the generated kernels
+(OpenCL is then the default backend), `GPAP_SHARED=OFF` builds a static library, and
+`GPAP_BUILD_EXAMPLES` is on only where GPAP is the top-level project.
 
 `build_kernels.py` targets the local GPU; `--arch 89` cross-compiles (no GPU needed). Rerun it
-whenever a kernel changes — the only step that regenerates GPU code.
-
-The library is 0.5.0 / SOVERSION 2: an ABI break moves the soname, as does any change to the GPU
-socket a host plug compiles in, and an additive change to the C ABI does not (the head of
-`cpp/CMakeLists.txt` says what each version changed).
+whenever a kernel changes — the only step that regenerates GPU code. The library is 0.5.0 /
+SOVERSION 2: an ABI break or any change to the GPU socket moves the soname, an additive change to
+the C ABI does not (the head of `cpp/CMakeLists.txt` says what each version changed).
 
 ## Backends
 
-The engine reaches the GPU through one interface, the GPU socket
-[`include/gpap/gpu_api.hpp`](include/gpap/gpu_api.hpp), with a plug per GPU library.
-`GPAP_BACKEND` chooses when an engine is created:
+The engine reaches the GPU through the GPU socket, [`gpu_api.hpp`](include/gpap/gpu_api.hpp): a plug
+per GPU library, chosen by `GPAP_BACKEND` when an engine is created, or a host's own:
 
 - `cuda` (the default): the driver API and the Triton kernels above. The reference and the fast
   path; everything in this file.
@@ -68,6 +45,12 @@ The engine reaches the GPU through one interface, the GPU socket
   batched checking, probing and the readouts, not sampling. Nothing is needed at build time; at
   run time it opens `libOpenCL.so.1`, on any OpenCL device, with or without the NVIDIA driver.
   See [docs/OPENCL.md](../docs/OPENCL.md).
+- a host's own: a host with its own GPU layer implements `gpap::Gpu`, runs `bcp.cl` by the launch
+  rules in [`opencl_launch.hpp`](include/gpap/opencl_launch.hpp) and creates engines with
+  `gpap::engine_create_on` (C API only; `gpap::open_gpu` opens GPAP's own plug, to wrap). Such an
+  engine is on no ledger of GPAP's (no memory limit; it counts no other engine) and keeps the
+  reserve unless its plug reports a `GRANT`. [`examples/host_plug.cpp`](examples/host_plug.cpp)
+  checks the contract; [`examples/embed/`](examples/embed/) embeds libgpap static, without CUDA.
 
 `gpap_backend()`, `gpap_engine_backend(e)` and `gpap_engine_device_name(e)` say which is in use,
 `gpap_device_count()` and `gpap_device_info_get(d, &info)` list its devices without an engine, and
@@ -156,9 +139,8 @@ phase 1 reaches a BCP fixpoint over the support before any completion variable i
 that split, decisions go to variables propagation would have determined and success collapses — on
 b03-c25, 9% against 0%.
 
-From plain C the same sequence is [`examples/c_api.c`](examples/c_api.c), where
-`gpap_engine_create(f, NULL, &e)` with NULL opts means every default: device 0, AUTO kernel, split
-from the formula.
+From plain C the same sequence is [`examples/c_api.c`](examples/c_api.c); `gpap_engine_create(f,
+NULL, &e)` with NULL opts means every default: device 0, AUTO kernel, split from the formula.
 
 Batched checking also takes its sets flat, in DIMACS, as the C ABI and Python's `check_sets` do:
 tier 1's `check` runs on it, and a caller that already holds flat buffers skips the copy.
@@ -185,14 +167,13 @@ Prober built on the grown formula would, every assumed unit still assumed. One u
 grown formula per call, so add clauses in batches ([`docs/ENGINE.md`](../docs/ENGINE.md) §3);
 [`examples/probe.cpp`](examples/probe.cpp) does it when given `add`.
 
-`prober.fixpoint(budget)` (C `gpap_probe_fixpoint`) runs width 1 to its fixpoint: every free
-literal probed and the negation of each failed one folded in, between launches, until no free
-literal fails. The result's tuples are the failed literals (each `clause(i)` an entailed unit),
-`fixpoint_stats()` gives the passes and folds, and how many probes a mark answered, and
-afterwards the engine's baseline is the fixpoint's root. The failed list, like the root, is a
-function of the formula, whatever the device or the batch, unless a budget cuts the call
-([`docs/ENGINE.md`](../docs/ENGINE.md) §3); `examples/probe.cpp` runs it when given
-`fixpoint`.
+`prober.fixpoint(budget)` (C `gpap_probe_fixpoint`) runs width 1 to its fixpoint: every free literal
+probed and the negation of each failed one folded in, between launches, until no free literal fails.
+The result's tuples are the failed literals (each `clause(i)` an entailed unit), `fixpoint_stats()`
+gives the passes and folds, and how many probes a mark answered, and afterwards the engine's
+baseline is the fixpoint's root. The failed list, like the root, is a function of the formula,
+whatever the device or the batch, unless a budget cuts the call
+([`docs/ENGINE.md`](../docs/ENGINE.md) §3); `examples/probe.cpp` runs it when given `fixpoint`.
 
 ## Getting answers out: the selection API
 
@@ -237,8 +218,7 @@ speaks. `var_bits(cols, count, slot)` gathers the named columns of that shelf's 
 bitmap — 4 bytes here — and `assignment_rows(count, slot)` the full literal assignment, sliced to
 stay bounded in N. Harvesting the chunk above costs sixteen bytes.
 
-C names are these prefixed `gpap_`; implementation [src/readout.cpp](src/readout.cpp), over the
-helper kernels in [kernels/helpers.py](kernels/helpers.py).
+C names are these prefixed `gpap_`; implementation [src/readout.cpp](src/readout.cpp).
 
 ## Layout
 
@@ -248,18 +228,15 @@ helper kernels in [kernels/helpers.py](kernels/helpers.py).
 how an add grows it), `engine.cpp` (state, the two entry points), `sample.cpp`
 (the sampling loop), `check.cpp` (the checker's chunk loop), `probe.cpp` (paged k-subset probing),
 `calibrate.cpp` (memory model, K sizing, wave/scalar dispatch), `readout.cpp` (selections),
-`include/gpap/gpu_api.hpp` (the GPU socket), `gpu_cuda.cpp` (cubins and launches),
-`gpu_opencl.cpp` (the OpenCL plug, over `include/gpap/opencl_launch.hpp`), `runtime.cpp`
-(errors, the backend choice, the build id). `kernels/helpers.py` holds
+`gpu_cuda.cpp` and `gpu_opencl.cpp` (the CUDA and OpenCL plugs of `include/gpap/gpu_api.hpp`),
+`runtime.cpp` (errors, the backend choice, the build id). `kernels/helpers.py` holds
 the support kernels in Triton, so the toolchain stays nvcc-free; `tools/build_kernels.py` is the
 AOT compiler; `kernels/bcp.cl` is the OpenCL C source the OpenCL plug compiles.
 
 Examples: [`examples/sample.cpp`](examples/sample.cpp) (`gpap::Sampler`),
 [`examples/assumptions.cpp`](examples/assumptions.cpp) (`gpap::AssumptionChecker`),
 [`examples/probe.cpp`](examples/probe.cpp) (`gpap::Prober`),
-[`examples/c_api.c`](examples/c_api.c) (plain C, the raw ABI),
-[`examples/host_plug.cpp`](examples/host_plug.cpp) (a host's own `gpap::Gpu`), and the Python
-ones in
+[`examples/c_api.c`](examples/c_api.c) (plain C, the raw ABI), and the Python ones in
 [`../examples/`](../examples/). `gpap.engine._core` binds the same ABI with `ctypes`, taking the
 library from `$GPAP_LIB`, then `$GPAP_BUILD_DIR` (what `scripts/build_core.sh` builds into),
 then `<repo>/build/`, then `<repo>/cpp/build/`, then the copy installed beside the package.
