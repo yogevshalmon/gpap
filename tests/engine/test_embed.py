@@ -22,6 +22,8 @@ def _run(args, **kw):
 
 
 def test_a_host_embeds_libgpap_without_cuda(tmp_path):
+    """A host's CMake builds libgpap static without CUDA, keeps its own build type, builds no
+    example, and its program runs with OpenCL as the default and `GPAP_BACKEND=cuda` refused."""
     if not shutil.which("cmake"):
         pytest.skip("needs cmake")
     build = tmp_path / "build"
