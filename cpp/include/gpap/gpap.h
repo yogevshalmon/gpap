@@ -171,11 +171,11 @@ gpap_status gpap_engine_add_clauses(gpap_engine *e, const int32_t *flat_lits,
                                     const int32_t *clause_lens, int32_t n);
 
 /* The GPU backend. The engine reaches the device through one interface (gpap/gpu_api.hpp) with
- * a plug per GPU library: "cuda" (the default, the reference and the fast path) and "opencl"
- * (the fixpoint kernels and the support kernels in OpenCL C: no trajectory, so no sampling, and
- * no `_dev` pointers — docs/OPENCL.md). $GPAP_BACKEND chooses when an engine is created, so one
- * process can hold engines on both. Under "opencl" the `device` option indexes the OpenCL
- * devices, GPUs first. */
+ * a plug per GPU library: "cuda" (the reference and the fast path, and the default but in a build
+ * with GPAP_WITH_CUDA=OFF, which has "opencl" only) and "opencl" (the fixpoint kernels and the
+ * support kernels in OpenCL C: no trajectory, so no sampling, and no `_dev` pointers —
+ * docs/OPENCL.md). $GPAP_BACKEND chooses when an engine is created, so one process can hold
+ * engines on both. Under "opencl" the `device` option indexes the OpenCL devices, GPUs first. */
 const char *gpap_backend(void);    /* what a new engine would get; NULL (and an error) if
                                     * $GPAP_BACKEND names no backend */
 const char *gpap_engine_backend(const gpap_engine *e);   /* or a host plug's own name
