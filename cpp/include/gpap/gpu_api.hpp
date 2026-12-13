@@ -79,7 +79,9 @@ struct GpuMemory {
  *     returns a gpap_status and sets the message with gpap::set_error (below), which
  *     gpap_last_error() then returns.
  *   * Every operation takes effect in call order (run, below), whatever the host's queue does.
- * The engine owns its plug and destroys it after freeing every buffer it allocated. */
+ * The engine owns its plug and destroys it after freeing every buffer it allocated. A host plug
+ * compiles in this class, GpuArg and GpuMemory, so any change to them moves the soname, even a
+ * virtual added last with a default (cpp/CMakeLists.txt). */
 class Gpu {
   public:
     virtual ~Gpu() = default;

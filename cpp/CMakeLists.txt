@@ -22,7 +22,13 @@ cmake_minimum_required(VERSION 3.18)
 # 0.5.0 / SOVERSION 2 — the ABI break: gpap_engine_apply, _clean and _dev read the decision
 # matrix as int32, as every other literal input (issue 47). An old binary that only relinks
 # would pass int64 entries, which the library reads as two int32 entries each: wrong literals,
-# in the wrong rows, and no error. The entry points added since 0.4.0 (CHANGELOG) ship with it.
+# in the wrong rows, and no error. The entry points added since 0.4.0 (CHANGELOG) ship with it,
+# and so does the GPU socket a host plug compiles in: gpap::Gpu, GpuArg and GpuMemory
+# (gpu_api.hpp), the launch rules (opencl_launch.hpp) and the kernels (bcp.cl, which such a plug
+# compiles from its own copy). The socket has no additive change: a virtual added to gpap::Gpu,
+# even last and with a default, is a slot an older plug's vtable lacks, and any other change but
+# a kernel's speed is a layout, a launch or a kernel the plug kept from its release. So every
+# such change moves the soname too, and a host plug is built against the release it runs with.
 project(gpap VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)

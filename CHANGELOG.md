@@ -4,7 +4,7 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The C library
 follows the rule in [CONTRIBUTING.md](CONTRIBUTING.md): an ABI break moves its soname, an additive
-change does not.
+change to its C ABI does not.
 
 ## Unreleased
 
@@ -249,17 +249,17 @@ change does not.
   builds it static. Only a top-level GPAP builds its examples and test drivers by default, sets a
   default build type and installs itself. The target is also `gpap::gpap`. `cpp/examples/embed/`
   is such a host.
-- A host can bring its own GPU plug. The GPU socket moved from `cpp/src/gpu_api.hpp` to the
-  public `<gpap/gpu_api.hpp>`, which states the plug contract: `gpap::engine_create_on` creates an
-  engine on a `gpap::Gpu` the host opened (its memory is the host's to count: it is on no ledger
-  of GPAP's, so no memory limit applies and it does not see other engines, and it keeps the
-  reserve unless the plug reports a `GRANT`), `gpap::open_gpu` opens GPAP's own plug and
-  `gpap::set_error` sets a plug's message. `Gpu::resident_warps()` (default 0) and
-  `Gpu::kernel_timeout()` (default true) answer what the engine asked GPAP's driver table, which
-  stays internal; a host plug's stated clock is checked as GPAP's own. The OpenCL launch rules,
-  the kernel list included, moved into the public `<gpap/opencl_launch.hpp>`, shared by GPAP's
-  OpenCL plug and host plugs; a host plug that compiles `bcp.cl` as it is runs one piece and no
-  clock. `cpp/examples/host_plug.cpp` is such a plug. Additive: same soname.
+- A host can bring its own GPU plug. The GPU socket moved from `cpp/src/gpu_api.hpp` to the public
+  `<gpap/gpu_api.hpp>`, which states the plug contract: `gpap::engine_create_on` creates an engine
+  on a `gpap::Gpu` the host opened (its memory is the host's to count: on no ledger of GPAP's, it
+  has no memory limit and sees no other engine, and it keeps the reserve unless the plug reports a
+  `GRANT`), `gpap::open_gpu` opens GPAP's own plug and `gpap::set_error` sets a plug's message.
+  `Gpu::resident_warps()` (default 0) and `Gpu::kernel_timeout()` (default true) answer what the
+  engine asks GPAP's internal driver table; a host plug's stated clock is checked as GPAP's own. The
+  OpenCL launch rules, the kernel list included, moved into the public `<gpap/opencl_launch.hpp>`,
+  shared by GPAP's OpenCL plug and host plugs; a host plug that compiles `bcp.cl` as it is runs one
+  piece and no clock. `cpp/examples/host_plug.cpp` is such a plug. The socket is part of soname 2,
+  and any change to it moves the soname: build a host plug against the release it runs with.
 
 ### Evaluation
 - `eval/colab/colab_supervisor.py` drives the VM through `colab ssh` and needs google-colab-cli

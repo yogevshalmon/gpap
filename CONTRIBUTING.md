@@ -32,10 +32,8 @@ Optional tools build from pinned sources: `scripts/build_abc.sh` (the ABC circui
 cpp/                     the engine: libgpap, a C ABI and a header-only C++ wrapper
   include/gpap/gpap.h    the C ABI: formula, engine, selections, readout, counters, sizing
   include/gpap/gpap.hpp  the C++ wrapper: Sampler / AssumptionChecker over Formula / Engine
-  include/gpap/gpu_api.hpp  the GPU socket: every device operation, one plug per GPU library
-                         (src/gpu_cuda.cpp, src/gpu_opencl.cpp, or a host's own)
-  include/gpap/opencl_launch.hpp  the OpenCL launch rules: kernel list, launch shapes and
-                         parameter block, shared by the OpenCL plug and a host's own
+  include/gpap/gpu_api.hpp  the GPU socket: one plug per GPU library (src/gpu_cuda.cpp,
+                         src/gpu_opencl.cpp) or a host's; opencl_launch.hpp: OpenCL's launch rules
   src/                   formula builder, engine state, readout, batch sizing and kernel
                          dispatch, the sampling loop, probing, batched checking
   kernels/bcp.py         the BCP kernels, in Triton (the reference)
@@ -106,7 +104,9 @@ Each kind of fact has one home; everything else links to it.
 The engine:
 - On every options struct, `{0}` and a NULL pointer mean the same thing: each field's zero is its
   default, and a field whose useful default is "on" is named for the opt-out (`same_var`).
-- An ABI break moves the soname (`cpp/CMakeLists.txt`); an additive change does not.
+- An ABI break moves the soname (`cpp/CMakeLists.txt`); an additive change to the C ABI does not.
+  A host plug compiles in `gpap::Gpu`, `GpuArg`, `GpuMemory`, `opencl_launch.hpp` and `bcp.cl`, so
+  any change to them but a kernel's speed moves the soname, a virtual added last with a default too.
 - Key any cache of results on `gpap_build_id()`, never on `gpap_version()`.
 - A kernel binary the kernel cannot tell apart is not shipped: `build_kernels.vscan_is_read` and
   `engine.cpp::traj_key` are one rule (`tests/engine/test_kernel_table.py`). Kernel binaries embed

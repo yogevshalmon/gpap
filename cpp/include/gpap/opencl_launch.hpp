@@ -17,8 +17,8 @@
  * A HOST PLUG can keep it simple: compile bcp.cl as it is (it defaults to one piece and no
  * clock), keep Gpu::alloc_rows' default (every row buffer one buffer), state no clock, and
  * answer has_kernel by kernel_available. Then every row buffer is one argument, and
- * param_block's short form fills its slots. A plug built against this header follows a change
- * to any of these. */
+ * param_block's short form fills its slots. A host plug compiles all of this in, so any change
+ * here moves the soname (cpp/CMakeLists.txt). */
 #ifndef GPAP_OPENCL_LAUNCH_HPP
 #define GPAP_OPENCL_LAUNCH_HPP
 
