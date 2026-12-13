@@ -52,8 +52,9 @@ and it keeps the reserve (`GPAP_MEM_RESERVE`) unless its plug reports a `GRANT`.
 `build_kernels.py` targets the local GPU; `--arch 89` cross-compiles (no GPU needed). Rerun it
 whenever a kernel changes — the only step that regenerates GPU code.
 
-The library is 0.5.0 / SOVERSION 2: an ABI break moves the soname, an additive change does not
-(the head of `cpp/CMakeLists.txt` says what each version changed).
+The library is 0.5.0 / SOVERSION 2: an ABI break moves the soname, as does any change to the GPU
+socket a host plug compiles in, and an additive change to the C ABI does not (the head of
+`cpp/CMakeLists.txt` says what each version changed).
 
 ## Backends
 
