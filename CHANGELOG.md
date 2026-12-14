@@ -226,7 +226,8 @@ change to its C ABI does not.
   `gpap::device_count`, `gpap::device_info`) describe a device without an engine.
 - The build asks the driver for the GPU's architecture (`cpp/tools/cuda_device.py`); Triton's
   own query needs torch. The Docker tool image installs no torch; the artifact image gets it
-  from its lock, for the compared samplers.
+  from its lock, for the compared samplers. `.[build]` pins triton 3.6.0, the one both images
+  install: triton 3.9 crashes a process where PoCL runs ([docs/OPENCL.md](docs/OPENCL.md)).
 - Fixed: `scripts/build_core.sh --install` puts only the new library in `gpap/lib/`, in place of
   the old one. An older library's files, left there or in a reused build directory, shipped in a
   wheel beside the new ones (issue 111).

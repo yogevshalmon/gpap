@@ -32,8 +32,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Build-time only: AOT-compiles the kernels into libgpap (>=3.2 for tl.gather).
-build = ["triton>=3.2"]
+# Build-time only: AOT-compiles the kernels into libgpap. The triton CI, the Docker image and the
+# artifact lock build with (tests/repo/test_triton_pin.py): a newer one is untested, and 3.9
+# crashes a process where PoCL runs once imported there (docs/OPENCL.md).
+build = ["triton==3.6.0"]
 # python-sat is for eval/ and tests, not the library. `.dev0` lets pip pick its pre-release
 # wheels on recent CPython; the upper bound pins the eval's UNSAT verdicts (rival_common.py).
 solver = ["python-sat>=0.1.8.dev0,<1.10"]
