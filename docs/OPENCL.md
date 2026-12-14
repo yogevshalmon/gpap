@@ -81,10 +81,9 @@ libgpap needs no OpenCL at build time. At run time it opens the system's ICD loa
   (`ocl-icd-libopencl1` on Debian and Ubuntu) and check that `clinfo -l` lists the card.
 - **WSL2, NVIDIA GPU.** The driver exposes CUDA but not OpenCL. PoCL's CUDA driver runs OpenCL
   kernels through CUDA: `scripts/setup_opencl.sh cuda` installs it without root, with NVIDIA's
-  `libdevice` bitcode from the triton wheel and a loader directory that holds PoCL alone, since a
-  second driver with its own LLVM in the process (Oclgrind is one) makes PoCL's compiler abort on
-  every kernel. Use it for correctness, from one thread: its compiler is not NVIDIA's, so take rates
-  on native Linux, and engines in several threads at once can abort or hang PoCL
+  `libdevice` bitcode from the triton wheel and a loader directory that holds PoCL alone (below).
+  Use it for correctness, from one thread: its compiler is not NVIDIA's, so take rates on native
+  Linux, and engines in several threads at once can abort or hang PoCL
   ([issue 78](https://github.com/yogevshalmon/gpap/issues/78)).
 - **Any machine, no GPU.** `scripts/setup_opencl.sh cpu` installs PoCL 7.2's CPU driver from
   conda-forge. It runs the kernels on the processor, which is how CI executes them. Not PoCL
@@ -93,7 +92,9 @@ libgpap needs no OpenCL at build time. At run time it opens the system's ICD loa
   LLVM ([OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §15, §16).
 
 After either script: `source <(scripts/setup_opencl.sh env)`. With both installed it prints the
-GPU runtime; `env cpu` and `env cuda` choose one.
+GPU runtime; `env cpu` and `env cuda` choose one. PoCL shares its process with no other LLVM: a
+second driver with one (Oclgrind) makes its compiler abort on every kernel, and a triton newer
+than the build's 3.6.0 crashes the process when imported after PoCL starts (3.9 does).
 
 The Docker image does not run this backend yet ([DOCKER.md](DOCKER.md), What you need).
 
