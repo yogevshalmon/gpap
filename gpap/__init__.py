@@ -5,7 +5,7 @@ assignments, with fused trajectory kernels. The flagship application is `gpap.sa
 guaranteed-valid SAT solution sampling. `gpap.circuits` converts sequential and combinational
 circuits into unrolled projected-sampling CNFs.
 """
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 # THE tier-0 contract (docs/PYTHON_API.md: `__all__` is the supported API).
 __all__ = ["sample", "sample_clauses", "sample_circuit", "set_mem_limit", "set_mem_reserve",
