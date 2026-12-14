@@ -6,7 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 follows the rule in [CONTRIBUTING.md](CONTRIBUTING.md): an ABI break moves its soname, an additive
 change to its C ABI does not.
 
-## Unreleased
+## 0.5.0 — 2026-12-14
+
+libgpap 0.5.0 moves the soname to 2: rebuild C and C++ callers against it. gpap no longer
+depends on torch. New: a memory limit, a job queue for probe sweeps and flags-only checks, the
+width-1 failed-literal fixpoint and vivification in the core, and embedding in a host's build.
 
 ### Engine
 - ABI break, soname 2 (libgpap 0.5.0): entry point 1's decision matrix is int32, as every other
@@ -71,7 +75,7 @@ change to its C ABI does not.
   passes and folds. On OpenCL it folds on the queue's rows too (the `rebase` kernel is in
   `bcp.cl`), three times as fast as in chunks there
   ([docs/findings/FIXPOINT_FINDINGS.md](docs/findings/FIXPOINT_FINDINGS.md) §9), and marks and
-  keeps states as below (§10). Additive ABI, same soname.
+  keeps states as below (§10).
 - The fixpoint's probes mark and keep states (a new probe kernel): a literal that was true
   in a state which did not conflict is not probed again at that root, and in a pass a row sets
   the next literal on the state it already has, where each call's own test launch shows that
@@ -101,15 +105,14 @@ change to its C ABI does not.
   (like `chunk` of `gpap_check_sets`) is the rows of state a launch uses. After a queued call
   the engine is as after `gpap_engine_reset` to the queue's rows, so a readout reads the
   baseline rather than the last chunk.
-- Additive ABI, same soname: `gpap_engine_queue_stats` (launches, sets and the kernel the queue
+- New in the ABI: `gpap_engine_queue_stats` (launches, sets and the kernel the queue
   ran); in Python, `Engine.queue_stats()` and `queue_mode()`.
 - `gpap_engine_add_clauses` adds clauses to a live engine instead of building a new one (issue
   65): the engine then answers as one built on all its clauses would, every assumed unit still
   assumed, and old clauses keep their indices. One upload of the grown formula per call, so it
   takes clauses in batches. The rows go, and a sampler made on the engine before refuses to run;
   a refused add changes nothing, and one that fails later keeps the old formula whole. C++
-  `Engine::add_clauses` and `Prober::add_clauses`; Python `LiteralProbe.add_clauses`. Additive
-  ABI, same soname.
+  `Engine::add_clauses` and `Prober::add_clauses`; Python `LiteralProbe.add_clauses`.
 - Mining keeps one probe engine for every width, adding a width's clauses to it in place of a
   rebuild. A device error in stage 2 of a sampling run, outside its sweeps, keeps stage 1's
   clauses, tested and reported, with the error in the `mined` record's `stage2_error`; and
@@ -124,8 +127,7 @@ change to its C ABI does not.
   chunked path: `GPAP_QUEUE=0` and `GPAP_CLEAN=0` refuse it. C++ `Engine::vivify`, Python
   `BCPEngine.vivify`, and an example, `gpap_vivify`. Which rule to choose and what the formula
   should hold, measured against CaDiCaL's own vivification on one core:
-  [docs/findings/VIVIFY_FINDINGS.md](docs/findings/VIVIFY_FINDINGS.md) §9. An addition to the
-  ABI, same soname.
+  [docs/findings/VIVIFY_FINDINGS.md](docs/findings/VIVIFY_FINDINGS.md) §9.
 
 ### Memory
 - A memory limit: the most GPU memory GPAP's engines hold on a device, summed over engines
@@ -151,12 +153,11 @@ change to its C ABI does not.
   reads 0) rather than with rows whose buffers were freed; the next reset that fits takes rows
   again.
 - `gpap_engine_trim` (Python `.trim()`) gives an idle engine's rows back and keeps its formula.
-  Under a limit, a sampling run trims its sampler before mining, so mining fits beside it
-  (issue 76).
+  A sampling run trims its sampler before every mining call, so mining sizes from the formula
+  and the card rather than from what the warmup rows leave (issue 76).
 - The GPU interface reports memory in one call, `Gpu::memory`, which says whether free memory
   is measured (CUDA), the device's total (OpenCL) or a host's exact grant.
-- Additive ABI, same soname: the functions above, `gpap_bound`, `gpap_limit_source` and
-  `gpap_mem_kind`.
+- New in the ABI: the functions above, `gpap_bound`, `gpap_limit_source` and `gpap_mem_kind`.
 - The job queue takes off the budget what a call's own launches can allocate, for its sets and
   its widest set, not a fixed worst case of about 70 MB, so a tight limit or a small grant keeps
   it (issue 72).
@@ -170,9 +171,6 @@ change to its C ABI does not.
 - On OpenCL, which cannot measure free memory, the default share of the device's total is taken
   after what GPAP's other engines hold there, as CUDA's measured free memory already is: a second
   engine beside a big one sizes to what is left instead of planning on the whole device.
-- A sampling run gives the sampler's rows back before every mining call, with no limit too, so
-  mining sizes from the formula and the card rather than from what the warmup rows leave
-  (issue 76).
 - C++: `gpap::reset_peak` and `gpap::parse_mem_limit`, the C ABI's last two memory functions.
 - Changed (issue 59): without a limit, the batch is sized from all free memory less a memory
   reserve, 1 GiB by default, instead of 0.80 · (free − 800 MB); every bound now counts what a
@@ -185,8 +183,8 @@ change to its C ABI does not.
   `mem_reserve` report it. Under a limit on CUDA the limit is no longer cut to 80% of free
   memory. OpenCL keeps its share of the total, less the reserve.
 - Changed: on CUDA an allocation that would leave less than half the reserve free fails with
-  `GPAP_ERR_MEMORY` (the sizing keeps all of it), so a pinned batch past the card fails instead of paging to host memory,
-  which WSL2 did silently.
+  `GPAP_ERR_MEMORY` (the sizing keeps all of it), so a pinned batch past the card fails instead
+  of paging to host memory, which WSL2 did silently.
 - Changed: the batch cap is 64 rows per warp the card keeps resident, instead of 262,144 on
   every card (82k on a T4, 178k on a 12 GB laptop card, 442k on an A100; §8 of the same
   findings); 262,144 where the warps are unknown (OpenCL). `--k-cap auto` now differs per card.
@@ -200,7 +198,7 @@ change to its C ABI does not.
   `gpap::mem_available`, `_core.mem_available`, `calibrate.gpu_mem_available`. A caller that
   still passes 0.80 gets four fifths of the new budget, not the engine's. The rival harness
   takes the engine's budget.
-- Additive ABI, same soname: `gpap_set_mem_reserve`, `gpap_mem_reserve`; `gpap::Memory` gains
+- New in the ABI: `gpap_set_mem_reserve`, `gpap_mem_reserve`; `gpap::Memory` gains
   `reserve`. The changed meanings above (`gpap_sampler_set_k`, `gpap_sampler_k`,
   `gpap_mem_available`'s fraction, `gpap_default_k_cap`) keep every signature; a caller that
   relied on the old ones needs the changes listed there.
@@ -222,7 +220,7 @@ change to its C ABI does not.
   `_core.Engine.apply_dev` binding.
 - `import gpap` no longer sets `PYTORCH_CUDA_ALLOC_CONF`. `kernel_available()` asks whether
   Triton compiles a kernel ahead of time, as the build does, instead of launching one.
-- Additive ABI, same soname: `gpap_device_count` and `gpap_device_info_get` (C++
+- New in the ABI: `gpap_device_count` and `gpap_device_info_get` (C++
   `gpap::device_count`, `gpap::device_info`) describe a device without an engine.
 - The build asks the driver for the GPU's architecture (`cpp/tools/cuda_device.py`); Triton's
   own query needs torch. The Docker tool image installs no torch; the artifact image gets it
