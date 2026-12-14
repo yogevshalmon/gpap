@@ -77,7 +77,7 @@ finish_cuda() {
         local py src
         py="$(triton_python)" || {
             echo "error: no python with triton found (PoCL's CUDA driver needs triton's" >&2
-            echo "       libdevice.10.bc). pip install triton, or set PYTHON=/path/to/python" >&2
+            echo "       libdevice.10.bc). pip install -e '.[build]', or set PYTHON=/path/to/python" >&2
             exit 1
         }
         src="$("$py" -c 'import os, triton; print(os.path.join(os.path.dirname(triton.__file__), "backends", "nvidia", "lib", "libdevice.10.bc"))')"

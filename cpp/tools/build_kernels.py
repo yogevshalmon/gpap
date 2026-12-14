@@ -65,7 +65,7 @@ def _require_triton_gather():
     if not hasattr(triton.language, "gather"):
         raise SystemExit(
             f"error: triton {triton.__version__} has no tl.gather; the WAVE kernels need >= 3.2.\n"
-            f"       pip install -U 'triton>=3.2'")
+            "       pip install -e '.[build]', the triton gpap pins")
 
 
 def vscan_is_read(wave: int, soft: int) -> bool:

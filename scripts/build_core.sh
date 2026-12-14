@@ -37,7 +37,7 @@ if [[ -z "$PYTHON" ]]; then
 fi
 if [[ -z "$PYTHON" ]]; then
     echo "error: no python with triton found (needed to compile the kernels)." >&2
-    echo "       pip install triton, or set PYTHON=/path/to/python" >&2
+    echo "       pip install -e '.[build]', or set PYTHON=/path/to/python" >&2
     exit 1
 fi
 
