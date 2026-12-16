@@ -39,18 +39,22 @@ def test_unsat_units_conflict_every_row():
 
 # ---------------------------------------------------------------- the trajectory kernel
 
+@pytest.mark.parametrize("shift", [0, 32])
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-def test_check_sound_agrees_with_an_independent_recount(mode):
+def test_check_sound_agrees_with_an_independent_recount(monkeypatch, mode, shift):
     """`check_sound` counts the same unsound rows as a host recount from `sat_rows`, over a mix
-    of conflicted and surviving rows.
+    of conflicted and surviving rows, on the formula's own split and on the int64 word.
 
     Expecting every conflicted row to be unsound would be wrong: a row can conflict by forcing
     both polarities of a literal without emptying any clause, which is how most conflicts show
-    up on the scalar kernel."""
+    up on the scalar kernel. Under WAVE a long clause can be emptied, its count field 0, and the
+    fixture must hold such a row there: a count mask that took the sum field in too would then
+    miss it."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(11)
     nv, nc, K = 40, 90, 256
     clauses = random_cnf(rng, nv, nc, kmin=2)          # kmin=2 -> exercise the binary pair path
-    core = _core.Engine(_core.Formula.from_clauses(nv, clauses), mode=mode)
+    core = _core.Engine(_core.Formula.from_clauses(nv, clauses), mode=mode, force_shift=shift)
     core.reset(K)
     # Wide random assumptions: plenty of rows conflict, a few survive.
     dec = np.array([[2 * v + rng.randint(0, 1) for v in rng.sample(range(nv), 12)]
@@ -63,6 +67,9 @@ def test_check_sound_agrees_with_an_independent_recount(mode):
     core.selection_set(core.SCRATCH_SLOT, rows)
     assert core.check_sound(core.SCRATCH_SLOT) == want
     assert want > 0, "this fixture must actually contain unsound rows, or it proves nothing"
+    if mode == "wave":
+        counts = core.packed_rows(rows) & ((1 << core.shift) - 1)
+        assert (counts == 0).any(), "no row emptied a long clause: the packed half is untested"
 
 
 @pytest.mark.gpu
@@ -391,8 +398,8 @@ def test_an_order_entry_past_num_vars_is_refused_on_the_host_face():
 def test_readout_slicing_matches_an_unsliced_read():
     """`var_bits` and `assignment_rows` read in slices so the host buffer stays under
     `kReadoutSliceBytes` (256 MB, cpp/src/engine.cpp). Slicing only engages when
-    rows > 256MB/cols, so this uses a wide, nearly free formula (which also takes the 8|24
-    split)."""
+    rows > 256MB/cols, so this uses a wide, nearly free formula (which also takes a 14-bit
+    count field)."""
     nv = 100_000                                  # 2N = 200,000 -> wide split, small slice step
     clauses = [[v, -(v + 1)] for v in range(1, 400)]
     core = _core.Engine(_core.Formula.from_clauses(nv, clauses))

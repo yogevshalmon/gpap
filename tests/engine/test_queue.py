@@ -996,6 +996,29 @@ def test_a_slice_resumes_and_a_far_budget_waits(monkeypatch):
     assert eng.queue_stats() == (5, 5)
 
 
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+@pytest.mark.parametrize("shift", [0, 32])
+def test_the_builds_that_stop_answer_as_the_plain_builds(monkeypatch, shift, mode):
+    """A launch with a deadline runs the queued kernels built to stop (bcp.py, _claim), one with
+    none the plain builds. Under a deadline the call never nears, the builds that stop probe
+    every tuple with the plain builds' answers, with either kernel, on the formula's own split
+    and on the int64 word, whose stopping builds no other test runs."""
+    _stopping(monkeypatch)
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
+    rng = random.Random(23)
+    nv = 60
+    f = _core.Formula.from_clauses(nv, random_cnf(rng, nv, 240, kmin=3, kmax=4))
+    eng = _engine(monkeypatch, f, True, mode=mode, force_shift=shift)
+    t = _tuples(rng, nv, 3000, 2)
+
+    def sweep(**kw):
+        with eng.probe_tuples(t, batch=64, **kw) as s:
+            return sorted(map(tuple, s.conflicts().tolist())), int(s.stats.probed)
+    plain = _or_skip_without_a_clock(eng, sweep)
+    assert plain[1] == len(t) and len(plain[0]) > 0, "no tuple conflicted: this proves little"
+    assert sweep(seconds=1000.0) == plain
+
+
 def test_a_budget_too_large_for_the_clock_is_no_deadline(monkeypatch):
     """A budget whose deadline in device ticks would pass 64 bits maps to one the clock never
     reaches: every set runs, in one launch, with the answers."""

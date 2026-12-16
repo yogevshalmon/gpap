@@ -73,17 +73,20 @@ def _kept(lits, off, keep):
     return [lits[off[i]:off[i + 1]][keep[off[i]:off[i + 1]]].tolist() for i in range(len(off) - 1)]
 
 
+@pytest.mark.parametrize("shift", [0, 32])
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("seed", [0, 1, 2])
-def test_vivify_flags_are_the_walks(seed, mode):
+def test_vivify_flags_are_the_walks(monkeypatch, seed, mode, shift):
     """Proves the flags are the walk's, computed with the reference BCP, and `tests` its count,
-    one per literal tested, at every window and in both modes: a window's shared base is no test,
-    and a base that conflicts counts a test for each literal it removes."""
+    one per literal tested, at every window and in both modes, on the formula's own split and on
+    the int64 word: a window's shared base is no test, and a base that conflicts counts a test
+    for each literal it removes."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(seed)
     nv = 40
     formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
     clauses = implied_clauses(rng, formula, nv, 300)
-    engine = _core.Engine(_core.Formula.from_clauses(nv, formula), mode=mode)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula), mode=mode, force_shift=shift)
     lits, off = _flat(clauses)
     ref = [ref_walk(formula, c) for c in clauses]
     want = [w for w, _ in ref]
