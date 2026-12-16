@@ -203,16 +203,34 @@ def test_an_add_on_a_formula_that_already_conflicts_stays_conflicted():
 
 
 def test_a_clause_the_split_cannot_hold_is_refused():
-    """The split never changes with an add (N does not): on an engine pinned to the 8|24 split,
-    a clause longer than its 255 literals is GPAP_ERR_ENVELOPE, and nothing changes."""
+    """The split never changes with an add (N does not): on an engine pinned to an 8-bit count
+    field, a clause longer than its 255 literals is GPAP_ERR_ENVELOPE, and nothing changes."""
     rng = random.Random(8)
     nv = 400
     f0 = _planted(rng, nv, 300, [2, 3], _model(rng, nv))
     a = _engine(nv, f0, force_shift=8)
     a.reset(4)
-    with pytest.raises(_core.EnvelopeError, match="packed split"):
+    with pytest.raises(_core.EnvelopeError, match="packed word"):
         a.add_clauses([list(range(1, 301))])
     assert (a.K, a.num_clauses, a.shift) == (4, len(f0), 8)
+
+
+def test_an_add_never_moves_the_split(monkeypatch):
+    """The split is the variable count's (gpap_packed_shift), so a long clause added later
+    finds the count field the engine was created with: 400 variables leave 22 bits, and the
+    300-literal clause the 8-bit pin above refuses fits with no pin. The engine then answers as
+    one built on the whole formula, and it did not change its split for the add."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
+    rng = random.Random(9)
+    nv = 400
+    model = _model(rng, nv)
+    f0 = _planted(rng, nv, 300, [2, 3], model)
+    long_clause = [v if model[v] else -v for v in range(1, 301)]     # true under the model
+    a = _engine(nv, f0)
+    assert a.shift == 22
+    a.add_clauses([long_clause])
+    assert (a.shift, a.num_clauses) == (22, len(f0) + 1)
+    _assert_same(a, _engine(nv, f0 + [long_clause]), _sets(rng, nv, 64))
 
 
 def test_dispatch_after_an_add_is_a_fresh_engines():

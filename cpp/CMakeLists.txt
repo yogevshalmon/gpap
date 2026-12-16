@@ -29,7 +29,12 @@ cmake_minimum_required(VERSION 3.18)
 # even last and with a default, is a slot an older plug's vtable lacks, and any other change but
 # a kernel's speed is a layout, a launch or a kernel the plug kept from its release. So every
 # such change moves the soname too, and a host plug is built against the release it runs with.
-project(gpap VERSION 0.5.0 LANGUAGES C CXX)
+# 0.6.0 / SOVERSION 3 — the ABI break: the packed word's split follows from the formula
+# (issue 49), and gpap_packed_shift replaces gpap_packed_envelope. The GPU socket moves with
+# it: every kernel that reads a packed word takes the word's split as its last argument, the
+# keys name the word (.p32) where they named a split (.s16, .s8), and bcp.cl reads the split
+# from its parameter block.
+project(gpap VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -152,7 +157,7 @@ target_compile_definitions(gpap PRIVATE GPAP_VERSION_STR="${PROJECT_VERSION}"
 # dlopen, for the GPU libraries (both plugs open theirs at run time), and dladdr, so
 # gpap_build_id() can find and fingerprint the library's own file.
 target_link_libraries(gpap PRIVATE ${CMAKE_DL_LIBS})
-set_target_properties(gpap PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 2)
+set_target_properties(gpap PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 3)
 
 # ---------------------------------------------------------------- examples
 if(GPAP_BUILD_EXAMPLES)

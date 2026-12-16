@@ -1,7 +1,7 @@
 /* GPAP — GPU-parallel (partial) assignment propagation: the C ABI of the engine core.
  *
  * BCP over K independent assumption sets at once, with no clause scanning: negated occurrence
- * lists (CSR) plus one packed int32 word per (row, long clause) — low SHIFT bits count the
+ * lists (CSR) plus one packed word per (row, long clause) — low SHIFT bits count the
  * non-falsified literals, high bits hold the modular sum of the surviving literal indices, so
  * at count 1 the field is the forced literal (docs/ENGINE.md). Two entry points: (1) batched
  * assumption checking, gpap_engine_reset + gpap_engine_apply; (2) fused trajectory sampling,
@@ -27,7 +27,7 @@ typedef enum {
     GPAP_OK = 0,
     GPAP_ERR_ARG = 1,       /* bad argument */
     GPAP_ERR_CUDA = 2,      /* a GPU driver call failed, on either backend (gpap_last_error) */
-    GPAP_ERR_ENVELOPE = 3,  /* formula outside both packed splits */
+    GPAP_ERR_ENVELOPE = 3,  /* no packed split, or not the pinned one, holds the formula */
     GPAP_ERR_IO = 4,        /* file could not be read / parsed */
     GPAP_ERR_KERNEL = 5,    /* the backend has no kernel for the requested specialization */
     GPAP_ERR_MEMORY = 6     /* an allocation failed — device OR host; the message says which */
@@ -51,7 +51,7 @@ typedef struct {
     int32_t num_vars;
     int32_t num_clauses;      /* empty clauses excluded (see has_empty_clause) */
     int32_t max_clause_len;
-    int32_t shift;            /* packed field split: 16 (16|16) or 8 (8|24 "wide") */
+    int32_t shift;            /* the packed word's split (gpap_packed_shift), 0 for none */
     int32_t has_empty_clause; /* 1 => formula is trivially UNSAT */
     int64_t total_lits;
     /* num_clauses = units + num_bin + num_long; only LONG (length >= 3) clauses carry a packed
@@ -74,7 +74,7 @@ void gpap_formula_free(gpap_formula *f);
 
 /* Sign bit set on BINARY occurrence payloads, so a reader classifies an entry from the value it
  * already loaded. Unambiguous by construction: a long payload is a clause index <= INT32_MAX
- * (enforced at build), a binary payload a 2N index <= 0xFFFFFF. Mask with ~GPAP_OCC_BIN_TAG. */
+ * (enforced at build), a binary payload a 2N index, below 2^31. Mask with ~GPAP_OCC_BIN_TAG. */
 #define GPAP_OCC_BIN_TAG ((int32_t)0x80000000)
 
 /* Read-back of the built structures; NULL out pointers query sizes. Entries of occ[l] below
@@ -94,18 +94,24 @@ gpap_status gpap_formula_clauses(const gpap_formula *f, int32_t *lits_out, int64
  * 0-based variable indices, ascending. out=NULL queries the count; 0 = none declared. */
 gpap_status gpap_formula_support(const gpap_formula *f, int32_t *out, int32_t *count);
 
-/* Which packed split fits a formula shape, without building it: GPAP_OK + *shift_out, or
- * GPAP_ERR_ENVELOPE. Suite drivers use this to SKIP oversized instances. */
-gpap_status gpap_packed_envelope(int32_t num_vars, int32_t max_clause_len, int32_t *shift_out);
+/* The packed word's split for a formula shape, without building it: the count field's bits,
+ * 1..30, the int32 word's other bits holding the sum of literal indices; 0 where no split holds
+ * the formula, whose engine is then refused (GPAP_ERR_ENVELOPE). THE rule (cpp/src/formula.cpp):
+ * the sum field as wide as the value 2N needs and the count field the rest, so the split follows
+ * from the variable count alone and adding clauses never moves it. */
+int32_t gpap_packed_shift(int32_t num_vars, int32_t max_clause_len);
 
 /* ------------------------------------------------------------------ engine */
 
 /* Engine options. NULL and `{0}` are the same struct and both mean every default (device 0,
- * auto kernel, auto split): each field's zero is its default. */
+ * auto kernel, the formula's packed split): each field's zero is its default. */
 typedef struct {
     int device;             /* device ordinal (0): CUDA's, or the OpenCL list (see gpap_backend) */
     gpap_mode mode;         /* GPAP_MODE_AUTO (0) = pick per reset(K); pin a kernel only to A/B */
-    int32_t force_shift;    /* 0 = from the formula shape; 8 or 16 pins a split (A/B only) */
+    int32_t force_shift;    /* 0 = the formula's split (gpap_packed_shift). To A/B or test:
+                             * 1..30 pins a split, GPAP_ERR_ENVELOPE where it does not hold the
+                             * formula. $GPAP_SHIFT is the same pin for every engine that sets
+                             * none */
     int32_t vscan;          /* wave-kernel decision scan: 0 = default (on), 1 = on, -1 = off */
 } gpap_engine_options;
 
@@ -161,7 +167,7 @@ gpap_status gpap_engine_trim(gpap_engine *e);
  * of the new formula per call, however many clauses it adds, so add clauses in batches, not one
  * call per launch. n == 0 does nothing. Refused with nothing changed: GPAP_ERR_ARG for a bad
  * literal or length, or during a queued call; GPAP_ERR_ENVELOPE for a clause longer than the
- * engine's packed split holds. Failed later (GPAP_ERR_MEMORY when the new formula does not fit
+ * engine's packed word counts (the variable count fixed its split at create). Failed later (GPAP_ERR_MEMORY when the new formula does not fit
  * beside the old one, under a limit or, where free memory is measured, outside the memory reserve;
  * or a device error): the engine keeps its old formula, and its rows may be gone, as after
  * gpap_engine_trim. A sampler made after an add takes the engine's kernel as it finds it: where an

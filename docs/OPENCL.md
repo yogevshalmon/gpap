@@ -31,7 +31,7 @@ argument) numbers the OpenCL devices, GPUs first, and `gpap info` lists them.
 | batched assumption checking (`AssumptionChecker`, `gpap_check_sets`) | yes | yes |
 | probing and mining (`LiteralProbe`, `gpap_probe_*`, `gpap.mining`) | yes | yes |
 | selections and readouts (`gpap_select_complete`, `gpap_var_bits`, `gpap_check_sound`, …) | yes | yes |
-| the scalar propagate kernel, both packed splits | yes | yes |
+| the scalar propagate kernel, every packed split ([ENGINE.md](ENGINE.md) §2) | yes | yes |
 | the WAVE propagate kernel | yes | yes |
 | CLEAN mode | yes | yes |
 | the queue ([ENGINE.md](ENGINE.md) §6b), scalar and WAVE | yes | yes |

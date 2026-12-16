@@ -197,22 +197,30 @@ def test_scalar_and_wave_reach_the_same_fixpoint():
         np.testing.assert_array_equal(a, b)
 
 
-def test_the_wide_split_engages_past_the_16_bit_envelope():
-    """2N > 65535 must select the 8|24 split by itself, and literal indices far above 65535 must
-    still come back exact from the 24-bit sum field. An implication ladder x_i -> x_{i+1} over
-    40k variables makes every decision propagate a long prefix or suffix."""
+def test_the_sum_field_widens_with_the_variable_count(monkeypatch):
+    """2N > 65535 must take a 17-bit sum field by itself (a 15|17 split), and literal indices
+    far above 65535 must still come back exact from it. A ladder of LONG clauses, x_i & y ->
+    x_{i+1} over 40k variables, so every step is a packed word whose sum field names the next
+    literal: with y true, x_mid forces the whole suffix and ~x_mid the whole prefix. Fails if
+    the sum field is cut below 17 bits (a forced index past 65,535 comes back wrong)."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     nv = 40_000
-    clauses = [[-i, i + 1] for i in range(1, nv)]
-    eng = _core.Engine(_core.Formula.from_clauses(nv, clauses))
-    assert eng.shift == 8
+    y = nv
+    clauses = [[-i, -y, i + 1] for i in range(1, nv - 1)]
+    f = _core.Formula.from_clauses(nv, clauses)
+    assert f.info.num_long == len(clauses)
     mid = 20_000
-    dec = np.array([[lit_idx(mid)], [lit_idx(-mid)]], dtype=np.int32)
-    eng.reset(2)
-    eng.apply(dec)
-    _, conflict = eng.flags()
-    asg = eng.rows_assignment(np.arange(2, dtype=np.int32))
-    for k in range(2):
-        conf, want = ref_bcp(clauses, [int(dec[k, 0])])
-        assert bool(conflict[k]) == conf
-        if not conf:
+    dec = np.array([[lit_idx(y), lit_idx(mid)], [lit_idx(y), lit_idx(-mid)]], dtype=np.int32)
+    for mode in ("scalar", "wave"):
+        eng = _core.Engine(f, mode=mode)
+        assert eng.shift == 15
+        eng.reset(2)
+        eng.apply(dec)
+        _, conflict = eng.flags()
+        asg = eng.rows_assignment(np.arange(2, dtype=np.int32))
+        for k in range(2):
+            conf, want = ref_bcp(clauses, [int(x) for x in dec[k]])
+            assert bool(conflict[k]) == conf, mode
+            assert not conf and len(want) > mid // 2
+            assert assigned_set(asg[k]) == want, mode
             assert assigned_set(asg[k]) == want

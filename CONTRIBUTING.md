@@ -106,6 +106,8 @@ The engine:
 - An ABI break moves the soname (`cpp/CMakeLists.txt`), an additive C ABI change does not; any change
   but speed to what a host plug compiles in does (`gpu_api.hpp`, `opencl_launch.hpp`, `bcp.cl`).
 - Key any cache of results on `gpap_build_id()`, never on `gpap_version()`.
+- The packed split is one number, `gpap_packed_shift`, and a kernel reading a packed word takes
+  it as its last argument.
 - A kernel binary the kernel cannot tell apart is not shipped: `build_kernels.vscan_is_read` and
   `engine.cpp::traj_key` are one rule (`tests/engine/test_kernel_table.py`). Kernel binaries embed
   line info, so compare their executable sections, not their bytes.

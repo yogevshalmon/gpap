@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 follows the rule in [CONTRIBUTING.md](CONTRIBUTING.md): an ABI break moves its soname, an additive
 change to its C ABI does not.
 
+## Unreleased
+
+libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, against it.
+
+### Engine
+- ABI break, soname 3 (libgpap 0.6.0): the packed word's split follows from the formula
+  (issue 49). It is derived from the variable count and passed to the kernels at launch, where
+  two splits were compiled in, so a formula is refused only where its longest clause does not
+  fit the count field that leaves. `gpap_packed_shift` replaces `gpap_packed_envelope` (Python:
+  `packed_shift` for `packed_envelope` and `clauses_envelope`; C++: `packed_shift` for
+  `is_supported`; `BCPEngine(force_shift=)` for `force_wide=`); `force_shift` takes any split
+  that holds the formula, and `GPAP_SHIFT` pins one for every engine. A host plug updates its
+  launches: kernel keys name the word (`.p32`) and every kernel that reads one takes the split
+  last.
+
 ## 0.5.0 — 2026-12-14
 
 libgpap 0.5.0 moves the soname to 2: rebuild C and C++ callers against it. gpap no longer

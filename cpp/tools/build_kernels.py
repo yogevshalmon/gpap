@@ -34,8 +34,9 @@ import triton.backends                                           # noqa: E402
 
 # ---------------------------------------------------------------- specialization matrix
 
-# Field splits the engine supports (see gpap.engine.bcp_engine.PACKED_SPLITS).
-SHIFTS = (16, 8)
+# The packed word's layout (docs/ENGINE.md §2), a key tag and the word's pointer type: p32 is an
+# int32 word whose split is the kernels' SHIFT argument, so one binary serves every split.
+WORDS = (("p32", "*i32:16"),)
 # Wavefront lane width: 32 only, and a power of two (tl.arange enforces it). Both ways of
 # raising it measured out — over real warps and as ILP within one
 # (docs/findings/WAVE_SHUFFLE_FINDINGS.md).
@@ -81,22 +82,31 @@ def vscan_is_read(wave: int, soft: int) -> bool:
     return bool(wave and not soft)
 
 
+def _packed(ptrs, pst, *at):
+    """`ptrs` with the packed-word pointers (the state, and the baseline where a kernel takes
+    one) at positions `at` in the layout's word type."""
+    out = list(ptrs)
+    for i in at:
+        out[i] = pst
+    return out
+
+
 def kernel_specs():
     """(key, module, fn_name, signature, num_warps) for every kernel binary we ship."""
     out = []
-    for shift in SHIFTS:
+    for tag, pst in WORDS:
         for wave in (0, 1):
             # _bcp_fixpoint_kernel(... M, NW, B, TRAIL_CAP, SHIFT, WAVE, W)
-            out.append((f"fixpoint.s{shift}.w{wave}", "bcp", "_bcp_fixpoint_kernel",
-                        _FIX_PTRS + ["i32"] * 4 + [shift, wave, WAVE_W], 1))
+            out.append((f"fixpoint.{tag}.w{wave}", "bcp", "_bcp_fixpoint_kernel",
+                        _packed(_FIX_PTRS, pst, 0) + ["i32"] * 5 + [wave, WAVE_W], 1))
             for soft in (0, 1):
                 for vscan in ((0, 1) if vscan_is_read(wave, soft) else (0,)):
                     # _bcp_trajectory_kernel(... M, NW, P, NSUP, B, TRAIL_CAP, MAX_ROUNDS,
                     #                        seed, SOFT, SHIFT, WAVE, W, VSCAN)
-                    out.append((f"trajectory.s{shift}.w{wave}.v{vscan}.f{soft}", "bcp",
+                    out.append((f"trajectory.{tag}.w{wave}.v{vscan}.f{soft}", "bcp",
                                 "_bcp_trajectory_kernel",
-                                _TRAJ_PTRS + ["i32"] * 7 + ["i64"]
-                                + [soft, shift, wave, WAVE_W, vscan], 1))
+                                _packed(_TRAJ_PTRS, pst, 0) + ["i32"] * 7 + ["i64"]
+                                + [soft, "i32", wave, WAVE_W, vscan], 1))
     # ---- support kernels (BLOCK is the trailing constexpr) ----
     out += [
         ("bcast_rows", "helpers", "bcast_rows", [_PTR_I32, _PTR_I32, "i32", 1024], 4),
@@ -110,57 +120,58 @@ def kernel_specs():
         ("sum_i8_to", "helpers", "sum_i8_to", [_PTR_I8, "i32", _PTR_I32, 1024], 1),
         ("sum_i32_acc", "helpers", "sum_i32_acc", [_PTR_I32, "i32", _PTR_I64, 1024], 1),
     ]
-    for shift in SHIFTS:
+    for tag, pst in WORDS:
         # sound_rows(st, ab, rows, M, NW, pairs, n_pairs, bad, SHIFT, BLOCK)
-        out.append((f"sound_rows.s{shift}", "helpers", "sound_rows",
-                    [_PTR_I32, _PTR_I32, _PTR_I32, "i32", "i32", _PTR_I32, "i32", _PTR_I8,
-                     shift, 1024], 4))
-    for shift in SHIFTS:
+        out.append((f"sound_rows.{tag}", "helpers", "sound_rows",
+                    [pst, _PTR_I32, _PTR_I32, "i32", "i32", _PTR_I32, "i32", _PTR_I8,
+                     "i32", 1024], 4))
+    for tag, pst in WORDS:
         for wave in (0, 1):
             # _bcp_fixpoint_clean_kernel(... occ_cls, INIT, trail ... M, NW, B, TRAIL_CAP,
-            # SHIFT, WAVE, W) — CLEAN mode (docs/findings/CLEAN_MODE_FINDINGS.md). Appended last
-            # so the pre-existing blobs keep their order in the generated file.
-            out.append((f"fixpoint_clean.s{shift}.w{wave}", "bcp", "_bcp_fixpoint_clean_kernel",
-                        _FIX_CLEAN_PTRS + ["i32"] * 4 + [shift, wave, WAVE_W], 1))
-    for shift in SHIFTS:
+            # SHIFT, WAVE, W) — CLEAN mode (docs/findings/CLEAN_MODE_FINDINGS.md).
+            out.append((f"fixpoint_clean.{tag}.w{wave}", "bcp", "_bcp_fixpoint_clean_kernel",
+                        _packed(_FIX_CLEAN_PTRS, pst, 0, 8) + ["i32"] * 5
+                        + [wave, WAVE_W], 1))
+    for tag, pst in WORDS:
         for wave in (0, 1):
             # _bcp_queue_kernel(st, ab, dec, occ_off, occ_mid, occ_cls, init, ab_init, trail,
             # next, conf, impl, rowsum, M, NW, B, TRAIL_CAP, N_JOBS, SHIFT, WAVE, W, STOP) — the
             # job queue (docs/ENGINE.md), here for launches with no deadline (STOP 0; the
-            # queue_stop keys below are the ones that stop). Appended after everything else, for
-            # the same reason.
-            out.append((f"queue.s{shift}.w{wave}", "bcp", "_bcp_queue_kernel",
-                        _QUEUE_PTRS + ["i32"] * 5 + [shift, wave, WAVE_W, 0], 1))
+            # queue_stop keys below are the ones that stop).
+            out.append((f"queue.{tag}.w{wave}", "bcp", "_bcp_queue_kernel",
+                        _packed(_QUEUE_PTRS, pst, 0, 6) + ["i32"] * 6
+                        + [wave, WAVE_W, 0], 1))
     # _bcp_rebase_kernel(st, ab, trail, tail, occ_off, occ_mid, occ_cls, init, ab_init, M, NW, W)
-    # — a fold's rewrite of the queued rows (QueuedCall::fold). It reads no packed word's split,
-    # so one binary serves both shifts. Appended last, for the same reason.
-    out.append(("rebase", "bcp", "_bcp_rebase_kernel", [_PTR_I32] * 9 + ["i32"] * 2 + [WAVE_W], 1))
-    for shift in SHIFTS:
+    # — a fold's rewrite of the queued rows (QueuedCall::fold). It copies words and reads no
+    # split, so it takes no SHIFT.
+    for tag, pst in WORDS:
+        out.append((f"rebase.{tag}", "bcp", "_bcp_rebase_kernel",
+                    _packed([_PTR_I32] * 9, pst, 0, 7) + ["i32"] * 2 + [WAVE_W], 1))
+    for tag, pst in WORDS:
         for wave in (0, 1):
             # _bcp_probe_kernel(st, ab, lit, occ_off, occ_mid, occ_cls, init, ab_init, trail,
             # next, verdict, rowsum, mark, M, NW, TRAIL_CAP, N_JOBS, VER, KEEP_FROM, SHIFT, WAVE,
             # W, STOP) — the fixpoint's width-1 probes, with marks and kept states (QueuedCall::
-            # launch_probes), for launches with no deadline. Appended last, for the same reason.
-            out.append((f"probe.s{shift}.w{wave}", "bcp", "_bcp_probe_kernel",
-                        _PROBE_ARGS + [shift, wave, WAVE_W, 0], 1))
+            # launch_probes), for launches with no deadline.
+            out.append((f"probe.{tag}.w{wave}", "bcp", "_bcp_probe_kernel",
+                        _packed(_PROBE_ARGS, pst, 0, 6) + ["i32", wave, WAVE_W, 0], 1))
     # _bcp_clock_kernel(next, W) — a stamp of the device clock in a queued call's counter
-    # buffer, which the call maps its deadlines from (QueuedCall). Appended last, for the same
-    # reason.
+    # buffer, which the call maps its deadlines from (QueuedCall).
     out.append(("clock", "bcp", "_bcp_clock_kernel", [_PTR_I64, WAVE_W], 1))
     # The queue and probe kernels built to stop at their launch's deadline (STOP 1, bcp.py's
     # _claim), for launches that have one: QueuedCall::run_jobs picks these or the keys above
     # per launch, so a launch with no deadline runs the claim loop it had before (issue 99).
-    # Appended last, for the same reason.
-    for shift in SHIFTS:
+    for tag, pst in WORDS:
         for wave in (0, 1):
-            out.append((f"queue_stop.s{shift}.w{wave}", "bcp", "_bcp_queue_kernel",
-                        _QUEUE_PTRS + ["i32"] * 5 + [shift, wave, WAVE_W, 1], 1))
-    for shift in SHIFTS:
+            out.append((f"queue_stop.{tag}.w{wave}", "bcp", "_bcp_queue_kernel",
+                        _packed(_QUEUE_PTRS, pst, 0, 6) + ["i32"] * 6
+                        + [wave, WAVE_W, 1], 1))
+    for tag, pst in WORDS:
         for wave in (0, 1):
-            out.append((f"probe_stop.s{shift}.w{wave}", "bcp", "_bcp_probe_kernel",
-                        _PROBE_ARGS + [shift, wave, WAVE_W, 1], 1))
+            out.append((f"probe_stop.{tag}.w{wave}", "bcp", "_bcp_probe_kernel",
+                        _packed(_PROBE_ARGS, pst, 0, 6) + ["i32", wave, WAVE_W, 1], 1))
     # The vivify kernels, a clause a job (QueuedCall::launch_vivify), each built plain and to
-    # stop, as the queue kernel is. Appended last, for the same reason.
+    # stop, as the queue kernel is.
     #   _bcp_vivify_kernel(st, ab, dec, occ_off, occ_mid, occ_cls, init, ab_init, trail, next,
     #   keep, rowsum, M, NW, B, TRAIL_CAP, N_JOBS, SHIFT, WAVE, W, STOP) — the walk;
     #   _bcp_vivify_win_kernel(... the same ..., N_JOBS, WIN, ...) — the walk with a base shared
@@ -171,11 +182,11 @@ def kernel_specs():
                             ("vivify_win", "_bcp_vivify_win_kernel", 6),
                             ("vivify_prefix", "_bcp_vivify_prefix_kernel", 5)):
         for stop in (0, 1):
-            for shift in SHIFTS:
+            for tag, pst in WORDS:
                 for wave in (0, 1):
-                    out.append((f"{name}{'_stop' if stop else ''}.s{shift}.w{wave}", "bcp", fn,
-                                [_PTR_I32] * 10 + [_PTR_I8, _PTR_I64] + ["i32"] * n_i32
-                                + [shift, wave, WAVE_W, stop], 1))
+                    out.append((f"{name}{'_stop' if stop else ''}.{tag}.w{wave}", "bcp", fn,
+                                _packed([_PTR_I32] * 10, pst, 0, 6) + [_PTR_I8, _PTR_I64]
+                                + ["i32"] * (n_i32 + 1) + [wave, WAVE_W, stop], 1))
     return out
 
 
@@ -224,7 +235,7 @@ HEADER = """/* GENERATED by cpp/tools/build_kernels.py -- DO NOT EDIT.
 #include <stdint.h>
 
 typedef struct {
-    const char *key;          /* e.g. "trajectory.s16.w1.v1.f0" */
+    const char *key;          /* e.g. "trajectory.p32.w1.v1.f0" */
     const char *entry;        /* kernel symbol inside the cubin */
     const unsigned char *cubin;
     int32_t cubin_size;
