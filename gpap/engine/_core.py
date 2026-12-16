@@ -624,7 +624,7 @@ def _pool_arg(pool) -> tuple:
 
 def packed_shift(num_vars: int, max_clause_len: int) -> int:
     """The packed word's layout for a formula shape, as the library's rule picks it
-    (`gpap_packed_shift`): the count field's bits. 1..31 is an int32 word; 32 is the int64
+    (`gpap_packed_shift`): the count field's bits. 1..30 is an int32 word; 32 is the int64
     word, at twice the bytes a long clause."""
     return int(load().gpap_packed_shift(int(num_vars), int(max_clause_len)))
 

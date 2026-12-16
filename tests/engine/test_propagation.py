@@ -1,7 +1,7 @@
 """Entry point 1's answer: the BCP fixpoint each kernel reaches, against the pure-Python reference.
 
 A fixpoint is unique, so on a row that does not conflict the assigned-literal set must equal
-`tests/reference/bcp.py` exactly, for both propagate kernels and both packed splits. A conflicted
+`tests/reference/bcp.py` exactly, for both propagate kernels and every packed layout. A conflicted
 row's partial state is unspecified; only its conflict flag is compared.
 """
 import random
@@ -85,7 +85,7 @@ def test_a_clause_of_one_repeated_literal_is_fixed_at_the_root():
 @pytest.mark.parametrize("shift", [16, 8, 32])
 def test_fixpoint_with_repeated_literals_matches_the_reference(mode, shift):
     """Random formulas whose clauses repeat literals reach the fixpoint of their literal sets,
-    on both propagate kernels and both packed splits."""
+    on both propagate kernels and every packed layout."""
     rng = random.Random(57)
     compared = 0
     for _ in range(20):
@@ -223,4 +223,3 @@ def test_the_sum_field_widens_with_the_variable_count(monkeypatch):
             assert bool(conflict[k]) == conf, mode
             assert not conf and len(want) > mid // 2
             assert assigned_set(asg[k]) == want, mode
-            assert assigned_set(asg[k]) == want

@@ -176,7 +176,8 @@ measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §
   which a host macro compiles in where the device has one. CMake embeds it in the library,
   so the source a library compiles is always the one it was built with. It ships as source
   because an OpenCL binary belongs to one device and one driver: the plug has the driver compile
-  it when it first opens the device, once per process (twice where it takes pieces), and every
+  it when it first opens the device (twice where it takes pieces; again for the int64 word, the
+  first time an engine needs it), and every
   engine there shares the programs. The Triton kernels ship compiled because a
   build targets one GPU architecture, and the CUDA plug refuses any other. Scalars travel in a
   parameter buffer (the layout is at the top of the file), because some hosts pass buffers

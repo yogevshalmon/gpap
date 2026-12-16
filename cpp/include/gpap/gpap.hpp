@@ -426,18 +426,19 @@ class Engine {
  *  are sized against, free VRAM less the memory reserve; `fraction` scales it, 1 (every face's
  *  default) being the engine's own budget. compute_k_safe() is the largest K fitting `bytes` and
  *  row_bytes() one row's device cost, both over `gpap_formula_info::num_long`, NOT num_clauses,
- *  and its `shift`, the packed word's layout.
+ *  and its `shift`, the packed word's layout. Both take every argument, so a 0.5 call, which
+ *  had no `shift`, fails to compile rather than pass its next argument as one.
  *  default_k_cap() is the `cap` itself. */
 inline std::int64_t mem_available(int device = 0, double fraction = 1.0) {
     return gpap_mem_available(device, fraction);
 }
 
 inline std::int32_t compute_k_safe(std::int32_t num_long, std::int32_t N, std::int32_t shift,
-                                   std::int64_t bytes, std::int32_t cap = 0) {
+                                   std::int64_t bytes, std::int32_t cap) {
     return gpap_compute_k_safe(num_long, N, shift, bytes, cap);
 }
 inline std::int64_t row_bytes(std::int32_t num_long, std::int32_t N, std::int32_t shift,
-                              std::int32_t trail_cap = 0) {
+                              std::int32_t trail_cap) {
     return gpap_row_bytes(num_long, N, shift, trail_cap);
 }
 

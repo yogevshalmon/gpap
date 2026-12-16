@@ -299,7 +299,7 @@ def _seed_and_propagate(st_row, ab_row, trail_row, dec_ptr, k,
 
 @triton.jit
 def _bcp_fixpoint_kernel(
-    st_ptr,        # (K, M)  int32 packed clause state (row-private per program)
+    st_ptr,        # (K, M)  packed clause state (row-private per program)
     ab_ptr,        # (K, NW) int32 assignment BITMAP (bit l = literal l TRUE)
     active_ptr,    # (K,) int8 flags
     conflict_ptr,
@@ -515,7 +515,7 @@ def _clean_packed(st_row, init_ptr, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls
 @triton.jit
 def _bcp_fixpoint_clean_kernel(
     st_ptr, ab_ptr, active_ptr, conflict_ptr, dec_ptr, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-    init_ptr,      # (M,) int32 packed_flushed: the baseline the clean tail restores
+    init_ptr,      # (M,) packed_flushed: the baseline the clean tail restores
     trail_ptr, nprops_ptr, nops_ptr, ndecs_ptr,
     M, NW, B, TRAIL_CAP,
     SHIFT,
@@ -638,11 +638,11 @@ def _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP: tl.constexpr):
 
 @triton.jit
 def _bcp_queue_kernel(
-    st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
+    st_ptr,        # (R, M)  packed clause state: every row at the baseline, in and out
     ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
     dec_ptr,       # (N_JOBS, B) int32 literal indices, -1 = padding: one row per job
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-    init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the baseline the
+    init_ptr,      # (M,)  packed_flushed and (NW,) int32 abits_flushed: the baseline the
     ab_init_ptr,   #   two restores read
     trail_ptr,     # (R, TRAIL_CAP) int32 workspace
     next_ptr,      # (4,) int32 the launch's header (_claim): the next job, the first job, and
@@ -702,11 +702,11 @@ def _bcp_queue_kernel(
 
 @triton.jit
 def _bcp_probe_kernel(
-    st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
+    st_ptr,        # (R, M)  packed clause state: every row at the baseline, in and out
     ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
     lit_ptr,       # (N_JOBS,) int32 literal indices: one probe per job, each free at the baseline
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-    init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the baseline the
+    init_ptr,      # (M,)  packed_flushed and (NW,) int32 abits_flushed: the baseline the
     ab_init_ptr,   #   two restores read
     trail_ptr,     # (R, TRAIL_CAP) int32 workspace
     next_ptr,      # (4,) int32 the launch's header, as the queue kernel's (_claim)
@@ -868,12 +868,12 @@ def _bcp_probe_kernel(
 
 @triton.jit
 def _bcp_rebase_kernel(
-    st_ptr,        # (R, M)  int32 packed rows: at the OLD baseline in, at the new one out
+    st_ptr,        # (R, M)  packed rows: at the OLD baseline in, at the new one out
     ab_ptr,        # (R, NW) int32 bitmap rows: likewise
     trail_ptr,     # (tail,) int32 the fold's trail: the literals it set true, popped to the end
     tail_ptr,      # (1,) int32 its length (the fold's nprops[0]), read here: no host round trip
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-    init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the NEW baseline
+    init_ptr,      # (M,)  packed_flushed and (NW,) int32 abits_flushed: the NEW baseline
     ab_init_ptr,
     M, NW,
     W: tl.constexpr,
@@ -905,12 +905,12 @@ def _bcp_clock_kernel(next_ptr, W: tl.constexpr):
 
 @triton.jit
 def _bcp_vivify_kernel(
-    st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
+    st_ptr,        # (R, M)  packed clause state: every row at the baseline, in and out
     ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
     dec_ptr,       # (N_JOBS, B) int32 literal indices, -1 = padding: one clause per job, each
                    #   implied by the formula
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-    init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the baseline the
+    init_ptr,      # (M,)  packed_flushed and (NW,) int32 abits_flushed: the baseline the
     ab_init_ptr,   #   two restores read
     trail_ptr,     # (R, TRAIL_CAP) int32 workspace
     next_ptr,      # (4,) int32 the launch's header (_claim)
@@ -1039,7 +1039,7 @@ def _kept_in(row_dec, row_keep, lo, hi, B):
 
 @triton.jit
 def _bcp_vivify_win_kernel(
-    st_ptr,        # (2R, M)  int32 packed clause state: rows 2k (work) and 2k+1 (base) are
+    st_ptr,        # (2R, M)  packed clause state: rows 2k (work) and 2k+1 (base) are
     ab_ptr,        # (2R, NW) int32 bitmap             program k's; every row at the baseline
     dec_ptr,       # (N_JOBS, B) int32 literal indices, -1 = padding: one implied clause per job
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
@@ -1173,7 +1173,7 @@ def _bcp_vivify_win_kernel(
 
 @triton.jit
 def _bcp_vivify_prefix_kernel(
-    st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
+    st_ptr,        # (R, M)  packed clause state: every row at the baseline, in and out
     ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
     dec_ptr,       # (N_JOBS, B) int32 literal indices, -1 = padding: one implied clause per job
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,

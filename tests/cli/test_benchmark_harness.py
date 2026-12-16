@@ -1,5 +1,4 @@
-"""Host-side tests for `gpap bench` (gpap/benchmark.py): the packed-envelope pre-check, encoder
-specs, resume keys, CMSGen stats and rate accounting (including killed runs), --help rendering
+"""Host-side tests for `gpap bench` (gpap/benchmark.py): encoder specs, resume keys, CMSGen stats and rate accounting (including killed runs), --help rendering
 and the bench table layout.
 """
 import json

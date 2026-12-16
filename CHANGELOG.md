@@ -17,8 +17,8 @@ libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, 
   runs on an int64 word instead of being refused. `gpap_packed_shift` replaces
   `gpap_packed_envelope` (Python: `packed_shift` for `packed_envelope` and `clauses_envelope`;
   C++: `packed_shift` for `is_supported`; `BCPEngine(force_shift=)` for `force_wide=`);
-  `gpap_row_bytes` and `gpap_compute_k_safe` take the layout; `gpap_packed_rows` fills int64
-  words; `force_shift` takes any int32 split or 32, the int64 word, and `GPAP_SHIFT` pins one
+  `gpap_row_bytes` and `gpap_compute_k_safe` take the layout (in C++ with no default after it,
+  so a 0.5 call fails to compile); `gpap_packed_rows` fills int64 words; `force_shift` takes any int32 split or 32, the int64 word, and `GPAP_SHIFT` pins one
   for every engine. A host plug updates its launches: kernel keys name the word (`.p32`,
   `.p64`), every kernel that reads one takes the split last, and `bcp.cl` compiles a second
   time for the int64 word (`-D GPAP_WORD64`). Measured:

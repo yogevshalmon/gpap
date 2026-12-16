@@ -211,8 +211,8 @@ static gpap_status build(int32_t num_vars, const int32_t *flat, const int32_t *l
         if (n == 1) {
             f->unit_lits.push_back(lit_index(lits[0], num_vars));
         } else if (n == 2) {
-            /* Binary payloads carry GPAP_OCC_BIN_TAG (the sign bit): a literal index needs 24
-             * bits and a long payload is below num_long <= INT32_MAX, so the bit is free for
+            /* Binary payloads carry GPAP_OCC_BIN_TAG (the sign bit): a literal index is below
+             * 2^31 (kMaxVars) and a long payload below num_long <= INT32_MAX, so the bit is free for
              * both and the WAVE kernel classifies an entry from the value it already loaded.
              * occ_mid still bounds the scalar split, the CLEAN restore and SOFT. */
             const int32_t a = lit_index(lits[0], num_vars), b = lit_index(lits[1], num_vars);

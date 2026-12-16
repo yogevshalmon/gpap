@@ -49,7 +49,8 @@ again before relying on it, or before calling the direction closed.
   (2026-12-14).** Passing the split at launch costs nothing against compiling it in, so one
   binary serves every split and the sum field is as wide as the variable count needs. An int64
   word loses about a fifth of the rate, and rows where memory sets the batch, so only a formula
-  with a clause too long for the int32 count field takes it; none is refused. An OpenCL program
+  with a clause too long for the int32 count field takes it; only a plug without the int64
+  kernels refuses one. An OpenCL program
   with the split compiled in recovered nothing (2026-12-16): some OpenCL processes of the
   branch run width-1 probes of the fastest formulas 10–16% slow, with or without it, for a
   reason not yet known. [PACKED_WORD](PACKED_WORD_FINDINGS.md)
