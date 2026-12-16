@@ -757,7 +757,7 @@ void gpap_wave_restore(__global gpap_word *st_row, __global uint *ab_row, __glob
  * count, restores the packed words and the bitmap words it touched, and takes another, until
  * the jobs run out or the launch's deadline passes. Every row is at the baseline before and
  * after.
- * Extent: (rows). Scalars: M, NW, B, TRAIL_CAP, N_JOBS. */
+ * Extent: (rows). Scalars: M, NW, B, TRAIL_CAP, N_JOBS, SHIFT. */
 void gpap_queue_scalar_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
                            __global const int *dec, __global const int *occ_off,
                            __global const int *occ_mid, __global const int *occ_cls,
@@ -936,7 +936,7 @@ GPAP_QUEUE_WAVE_KERNEL(GPAP_KEY(queue_stop, _w1), GPAP_SPLIT(prm, 5), 1)
  *     probed again from the baseline, and a literal whose negation the state holds is set only
  *     after a restore. Rows below KEEP_FROM probe from the baseline every time.
  * Every row is at the baseline when the launch ends.
- * Extent: (rows). Scalars: M, NW, TRAIL_CAP, N_JOBS, VER, KEEP_FROM. */
+ * Extent: (rows). Scalars: M, NW, TRAIL_CAP, N_JOBS, VER, KEEP_FROM, SHIFT. */
 
 /* A literal's mark, read and stamped as atomics (the header says why). A stamp only ever raises
  * a word to VER, the call's newest version, so it needs no read first. */
@@ -1282,7 +1282,7 @@ void GPAP_KEY0(rebase)(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_P
  * writes them and seeds every propagation, as Triton's thread 0 stores and seeds, and the lanes
  * branch only on what they all read alike. Every row is at the baseline when the launch ends.
  * Extent: (rows), or (rows / 2) for the windowed walk. Scalars: M, NW, B, TRAIL_CAP, N_JOBS,
- * and WIN for the windowed walk. */
+ * WIN for the windowed walk, SHIFT. */
 
 /* A WAVE vivify row's words in `sh`, beside the queue's: the job's clause length, what lane 0
  * left of the clause after a window's base conflicted, and whether lane 0 set a literal for the
