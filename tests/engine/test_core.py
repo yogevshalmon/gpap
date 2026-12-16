@@ -263,18 +263,29 @@ def test_empty_decision_order_is_a_noop():
     np.testing.assert_array_equal(core.flags()[0], before)
 
 
-def test_a_formula_no_split_holds_builds_but_its_engine_is_refused(monkeypatch):
-    """70,000 variables leave the packed word a 14-bit count field (gpap_packed_shift), and a
-    clause of 69,999 literals does not fit it: the formula builds, its shape queries work and
-    its split reads 0, and its engine is refused with the reason (EnvelopeError, a ValueError
-    that suite drivers skip on)."""
+def test_a_formula_no_int32_split_holds_runs_on_the_int64_word(monkeypatch):
+    """70,000 variables leave an int32 word a 14-bit count field (gpap_packed_shift), and a
+    clause of 69,999 literals does not fit it: the engine was refused such a formula, and now
+    takes the int64 word by itself. The long clause is exact there: with all its literals but
+    one false it forces the last, and with all false the row conflicts. Its count passes 2^16
+    and the sum of its literal indices passes 2^32 (69,999 * 69,998), so the test fails if the
+    count field is narrower than 17 bits, if the sum does not wrap as a 32-bit field does, or
+    if the rule keeps the int32 word."""
     monkeypatch.delenv("GPAP_SHIFT", raising=False)
     nv = 70_000
     cf = _core.Formula.from_clauses(nv, [list(range(1, nv))])
-    assert (cf.info.shift, cf.info.max_clause_len) == (0, nv - 1)
-    assert _core.packed_shift(nv, nv - 1) == 0 and _core.packed_shift(nv, 3) == 14
-    with pytest.raises(_core.EnvelopeError, match="no packed split holds"):
-        _core.Engine(cf)
+    assert (cf.info.shift, cf.info.max_clause_len) == (32, nv - 1)
+    for mode in ("scalar", "wave"):
+        core = _core.Engine(cf, mode=mode)
+        assert core.shift == 32
+        dec = np.full((2, nv - 1), -1, dtype=np.int32)
+        dec[0, :nv - 2] = [2 * v + 1 for v in range(nv - 2)]      # ~x1 .. ~x(nv-2)
+        dec[1] = [2 * v + 1 for v in range(nv - 1)]               # every literal false
+        core.reset(2)
+        core.apply(dec)
+        _, conflict = core.flags()
+        assert conflict.tolist() == [0, 1], mode
+        assert core.rows_assignment([0])[0][2 * (nv - 2)] == 1, f"{mode}: x{nv - 1} not forced"
 
 
 def test_the_count_field_takes_what_the_sum_field_leaves(monkeypatch):
@@ -289,7 +300,7 @@ def test_a_pinned_split_that_cannot_hold_the_formula_is_refused():
     """force_shift pins an int32 split only where both its fields hold the formula: the sum
     field the value 2N, the count field the longest clause. Otherwise the engine is refused
     (GPAP_ERR_ENVELOPE) with the split named, never built on a word that would overflow. The
-    next split that does hold it is taken."""
+    next split that does hold it is taken, and so is the int64 word."""
     many = _core.Formula.from_clauses(40_000, [[1, 2, 3]])
     with pytest.raises(_core.EnvelopeError, match="of 16 does not hold"):
         _core.Engine(many, force_shift=16)             # 16 bits of sum, 17 needed
@@ -298,23 +309,24 @@ def test_a_pinned_split_that_cannot_hold_the_formula_is_refused():
     with pytest.raises(_core.EnvelopeError, match="of 8 does not hold"):
         _core.Engine(long, force_shift=8)              # counts 255 literals, 300 needed
     assert _core.Engine(long, force_shift=9).shift == 9
-    for pin in (-1, 31, 32, 64):                       # no split at all: a bad argument
-        with pytest.raises(_core.GpapError, match=f"split of {pin} was pinned") as e:
+    assert _core.Engine(long, force_shift=32).shift == 32
+    for pin in (-1, 31, 33, 64):                       # no layout at all: a bad argument
+        with pytest.raises(_core.GpapError, match=f"layout of {pin} was pinned") as e:
             _core.Engine(many, force_shift=pin)
         assert not isinstance(e.value, _core.EnvelopeError)
 
 
-def test_gpap_shift_pins_the_split_where_the_options_do_not(monkeypatch):
+def test_gpap_shift_pins_the_layout_where_the_options_do_not(monkeypatch):
     """$GPAP_SHIFT is force_shift for every engine of the process, read in the core so an A/B
     reaches every consumer, as $GPAP_KERNEL does. An option's pin wins over it, and a value
-    that is no split is an error, never a silent default."""
+    that is no layout is an error, never a silent default."""
     f = _core.Formula.from_clauses(8, [[1, 2, 3], [-1, 4, 5]])
     monkeypatch.delenv("GPAP_SHIFT", raising=False)
     assert _core.Engine(f).shift == 27                 # 2N = 16: 5 bits of sum
-    monkeypatch.setenv("GPAP_SHIFT", "16")
-    assert _core.Engine(f).shift == 16
+    monkeypatch.setenv("GPAP_SHIFT", "32")
+    assert _core.Engine(f).shift == 32
     assert _core.Engine(f, force_shift=12).shift == 12
-    for junk in ("wide", "0", "31", "32", "8x"):
+    for junk in ("wide", "0", "33", "8x"):
         monkeypatch.setenv("GPAP_SHIFT", junk)
         with pytest.raises(_core.GpapError, match="GPAP_SHIFT"):
             _core.Engine(f)
@@ -419,7 +431,7 @@ def test_readout_slicing_matches_an_unsliced_read():
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_a_row_never_writes_outside_itself(mode, shift):
     """A device-side check for cross-row writes, since compute-sanitizer (CUDA toolkit) is not
     a dependency and the kernels do raw per-row pointer arithmetic.
@@ -578,10 +590,10 @@ def test_the_warp_wide_decision_scan_picks_identically(B):
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("soft", [False, True])
-def test_two_packed_splits_draw_identical_trajectories(mode, soft):
-    """Two splits run one binary, the split an argument, and differ only in how the packed word
-    is divided, so at one seed they complete the same rows with the same bits. The formulas are
-    loose so each yields models; two empty sets would compare equal."""
+def test_every_packed_layout_draws_identical_trajectories(mode, soft):
+    """Two int32 splits (one binary, the split an argument) and the int64 word differ only in
+    how the packed word is laid out, so at one seed they complete the same rows with the same
+    bits. The formulas are loose so each yields models; two empty sets would compare equal."""
     rng = random.Random(3)
     formulas = [(6, [[3], [1, 2, -3], [-1, 4], [-2, -4], [3, -4, 5], [-5, 1], [2, 5, 6],
                      [-6, -2]])]
@@ -592,7 +604,7 @@ def test_two_packed_splits_draw_identical_trajectories(mode, soft):
         f = _core.Formula.from_clauses(nv, clauses)
         order = np.arange(nv, dtype=np.int32)
         got = {}
-        for shift in (16, 8):
+        for shift in (16, 8, 32):
             core = _core.Engine(f, mode=mode, force_shift=shift)
             assert core.shift == shift
             core.reset(128)
@@ -602,7 +614,8 @@ def test_two_packed_splits_draw_identical_trajectories(mode, soft):
             assert core.check_sound(0) == 0
             got[shift] = (core.selection_rows(0, n).tobytes(),
                           core.var_bits(0, np.arange(nv, dtype=np.int32), n).tobytes())
-        assert got[16] == got[8], f"the splits diverged on nv={nv} (mode={mode}, soft={soft})"
+        assert got[16] == got[8] == got[32], \
+            f"the layouts diverged on nv={nv} (mode={mode}, soft={soft})"
 
 
 @pytest.mark.core

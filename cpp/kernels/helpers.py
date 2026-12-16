@@ -74,9 +74,13 @@ def sound_rows(st_ptr, ab_ptr, rows_ptr, M, NW, pairs_ptr, n_pairs, bad_ptr,
     the same soundness contract as before, now covering every clause kind independently of the
     propagate kernels' own bookkeeping."""
     r = tl.load(rows_ptr + tl.program_id(0)).to(tl.int64)
-    # The count field, as bcp.py's _fields reads it: the word's low SHIFT bits.
+    # The count field, as bcp.py's _fields reads it: SHIFT bits of an int32 word, 32 of an int64.
     WT = st_ptr.dtype.element_ty
-    SAT_MASK = (tl.cast(1, WT) << tl.cast(SHIFT, WT)) - 1
+    BITS: tl.constexpr = WT.primitive_bitwidth
+    if BITS == 64:
+        SAT_MASK = tl.cast(0xFFFFFFFF, WT)
+    else:
+        SAT_MASK = (tl.cast(1, WT) << tl.cast(SHIFT, WT)) - 1
     offs = tl.arange(0, BLOCK)
     bad = offs < 0
     i = 0

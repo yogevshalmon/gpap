@@ -28,7 +28,7 @@ def _mixed_cnf(rng, nv):
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_fixpoint_matches_the_reference(mode, shift):
     """Clause-length segregation decides which literal a clause forces (binaries from the occ
     payload, longs from the packed sum field), so an error there shows in the assignment first
@@ -82,7 +82,7 @@ def test_a_clause_of_one_repeated_literal_is_fixed_at_the_root():
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_fixpoint_with_repeated_literals_matches_the_reference(mode, shift):
     """Random formulas whose clauses repeat literals reach the fixpoint of their literal sets,
     on both propagate kernels and both packed splits."""

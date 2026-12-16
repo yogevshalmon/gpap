@@ -33,8 +33,8 @@ class GpapError(RuntimeError):
 
 
 class EnvelopeError(GpapError, ValueError):
-    """No packed split, or not the pinned one, holds the formula, or an engine's word a clause
-    added to it (GPAP_ERR_ENVELOPE); also a ValueError, which suite drivers catch."""
+    """A pinned packed layout cannot hold the formula, or an engine's int32 word a clause added
+    to it (GPAP_ERR_ENVELOPE); also a ValueError."""
 
 
 class GpapMemoryError(GpapError, MemoryError):
@@ -305,11 +305,11 @@ def _declare(lib: ctypes.CDLL, path) -> None:
         ("gpap_flags", [c_void_p, _I8P, _I8P, c_int32], c_int),
         ("gpap_num_propagated", [c_void_p, _I32P, c_int32], c_int),
         ("gpap_sat_rows", [c_void_p, _I32P, c_int32, _I32P], c_int),
-        ("gpap_packed_rows", [c_void_p, _I32P, c_int32, _I32P], c_int),
+        ("gpap_packed_rows", [c_void_p, _I32P, c_int32, _I64P], c_int),
         ("gpap_counters_get", [c_void_p, POINTER(Counters)], c_int),
         ("gpap_trail_cap", [c_int32], c_int32),
-        ("gpap_row_bytes", [c_int32, c_int32, c_int32], c_int64),
-        ("gpap_compute_k_safe", [c_int32, c_int32, c_int64, c_int32], c_int32),
+        ("gpap_row_bytes", [c_int32, c_int32, c_int32, c_int32], c_int64),
+        ("gpap_compute_k_safe", [c_int32, c_int32, c_int32, c_int64, c_int32], c_int32),
         ("gpap_default_k_cap", [c_int], c_int32),
         ("gpap_mem_available", [c_int, ctypes.c_double], c_int64),
         ("gpap_set_mem_limit", [c_int, c_char_p], c_int),
@@ -437,15 +437,16 @@ def trail_cap(num_vars: int) -> int:
     return int(load().gpap_trail_cap(int(num_vars)))
 
 
-def row_bytes(num_long: int, N: int, trail_cap_: int = 0) -> int:
-    """Device bytes ONE row of engine state costs — the exact allocation list."""
-    return int(load().gpap_row_bytes(int(num_long), int(N), int(trail_cap_)))
+def row_bytes(num_long: int, N: int, shift: int, trail_cap_: int = 0) -> int:
+    """Device bytes ONE row of engine state costs — the exact allocation list. `shift` is the
+    packed word's layout (`Formula.info.shift`, `Engine.shift`): the int64 word costs twice."""
+    return int(load().gpap_row_bytes(int(num_long), int(N), int(shift), int(trail_cap_)))
 
 
-def compute_k_safe(num_long: int, N: int, gpu_mem_bytes: float,
+def compute_k_safe(num_long: int, N: int, shift: int, gpu_mem_bytes: float,
                    cap: "int | None" = None) -> int:
     """Largest K fitting `gpu_mem_bytes` — a binding to the one model in cpp/src/calibrate.cpp."""
-    return int(load().gpap_compute_k_safe(int(num_long), int(N), int(gpu_mem_bytes),
+    return int(load().gpap_compute_k_safe(int(num_long), int(N), int(shift), int(gpu_mem_bytes),
                                           int(cap or 0)))
 
 
@@ -622,9 +623,9 @@ def _pool_arg(pool) -> tuple:
 
 
 def packed_shift(num_vars: int, max_clause_len: int) -> int:
-    """The packed word's split for a formula shape, as the library's rule picks it
-    (`gpap_packed_shift`): the count field's bits, 1..30; 0 where no split holds the formula,
-    whose Engine then raises EnvelopeError."""
+    """The packed word's layout for a formula shape, as the library's rule picks it
+    (`gpap_packed_shift`): the count field's bits. 1..31 is an int32 word; 32 is the int64
+    word, at twice the bytes a long clause."""
     return int(load().gpap_packed_shift(int(num_vars), int(max_clause_len)))
 
 
@@ -727,7 +728,7 @@ class Engine:
         """`mode=None` means "auto": the CORE picks the kernel on every reset(K) and honours
         $GPAP_KERNEL=scalar|wave there, so the override reaches every consumer. `requested_mode`
         is what the caller asked for, `mode` what the core resolved; pin one only to A/B them.
-        `force_shift` pins the packed word's split (0: the formula's own, `packed_shift`), as
+        `force_shift` pins the packed word's layout (0: the formula's own, `packed_shift`), as
         $GPAP_SHIFT does for every engine; `shift` is the one in use."""
         lib = load()
         self.requested_mode = mode or "auto"
@@ -1082,11 +1083,12 @@ class Engine:
         return out
 
     def packed_rows(self, rows) -> np.ndarray:
-        """RAW packed words (sat_count | sum << SHIFT), (n, num_long); only length>=3 clauses have
-        words. sat_rows masks the sum field off, hiding sum corruption from the CLEAN gate."""
+        """RAW packed words (sat_count | sum << SHIFT), (n, num_long) int64; only length>=3
+        clauses have words. sat_rows masks the sum field off, hiding sum corruption from the
+        CLEAN gate."""
         r = i32(rows)
-        out = np.empty((r.size, self.num_long), dtype=np.int32)
-        check(load().gpap_packed_rows(self._h, _p(r, c_int32), r.size, _p(out, c_int32)),
+        out = np.empty((r.size, self.num_long), dtype=np.int64)
+        check(load().gpap_packed_rows(self._h, _p(r, c_int32), r.size, _p(out, c_int64)),
               "packed rows")
         return out
 

@@ -229,7 +229,9 @@ void check_kernel_choice() {
         Recorder *rec = plug.get();
         gpap_engine *e = nullptr;
         CHECK(gpap::engine_create_on(f, nullptr, std::move(plug), &e) == GPAP_OK, "create");
-        const std::string wave_key = "fixpoint.p32.w1";   /* every int32 split's WAVE kernel */
+        /* A key names the packed word's layout: p32, or p64 for the int64 word (shift 32). */
+        const std::string wave_key =
+            std::string("fixpoint.") + (gpap_engine_shift(e) == 32 ? "p64" : "p32") + ".w1";
         if (!gpap_engine_auto(e) || !rec->has_kernel(wave_key.c_str())) {
             std::printf("skip 4. the kernel choice (a pinned kernel, or no WAVE kernel here)\n");
             gpap_engine_free(e);

@@ -172,8 +172,9 @@ def test_the_vram_cap_actually_moves_the_sampler_batch(monkeypatch):
     from gpap.engine.calibrate import row_bytes
     smp = _tiny_sampler(None)                    # k_cap None: the memory bound decides
     wide, N, num_long = smp.K, smp.engine.num_vars, smp.engine.num_long
+    shift = smp.engine.shift
     # a budget admitting an eighth of what the uncapped card does
-    mib = max(1, (wide // 8) * row_bytes(num_long, N) // (1 << 20))
+    mib = max(1, (wide // 8) * row_bytes(num_long, N, shift) // (1 << 20))
     monkeypatch.setenv("GPAP_VRAM_BUDGET_MIB", str(mib))
     narrow = _tiny_sampler(None).K
     assert narrow < wide, f"the cap did not reach K ({narrow} vs {wide} at {mib} MiB)"
@@ -183,7 +184,8 @@ def test_the_vram_cap_actually_moves_the_sampler_batch(monkeypatch):
     budget = mib << 20
     later_fixed = 72 * N + 8 * ((2 * N + 31) // 32) + 4096
     slice_aside = max(min(budget // 16, 256 << 20) - 64 * N, 0)
-    assert narrow == (budget - later_fixed - slice_aside) // (row_bytes(num_long, N) + 17), \
+    assert narrow == (budget - later_fixed - slice_aside) // \
+        (row_bytes(num_long, N, shift) + 17), \
         "K under a cap must be the memory model's own answer for exactly that budget"
 
 
@@ -258,11 +260,12 @@ def test_row_bytes_matches_the_engine_allocation_list():
     ensure_state() but not to calibrate.cpp fails the test."""
     from gpap.engine.calibrate import row_bytes, trail_cap
     for M, N in [(2215, 1494), (14505, 5701), (201437, 77151)]:
-        want = (4 * M                              # packed clause word
-                + 4 * ((2 * N + 31) // 32)         # assignment bitmap
-                + 4 * trail_cap(N)                 # trail
-                + 2 + 16 + 3)                      # flags + counters + selection masks
-        assert row_bytes(M, N) == want, (M, N)
+        for shift, word in ((16, 4), (8, 4), (32, 8)):       # the int64 word: 8 bytes a clause
+            want = (word * M                           # packed clause word
+                    + 4 * ((2 * N + 31) // 32)         # assignment bitmap
+                    + 4 * trail_cap(N)                 # trail
+                    + 2 + 16 + 3)                      # flags + counters + selection masks
+            assert row_bytes(M, N, shift) == want, (M, N, shift)
 
 
 @pytest.mark.core
@@ -273,8 +276,10 @@ def test_k_calibration_matches():
     for M, N in [(4407, 1701), (109432, 42051), (201437, 77151)]:
         for budget in (1 << 30, 6 << 30):
             for cap in (0, 16384):
-                assert _core.compute_k_safe(M, N, budget, cap or None) == \
-                    py_k(M, N, budget, cap=cap or None)
+                for shift in (16, 32):
+                    assert _core.compute_k_safe(M, N, shift, budget, cap or None) == \
+                        py_k(M, N, shift, budget, cap=cap or None)
+            assert py_k(M, N, 32, budget) < py_k(M, N, 16, budget), "the int64 word costs rows"
 
 
 @pytest.mark.core

@@ -65,7 +65,7 @@ gpap_status fill_flags(gpap_engine *e, DevBuf &flags, int32_t value, int32_t n) 
 
 /* A row of the engine's state, by the one model (calibrate.cpp). */
 int64_t engine_row_bytes(const gpap_engine *e) {
-    return gpap_row_bytes(e->fs->num_long, e->fs->num_vars, e->trail_cap);
+    return gpap_row_bytes(e->fs->num_long, e->fs->num_vars, e->fs->shift, e->trail_cap);
 }
 
 gpap_status broadcast_rows(gpap_engine *e, DevBuf &dst, DevBuf &src, int32_t n_cols, int32_t K) {
@@ -128,7 +128,7 @@ static gpap_status build_flush_cache(gpap_engine *e, const gpap_formula *f) {
      * row 0, and the baseline it leaves goes on the formula's holder. */
     gpap::FormulaState &F = *e->fs;
     GPAP_TRY(gpap_engine_reset(e, 1));
-    GPAP_TRY(broadcast_rows(e, e->packed, F.packed_init, F.num_long, 1));
+    GPAP_TRY(broadcast_rows(e, e->packed, F.packed_init, F.num_long * F.pw(), 1));
     GPAP_TRY(e->abits.zero());
     GPAP_TRY(fill_flags(e, e->active, F.has_empty_clause ? 0 : 1, 1));
     GPAP_TRY(fill_flags(e, e->conflict, F.has_empty_clause ? 1 : 0, 1));
@@ -138,8 +138,9 @@ static gpap_status build_flush_cache(gpap_engine *e, const gpap_formula *f) {
     }
     gpap::Gpu *g = e->gpu;
     if (F.num_long) {
-        GPAP_TRY(F.packed_flushed.reserve(F.mem, (size_t)F.num_long * sizeof(int32_t)));
-        GPAP_TRY(g->copy(F.packed_flushed.ptr, e->packed.ptr, (size_t)F.num_long * sizeof(int32_t)));
+        GPAP_TRY(F.packed_flushed.reserve(F.mem, (size_t)F.num_long * F.pw() * sizeof(int32_t)));
+        GPAP_TRY(g->copy(F.packed_flushed.ptr, e->packed.ptr,
+                         (size_t)F.num_long * F.pw() * sizeof(int32_t)));
     }
     GPAP_TRY(F.abits_flushed.reserve(F.mem, (size_t)F.nw * sizeof(int32_t)));
     GPAP_TRY(g->copy(F.abits_flushed.ptr, e->abits.ptr, (size_t)F.nw * sizeof(int32_t)));
@@ -203,15 +204,16 @@ static gpap_status engine_init(gpap_engine *e, const gpap_formula *f,
         e->dev->mem_source = m.source;
         e->dev->max_buffer = m.max_buffer;
 
-        /* The packed word's split: the formula's own, or a pin that must still hold it. A
+        /* The packed word's layout: the formula's own, or a pin that must still hold it. A
          * pin is the option's, else $GPAP_SHIFT's: read in the core so it reaches every
          * consumer, for an A/B. It can change speed and memory, never results. */
         int32_t pin = o.force_shift;
         if (const char *se = pin ? nullptr : std::getenv("GPAP_SHIFT"); se && *se) {
             char *end = nullptr;
             const long v = std::strtol(se, &end, 10);
-            if (*end || v < 1 || v > 30) {
-                set_error("GPAP_SHIFT='%s' is not a packed split: it takes 1..30", se);
+            if (*end || v < 1 || v > gpap::kWideShift) {
+                set_error("GPAP_SHIFT='%s' is not a packed layout: 1..30 pins an int32 split, "
+                          "%d the int64 word", se, gpap::kWideShift);
                 st = GPAP_ERR_ARG;
                 break;
             }
@@ -220,6 +222,23 @@ static gpap_status engine_init(gpap_engine *e, const gpap_formula *f,
         int32_t shift = 0;
         st = gpap::packed_shift(f->num_vars, f->max_clause_len, pin, &shift);
         if (st != GPAP_OK) break;
+        /* A plug may lack the int64 word's kernels (a host plug that compiles bcp.cl once, a
+         * device whose compiler refuses them): said here, by name, not at a launch. Asking is
+         * also what has the OpenCL plug compile them now, outside any call's deadline; a plug
+         * that has a reason for its "no" leaves it as the last error (Gpu::has_kernel). */
+        const std::string need = std::string("fixpoint.") + gpap::packed_tag(shift) + ".w0";
+        set_error("%s", "");
+        if (!e->gpu->has_kernel(need.c_str())) {
+            const std::string why = gpap::get_error();
+            set_error("the %s backend has no kernel for this formula's packed word (%s)%s%s%s",
+                      e->gpu->backend(), need.c_str(),
+                      gpap::packed_wide(shift) ? ": the formula needs the int64 word "
+                                                 "(gpap_packed_shift), which this device or plug "
+                                                 "does not compile" : "",
+                      why.empty() ? "" : ". ", why.c_str());
+            st = GPAP_ERR_KERNEL;
+            break;
+        }
         /* AUTO is an input value only: reset(K) re-resolves `mode` before any launch. */
         e->auto_mode = (o.mode == GPAP_MODE_AUTO) ? 1 : 0;
         e->mode = e->auto_mode ? GPAP_MODE_SCALAR : o.mode;
@@ -392,7 +411,7 @@ static gpap_status ensure_state(gpap_engine *e, int32_t K, bool fit = false, int
         if (fit && b.bytes > keep_rows * row_bytes) b.release();
         return b.reserve_rows(e->mem, (size_t)K, row_bytes);
     };
-    GPAP_TRY(rows(e->packed, (size_t)e->fs->num_long * sizeof(int32_t)));
+    GPAP_TRY(rows(e->packed, (size_t)e->fs->num_long * e->fs->pw() * sizeof(int32_t)));
     GPAP_TRY(size(e->abits, (size_t)e->fs->nw * sizeof(int32_t)));
     GPAP_TRY(size(e->active, 1));
     GPAP_TRY(size(e->conflict, 1));
@@ -498,7 +517,8 @@ gpap_status gpap::engine_reset_keeping(gpap_engine *e, int32_t K, int32_t keep) 
          * legacy behaviour (docs/findings/CLEAN_MODE_FINDINGS.md). */
         e->resets_lite++;
     } else {
-        GPAP_TRY(broadcast_rows(e, e->packed, e->fs->packed_flushed, e->fs->num_long, K));
+        GPAP_TRY(broadcast_rows(e, e->packed, e->fs->packed_flushed,
+                                e->fs->num_long * e->fs->pw(), K));
         if (K > e->packed_clean_rows) e->packed_clean_rows = K;
         e->resets_full++;
     }
@@ -537,7 +557,7 @@ extern "C" gpap_status gpap_engine_recache_flush(gpap_engine *e) {
     e->packed_clean_rows = 0;                       /* the baseline itself is moving */
     if (e->fs->num_long)
         GPAP_TRY(e->gpu->copy(e->fs->packed_flushed.ptr, e->packed.ptr,
-                              (size_t)e->fs->num_long * sizeof(int32_t)));
+                              (size_t)e->fs->num_long * e->fs->pw() * sizeof(int32_t)));
     GPAP_TRY(e->gpu->copy(e->fs->abits_flushed.ptr, e->abits.ptr, (size_t)e->fs->nw * sizeof(int32_t)));
     int8_t c0 = 0;
     GPAP_TRY(e->gpu->download(&c0, e->conflict.ptr, 0, 1));
@@ -1057,7 +1077,8 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     /* Every row at the baseline, as a reset leaves it: the packed words unless the claim
      * already covers these rows, the bitmap always. */
     if (e->packed_clean_rows < rows) {
-        GPAP_TRY(broadcast_rows(e, e->packed, e->fs->packed_flushed, e->fs->num_long, (int32_t)rows));
+        GPAP_TRY(broadcast_rows(e, e->packed, e->fs->packed_flushed,
+                                e->fs->num_long * e->fs->pw(), (int32_t)rows));
         e->packed_clean_rows = (int32_t)rows;
         e->resets_full++;
     } else {
@@ -1140,7 +1161,9 @@ gpap_status QueuedCall::fold(const int32_t *units, int32_t n, std::vector<int32_
     GPAP_TRY(accumulate(e, e->nprops, e->acc_props, 1));
     GPAP_TRY(accumulate(e, e->ndecs, e->acc_decs, 1));
     /* 2. Row 0 is the new baseline, cached as gpap_engine_recache_flush caches it. */
-    if (M) GPAP_TRY(g->copy(e->fs->packed_flushed.ptr, e->packed.ptr, (size_t)M * sizeof(int32_t)));
+    if (M)
+        GPAP_TRY(g->copy(e->fs->packed_flushed.ptr, e->packed.ptr,
+                         (size_t)M * e->fs->pw() * sizeof(int32_t)));
     GPAP_TRY(g->copy(e->fs->abits_flushed.ptr, e->abits.ptr, (size_t)NW * sizeof(int32_t)));
     /* 3. Every row to the new baseline, rewriting what the fold's trail reached (bcp.py,
      *    _bcp_rebase_kernel, says why that is all that differs). It reads the trail's length on
@@ -1641,7 +1664,8 @@ int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
      * one-buffer limit first. The packed words and the trail (ensure_state's row buffers) may
      * span the plug's pieces; the bitmap, the caller's per-row buffers and the engine's flags,
      * counters and lists (4 bytes a row at most) are each one buffer. */
-    r.widest_state = std::max<int64_t>({4ll * e->fs->num_long, 4ll * e->trail_cap, 1});
+    r.widest_state =
+        std::max<int64_t>({4ll * e->fs->pw() * e->fs->num_long, 4ll * e->trail_cap, 1});
     r.widest_whole = std::max<int64_t>({extra_row_bytes, 4ll * e->fs->nw, 4});
     r.pieces = std::max<int32_t>(m.max_pieces, 1);
     switch (m.source) {

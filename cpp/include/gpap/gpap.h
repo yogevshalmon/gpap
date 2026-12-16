@@ -27,7 +27,7 @@ typedef enum {
     GPAP_OK = 0,
     GPAP_ERR_ARG = 1,       /* bad argument */
     GPAP_ERR_CUDA = 2,      /* a GPU driver call failed, on either backend (gpap_last_error) */
-    GPAP_ERR_ENVELOPE = 3,  /* no packed split, or not the pinned one, holds the formula */
+    GPAP_ERR_ENVELOPE = 3,  /* a pinned packed word, or the engine's, cannot hold a clause */
     GPAP_ERR_IO = 4,        /* file could not be read / parsed */
     GPAP_ERR_KERNEL = 5,    /* the backend has no kernel for the requested specialization */
     GPAP_ERR_MEMORY = 6     /* an allocation failed — device OR host; the message says which */
@@ -51,7 +51,7 @@ typedef struct {
     int32_t num_vars;
     int32_t num_clauses;      /* empty clauses excluded (see has_empty_clause) */
     int32_t max_clause_len;
-    int32_t shift;            /* the packed word's split (gpap_packed_shift), 0 for none */
+    int32_t shift;            /* the packed word's layout (gpap_packed_shift) */
     int32_t has_empty_clause; /* 1 => formula is trivially UNSAT */
     int64_t total_lits;
     /* num_clauses = units + num_bin + num_long; only LONG (length >= 3) clauses carry a packed
@@ -94,24 +94,26 @@ gpap_status gpap_formula_clauses(const gpap_formula *f, int32_t *lits_out, int64
  * 0-based variable indices, ascending. out=NULL queries the count; 0 = none declared. */
 gpap_status gpap_formula_support(const gpap_formula *f, int32_t *out, int32_t *count);
 
-/* The packed word's split for a formula shape, without building it: the count field's bits,
- * 1..30, the int32 word's other bits holding the sum of literal indices; 0 where no split holds
- * the formula, whose engine is then refused (GPAP_ERR_ENVELOPE). THE rule (cpp/src/formula.cpp):
- * the sum field as wide as the value 2N needs and the count field the rest, so the split follows
- * from the variable count alone and adding clauses never moves it. */
+/* The packed word's layout for a formula shape, without building it: the count field's bits.
+ * 1..30 is an int32 word, whose other bits hold the sum of literal indices; 32 is an int64
+ * word split 32|32, which costs twice the bytes (gpap_row_bytes). THE rule
+ * (cpp/src/formula.cpp): the sum field as wide as the value 2N needs and the count field the
+ * rest, so the split follows from the variable count alone and adding clauses never moves it;
+ * the int64 word where the longest clause does not fit the count field that leaves. Every
+ * formula the builder takes has a layout. */
 int32_t gpap_packed_shift(int32_t num_vars, int32_t max_clause_len);
 
 /* ------------------------------------------------------------------ engine */
 
 /* Engine options. NULL and `{0}` are the same struct and both mean every default (device 0,
- * auto kernel, the formula's packed split): each field's zero is its default. */
+ * auto kernel, the formula's packed layout): each field's zero is its default. */
 typedef struct {
     int device;             /* device ordinal (0): CUDA's, or the OpenCL list (see gpap_backend) */
     gpap_mode mode;         /* GPAP_MODE_AUTO (0) = pick per reset(K); pin a kernel only to A/B */
-    int32_t force_shift;    /* 0 = the formula's split (gpap_packed_shift). To A/B or test:
-                             * 1..30 pins a split, GPAP_ERR_ENVELOPE where it does not hold the
-                             * formula. $GPAP_SHIFT is the same pin for every engine that sets
-                             * none */
+    int32_t force_shift;    /* 0 = the formula's layout (gpap_packed_shift). To A/B or test:
+                             * 1..30 pins an int32 split, GPAP_ERR_ENVELOPE where it does not
+                             * hold the formula; 32 pins the int64 word, which always does.
+                             * $GPAP_SHIFT is the same pin for every engine that sets none */
     int32_t vscan;          /* wave-kernel decision scan: 0 = default (on), 1 = on, -1 = off */
 } gpap_engine_options;
 
@@ -167,7 +169,8 @@ gpap_status gpap_engine_trim(gpap_engine *e);
  * of the new formula per call, however many clauses it adds, so add clauses in batches, not one
  * call per launch. n == 0 does nothing. Refused with nothing changed: GPAP_ERR_ARG for a bad
  * literal or length, or during a queued call; GPAP_ERR_ENVELOPE for a clause longer than the
- * engine's packed word counts (the variable count fixed its split at create). Failed later (GPAP_ERR_MEMORY when the new formula does not fit
+ * engine's int32 packed word counts (the variable count fixed its split at create; an engine
+ * created with force_shift = 32 takes any length). Failed later (GPAP_ERR_MEMORY when the new formula does not fit
  * beside the old one, under a limit or, where free memory is measured, outside the memory reserve;
  * or a device error): the engine keeps its old formula, and its rows may be gone, as after
  * gpap_engine_trim. A sampler made after an add takes the engine's kernel as it finds it: where an
@@ -690,10 +693,10 @@ gpap_status gpap_num_propagated(gpap_engine *e, int32_t *out_host, int32_t capac
 gpap_status gpap_sat_rows(gpap_engine *e, const int32_t *rows, int32_t n_rows, int32_t *out_host);
 
 /* (rows, num_long) RAW packed words (sat_count | sum << SHIFT), unmasked, LONG clauses only —
- * binary/unit clauses have no per-row words. Tests/debugging: this is the CLEAN-mode identity
- * gate's readout (gpap_engine_num_long gives the row width). */
+ * binary/unit clauses have no per-row words. An int32 word is zero-extended. Tests/debugging:
+ * this is the CLEAN-mode identity gate's readout (gpap_engine_num_long gives the row width). */
 gpap_status gpap_packed_rows(gpap_engine *e, const int32_t *rows, int32_t n_rows,
-                             int32_t *out_host);
+                             int64_t *out_host);
 
 /* ------------------------------------------------------------------ counters + sizing */
 
@@ -786,11 +789,14 @@ int32_t gpap_trail_cap(int32_t num_vars);
 /* Device bytes ONE row of engine state costs — the exact allocation list, not an estimate.
  * Pass trail_cap <= 0 for the default. `num_long` is gpap_formula_info.num_long, NOT
  * num_clauses: only clauses of length >= 3 carry a packed word. Passing the total is silent
- * and shrinks the batch (measured; docs/findings/BINARY_OCC_FINDINGS.md). */
-int64_t gpap_row_bytes(int32_t num_long, int32_t N, int32_t trail_cap);
+ * and shrinks the batch (measured; docs/findings/BINARY_OCC_FINDINGS.md). `shift` is the
+ * packed word's layout (gpap_formula_info.shift, or gpap_engine_shift under a pin): the int64
+ * word, 32, costs 8 bytes a long clause and an int32 word 4. */
+int64_t gpap_row_bytes(int32_t num_long, int32_t N, int32_t shift, int32_t trail_cap);
 /* Largest K fitting `bytes` for a formula shape. `cap` <= 0 means uncapped.
- * `num_long` as above — gpap_formula_info.num_long, not num_clauses. */
-int32_t gpap_compute_k_safe(int32_t num_long, int32_t N, int64_t bytes, int32_t cap);
+ * `num_long` and `shift` as above — gpap_formula_info.num_long, not num_clauses. */
+int32_t gpap_compute_k_safe(int32_t num_long, int32_t N, int32_t shift, int64_t bytes,
+                            int32_t cap);
 /* THE default batch cap — the `cap` above for a caller who does not want to think about K: a
  * number of rows per warp `device` keeps resident, so it differs from card to card, and a fixed
  * number where the resident warps are unknown (opencl). A saturation limit, not a memory bound:

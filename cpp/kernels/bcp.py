@@ -11,9 +11,10 @@ clauses are IMPLICATION EDGES in the binary prefix of each occ segment (payload 
 literal) propagated by one bitmap push, and units live in the flush cache.
 
 Both row states are single words updated by ONE op whose old value IS the detection logic:
-  * PACKED clause word, one int32 per (row, clause): low SHIFT bits = sat_count, the bits above
-    = SUM of the non-falsified literal indices modulo their width. The split is the SHIFT
-    argument (_fields; the engine picks it, gpap_packed_shift). Every
+  * PACKED clause word, one per (row, clause): low SHIFT bits = sat_count, the bits above =
+    SUM of the non-falsified literal indices modulo their width. An int32 word takes its split
+    as the SHIFT argument and an int64 word is split 32|32 (_fields; the engine picks the
+    layout, gpap_packed_shift). Every
     removal is exact mod 2^F, so at sat_count==1 the sum field IS the last literal, and one
     falsified literal costs one subtraction st -= 1 + (neg << SHIFT) — the count never borrows,
     the sum wraps off the top. In WAVE that subtraction is a tl.atomic_add whose RETURN gives
@@ -63,11 +64,17 @@ import triton.language as tl
 @triton.jit
 def _fields(st_row, SHIFT):
     """The packed word's split, in the word's own type (read off the pointer): the shift, the
-    count mask and the sum mask. The split is SHIFT, an argument read at run time, so one binary
-    serves every split; marking SHIFT constexpr again would need a binary per split."""
+    count mask and the sum mask. An int32 word takes its split from SHIFT, an argument read at
+    run time, so one binary serves every split. An int64 word is split 32|32 and its build never
+    reads SHIFT: these three fold to constants there, and the argument stays so that both
+    layouts' kernels take the same list (cpp/tools/build_kernels.py). Marking SHIFT constexpr
+    again would need a binary per split."""
     WT = st_row.dtype.element_ty
     BITS: tl.constexpr = WT.primitive_bitwidth
-    sh = tl.cast(SHIFT, WT)
+    if BITS == 64:
+        sh = tl.cast(32, WT)
+    else:
+        sh = tl.cast(SHIFT, WT)
     one = tl.cast(1, WT)
     return sh, (one << sh) - 1, (one << (BITS - sh)) - 1
 

@@ -103,7 +103,7 @@ int main() {
         }
         const int64_t rows = gpap_check_chunk_size(e, (int64_t)1 << 40, 1);
         std::printf("%lld %d %lld %s\n", (long long)rows, (int)gpap_engine_batch_bound(e),
-                    (long long)gpap_row_bytes(gpap_engine_num_long(e), n, 0),
+                    (long long)gpap_row_bytes(gpap_engine_num_long(e), n, gpap_engine_shift(e), 0),
                     rows > 0 ? "-" : gpap_last_error());
         gpap_engine_free(e);
     }

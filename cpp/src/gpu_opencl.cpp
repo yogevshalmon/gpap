@@ -26,7 +26,14 @@
  *     since gpap uses a clock only where its rate is stated (issue 100), and a device whose
  *     compiler refuses the clock runs without one. The stamp kernel "clock", and the queued
  *     kernels built to stop (the `_stop` keys), exist only where a clock does, and
- *     stated_clock_hz() says its rate. */
+ *     stated_clock_hz() says its rate;
+ *   * THE INT64 PACKED WORD (bcp.cl, "the packed word"): the kernels that read a packed word
+ *     are compiled a second time for it, as a second pair of programs, the first time an
+ *     engine asks for one of them, which is when it is created (engine_init). Most formulas
+ *     never need them, and a compile takes seconds. Their WAVE kernels need 64-bit atomics, an
+ *     extension: a device that does not list it has no int64 WAVE kernel, and runs that word as
+ *     a device that cannot form a WAVE work group runs any (scalar, and in chunks: the queue
+ *     runs WAVE). */
 #include "gpap_internal.hpp"
 #include "gpap/opencl_launch.hpp"
 
@@ -201,6 +208,13 @@ struct ClDevice {
     cl_context ctx = nullptr;
     cl_program program = nullptr;
     cl_program program_pieces = nullptr;
+    /* The same two for the int64 packed word, built on the first ask for a .p64 kernel
+     * (ensure_word64): what the device has of them, and the build log of a refusal. */
+    bool word64_tried = false;
+    Word64 word64 = NO_WORD64;
+    std::string word64_error;
+    cl_program program64 = nullptr;
+    cl_program program64_pieces = nullptr;
 };
 
 /* OpenCL has no free-memory query: the report is the device total, and its one-buffer limit. */
@@ -394,23 +408,28 @@ gpap_status device_at(int ordinal, ClDevice **out) {
 }
 
 /* bcp.cl compiled on the device's context for row buffers of up to `pieces` buffers, with the
- * device's clock. */
-gpap_status build_program(ClDevice *d, int pieces, cl_program *out) {
+ * device's clock: its int32-word program, or with `word64` the int64-word one, with or without
+ * its WAVE kernels. */
+gpap_status build_program(ClDevice *d, int pieces, cl_program *out, Word64 word64 = NO_WORD64) {
     cl_int rc = CL_SUCCESS;
     const char *src = gpap_cl_source;
     const size_t len = gpap_cl_source_len;
     cl_program prog = g_cl.clCreateProgramWithSource(d->ctx, 1, &src, &len, &rc);
     if (rc != CL_SUCCESS || !prog) return cl_fail("clCreateProgramWithSource", rc);
-    const std::string options = "-D GPAP_PIECES=" + std::to_string(pieces) +
-                                (d->clock == ClClock::PTX ? " -D GPAP_CLOCK_PTX" : "");
+    const std::string options =
+        "-D GPAP_PIECES=" + std::to_string(pieces) +
+        (d->clock == ClClock::PTX ? " -D GPAP_CLOCK_PTX" : "") +
+        (word64 >= WORD64 ? " -D GPAP_WORD64" : "") +
+        (word64 == WORD64_ATOMICS ? " -D GPAP_WORD64_ATOMICS" : "");
     rc = g_cl.clBuildProgram(prog, 1, &d->id, options.c_str(), nullptr, nullptr);
     if (rc != CL_SUCCESS) {
         size_t n = 0;
         g_cl.clGetProgramBuildInfo(prog, d->id, CL_PROGRAM_BUILD_LOG, 0, nullptr, &n);
         std::string log(n, '\0');
         if (n) g_cl.clGetProgramBuildInfo(prog, d->id, CL_PROGRAM_BUILD_LOG, n, &log[0], nullptr);
-        set_error("OpenCL: cpp/kernels/bcp.cl (%d pieces) failed to compile on %s (%d). Build "
-                  "log:\n%.700s", pieces, d->name.c_str(), (int)rc, log.c_str());
+        set_error("OpenCL: cpp/kernels/bcp.cl (%d pieces%s) failed to compile on %s (%d). Build "
+                  "log:\n%.700s", pieces, word64 >= WORD64 ? ", the int64 packed word" : "",
+                  d->name.c_str(), (int)rc, log.c_str());
         g_cl.clReleaseProgram(prog);
         return GPAP_ERR_KERNEL;
     }
@@ -453,6 +472,33 @@ gpap_status ensure_program(ClDevice *d) {
     return GPAP_OK;
 }
 
+/* The device's int64-word programs, built on the first ask (the plug's header says when). Call
+ * with g_mu held, on a device ensure_program has opened. With the 64-bit atomics where the
+ * device lists the extension, and without them where it does not or its compiler refuses
+ * them; a device that compiles neither has no int64 word, and says why when asked for a
+ * kernel of it (bind). The last error is left as it was: this is a question, not a call. */
+void ensure_word64(ClDevice *d) {
+    if (d->word64_tried) return;
+    d->word64_tried = true;
+    const std::string before = get_error();
+    Word64 have = device_string(d->id, CL_DEVICE_EXTENSIONS).find("cl_khr_int64_base_atomics") !=
+                          std::string::npos
+                      ? WORD64_ATOMICS
+                      : WORD64;
+    if (build_program(d, 1, &d->program64, have) != GPAP_OK && have == WORD64_ATOMICS) {
+        have = WORD64;
+        build_program(d, 1, &d->program64, have);
+    }
+    if (!d->program64) {
+        d->word64_error = get_error();
+    } else {
+        d->word64 = have;
+        if (d->pieces > 1 && build_program(d, d->pieces, &d->program64_pieces, have) != GPAP_OK)
+            d->word64_error = get_error();        /* said when a split row buffer needs it */
+    }
+    set_error("%s", before.c_str());
+}
+
 /* ------------------------------------------------------------------ one open device */
 
 /* Whether a watchdog kills the device's long kernels: NVIDIA's query where it has one, else any
@@ -461,7 +507,7 @@ bool timeout_of(const ClDevice *d);
 
 class OpenClGpu final : public Gpu {
   public:
-    OpenClGpu(const ClDevice *d, cl_command_queue queue, cl_mem null_buf)
+    OpenClGpu(ClDevice *d, cl_command_queue queue, cl_mem null_buf)
         : d_(d), queue_(queue), null_buf_(null_buf) {}
 
     ~OpenClGpu() override {
@@ -618,9 +664,10 @@ class OpenClGpu final : public Gpu {
 
     /* A WAVE kernel needs work groups of kWaveW items: a device that cannot form one does not
      * have it, and the engine then dispatches scalar. The clock stamp and the queued kernels
-     * built to stop exist only where bcp.cl was compiled with a clock. */
+     * built to stop exist only where bcp.cl was compiled with a clock. A kernel of the int64
+     * packed word exists where its program compiled, which the first ask finds out. */
     bool has_kernel(const char *key) const override {
-        return kernel_available(key, d_->max_group, d_->clock != ClClock::NONE);
+        return kernel_available(key, d_->max_group, d_->clock != ClClock::NONE, word64_for(key));
     }
 
     bool kernel_timeout() const override { return timeout_of(d_); }
@@ -786,6 +833,18 @@ class OpenClGpu final : public Gpu {
                       d_->name.c_str());
             return GPAP_ERR_KERNEL;
         }
+        const Word64 word64 = word64_for(key);
+        if (spec->word != W32 && word64 == NO_WORD64) {
+            set_error("kernel '%s' is of the int64 packed word, which bcp.cl does not compile "
+                      "for on %s: %.600s", key, d_->name.c_str(), d_->word64_error.c_str());
+            return GPAP_ERR_KERNEL;
+        }
+        if (spec->word == W64_ATOMIC && word64 < WORD64_ATOMICS) {
+            set_error("kernel '%s' updates an int64 packed word with a 64-bit atomic "
+                      "(cl_khr_int64_base_atomics), which %s does not have. Use the scalar "
+                      "kernel (GPAP_KERNEL=scalar) on this device", key, d_->name.c_str());
+            return GPAP_ERR_KERNEL;
+        }
         if (!has_kernel(key)) {
             set_error("kernel '%s' needs work groups of %d items and %s allows %zu. Use the "
                       "scalar kernel (GPAP_KERNEL=scalar) on this device", key, spec->chunk,
@@ -795,10 +854,12 @@ class OpenClGpu final : public Gpu {
         const std::string fn = function_name(key);
         /* A split buffer exists only where the device takes pieces, whose program was built
          * with the first (ensure_program). */
-        cl_program program = split ? d_->program_pieces : d_->program;
+        cl_program program = spec->word != W32 ? (split ? d_->program64_pieces : d_->program64)
+                                               : (split ? d_->program_pieces : d_->program);
         if (!program) {
             set_error("OpenCL: kernel '%s' was given a row buffer in pieces, and this device has "
-                      "no program for them", key);
+                      "no program for them%s%.600s", key, spec->word != W32 ? ": " : "",
+                      spec->word != W32 ? d_->word64_error.c_str() : "");
             return GPAP_ERR_KERNEL;
         }
         cl_int rc = CL_SUCCESS;
@@ -861,7 +922,19 @@ class OpenClGpu final : public Gpu {
         return GPAP_OK;
     }
 
-    const ClDevice *d_;
+    /* What the device has of the int64-word program, for a key that needs it: asked once a
+     * device, and compiled then. Where the program did not compile, its build log is left as
+     * the last error, for the caller that reports the missing kernel (engine_init). */
+    Word64 word64_for(const char *key) const {
+        const ClSpec *spec = find_spec(key);
+        if (!spec || spec->word == W32) return NO_WORD64;
+        std::lock_guard<std::mutex> lock(g_mu);
+        ensure_word64(d_);
+        if (d_->word64 == NO_WORD64) set_error("%s", d_->word64_error.c_str());
+        return d_->word64;
+    }
+
+    ClDevice *d_;                           /* in g_devices, which outlives every engine */
     cl_command_queue queue_;                /* in order: a launch sees every earlier one */
     cl_mem null_buf_;                       /* what a kernel gets for a "no buffer" argument */
     std::unordered_map<std::string, Bound> kernels_[2];   /* bound from each program: 1 = pieces */

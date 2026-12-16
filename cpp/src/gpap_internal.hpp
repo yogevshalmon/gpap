@@ -4,6 +4,7 @@
 #define GPAP_INTERNAL_HPP
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <new>
@@ -382,25 +383,51 @@ inline bool is_long_clause(int32_t n) { return n >= kMinLongLen; }
  * ((2N + 31) / 32) are int32 everywhere. */
 constexpr int32_t kMaxVars = (INT32_MAX - 31) / 2;
 
-/* THE PACKED WORD'S SPLIT (docs/ENGINE.md §2), the count field's bits, 1..30: an int32 word's
- * low `shift` bits count a clause's literals not yet false and the other 32 - shift hold the
- * sum of their indices. The kernels take the split as an argument, so every split runs the
- * same binaries. The rule (packed_shift): the sum field is as wide as the value 2N needs and
- * the count field is the rest, so the split follows from the variable count alone and adding
- * clauses never moves it; a formula whose longest clause does not fit that count field is
- * refused. */
-/* The longest clause a split's count field holds. */
-inline int32_t packed_max_len(int32_t shift) { return (int32_t)((1u << shift) - 1u); }
-/* The layout tag in a kernel's key: fixpoint.p32.w1, sound_rows.p32, ... */
-inline const char *packed_tag(int32_t) { return "p32"; }
-/* The split of a formula shape (formula.cpp): the rule's, or `pin` (gpap_engine_options'
+/* THE PACKED WORD'S LAYOUT (docs/ENGINE.md §2), named by one number, the count field's bits:
+ *   1..30  an int32 word: its low `shift` bits count a clause's literals not yet false and
+ *          the other 32 - shift hold the sum of their indices. The kernels take the split as
+ *          an argument, so every split runs the same binaries.
+ *   32     an int64 word split 32|32, for a formula no int32 split holds.
+ * The rule (packed_shift): the sum field is as wide as the value 2N needs and the count field
+ * is the rest, so the split follows from the variable count alone and adding clauses never
+ * moves it; the int64 word wherever the longest clause does not fit the count field that
+ * leaves. */
+constexpr int32_t kWideShift = 32;
+inline bool packed_wide(int32_t shift) { return shift == kWideShift; }
+/* int32 units per packed word. Every host array of words is int32 (an int64 word as its eight
+ * bytes), and every size of one, on the host or the device, is in these units. */
+inline int32_t packed_ints(int32_t shift) { return packed_wide(shift) ? 2 : 1; }
+/* The longest clause a layout's count field holds. */
+inline int32_t packed_max_len(int32_t shift) {
+    return shift >= 31 ? INT32_MAX : (int32_t)((1u << shift) - 1u);
+}
+/* The layout tag in a kernel's key: fixpoint.p32.w1, sound_rows.p64, ... */
+inline const char *packed_tag(int32_t shift) { return packed_wide(shift) ? "p64" : "p32"; }
+/* The layout of a formula shape (formula.cpp): the rule's, or `pin` (gpap_engine_options'
  * force_shift; 0 = none) where the shape fits it, else GPAP_ERR_ENVELOPE with the message set.
  * THE owner of the rule and of its message. */
 gpap_status packed_shift(int32_t num_vars, int32_t max_clause_len, int32_t pin, int32_t *out);
 /* One packed word at `at`, as the device holds it: `count`, and `sum` cut to its field. */
 inline void packed_put(int32_t *at, int32_t shift, uint32_t count, uint32_t sum) {
-    const uint32_t mask = (uint32_t)((1ull << (32 - shift)) - 1);
-    *at = (int32_t)(count | ((sum & mask) << shift));
+    if (packed_wide(shift)) {
+        const uint64_t w = (uint64_t)count | ((uint64_t)sum << 32);
+        std::memcpy(at, &w, sizeof w);
+    } else {
+        const uint32_t mask = (uint32_t)((1ull << (32 - shift)) - 1);
+        *at = (int32_t)(count | ((sum & mask) << shift));
+    }
+}
+/* The word at `at`, whole: an int32 word zero-extended. */
+inline int64_t packed_get(const int32_t *at, int32_t shift) {
+    if (!packed_wide(shift)) return (int64_t)(uint32_t)*at;
+    int64_t w;
+    std::memcpy(&w, at, sizeof w);
+    return w;
+}
+/* Its count field. */
+inline uint32_t packed_count(const int32_t *at, int32_t shift) {
+    const uint64_t w = (uint64_t)packed_get(at, shift);
+    return (uint32_t)(w & ((1ull << shift) - 1));
 }
 
 }  // namespace gpap
@@ -496,9 +523,10 @@ struct FormulaState {
     MemHolder mem;                     /* declared before every buffer, which uncounts itself here */
 
     int32_t num_vars = 0, num_clauses = 0, nw = 0;
-    int32_t shift = 0;                 /* the packed word's split (packed_shift): f->shift, or
+    int32_t shift = 0;                 /* the packed word's layout (packed_shift): f->shift, or
                                           the force_shift pin. Every launch that reads a word
                                           passes it as the kernel's last argument */
+    int32_t pw() const { return packed_ints(shift); }              /* int32 per packed word */
     std::string tag() const { return packed_tag(shift); }          /* in its kernels' keys */
     int32_t num_long = 0;              /* packed-word (state) clauses; num_clauses stays TOTAL,
                                           n_pairs = soundness pairs (binaries + units as (u,u)) */
@@ -683,12 +711,14 @@ struct gpap_probe {
 
 namespace gpap {
 inline void pack_long_init(const gpap_formula *f, int32_t shift, std::vector<int32_t> &out) {
-    out.assign((size_t)f->num_long, 0);
+    const size_t pw = (size_t)packed_ints(shift);
+    out.assign((size_t)f->num_long * pw, 0);
     size_t j = 0;
     for (int32_t c = 0; c < f->num_clauses; ++c) {
         const int32_t n = f->clause_sizes[(size_t)c];
         if (!is_long_clause(n)) continue;
-        packed_put(out.data() + j++, shift, (uint32_t)n, (uint32_t)f->lit_sum[(size_t)c]);
+        packed_put(out.data() + j, shift, (uint32_t)n, (uint32_t)f->lit_sum[(size_t)c]);
+        j += pw;
     }
 }
 }  // namespace gpap
