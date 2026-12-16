@@ -69,9 +69,10 @@ One rule picks the layout (`gpap_packed_shift`): the sum field as wide as the va
 the count field the rest of an int32 word. It follows from the variable count alone, so adding
 clauses never moves it, and it is a kernel argument, so every split runs the same binaries. A
 formula whose longest clause does not fit takes the int64 word, slower and at 8 bytes a long
-clause; none is refused for its shape. `force_shift` or `GPAP_SHIFT` pins a layout. Why a
-bitmap: `l` and `l^1` share a 32-bit word, so one load (or one atomic) answers free /
-duplicate / contradiction together, and the assignment is 8× smaller than a byte per literal.
+clause; none is refused for its shape. `force_shift` or `GPAP_SHIFT` pins a layout
+([findings/PACKED_WORD_FINDINGS.md](findings/PACKED_WORD_FINDINGS.md)). Why a bitmap: `l` and
+`l^1` share a 32-bit word, so one load (or one atomic) answers free / duplicate / contradiction
+together, and the assignment is 8× smaller than a byte per literal.
 
 ## 3. Lifecycle
 

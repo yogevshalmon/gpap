@@ -21,7 +21,8 @@ libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, 
   words; `force_shift` takes any int32 split or 32, the int64 word, and `GPAP_SHIFT` pins one
   for every engine. A host plug updates its launches: kernel keys name the word (`.p32`,
   `.p64`), every kernel that reads one takes the split last, and `bcp.cl` compiles a second
-  time for the int64 word (`-D GPAP_WORD64`).
+  time for the int64 word (`-D GPAP_WORD64`). Measured:
+  [docs/findings/PACKED_WORD_FINDINGS.md](docs/findings/PACKED_WORD_FINDINGS.md).
 
 ## 0.5.0 — 2026-12-14
 
