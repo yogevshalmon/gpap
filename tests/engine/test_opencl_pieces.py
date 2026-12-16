@@ -263,7 +263,7 @@ def _fixpoint_workload(mode: str, shift: int) -> dict:
                    "folds": int(fx.folds), "passes": int(fx.passes), "marked": int(fx.marked)}
         got["queued"] = e.queue_stats()[0]
         got["rows"] = e.K
-        got["rows_per_buffer"] = LIMIT // (4 * e.num_long)
+        got["rows_per_buffer"] = _limit(shift) // (_word(shift) * e.num_long)
         got["root"] = e.flushed_assignment().astype(int).tolist()
         got["packed"] = e.packed_rows(np.arange(e.K, dtype=np.int32)).tolist()
         got["assignment"] = e.rows_assignment(np.arange(e.K, dtype=np.int32)).astype(int).tolist()
@@ -436,7 +436,8 @@ def test_wide_probes_and_checks_answer_as_one_buffer(mode, tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-def test_the_fixpoints_folds_move_rows_in_pieces_as_in_one_buffer(mode, tmp_path):
+@pytest.mark.parametrize("shift", [16, 32])
+def test_the_fixpoints_folds_move_rows_in_pieces_as_in_one_buffer(mode, shift, tmp_path):
     """The fixpoint folds on the queue's rows (QueuedCall::fold): row 0 propagates the units and
     is copied out as the new baseline, and the rebase kernel moves every row to it from row 0 of
     the trail, three row buffers a launch, as the probe kernel probes and marks on them. Under
@@ -445,9 +446,10 @@ def test_the_fixpoints_folds_move_rows_in_pieces_as_in_one_buffer(mode, tmp_path
     buffer, on a chain of folds and on a fold that takes the rebase's streaming branch, and
     every row ends at the new baseline: its packed words row 0's, its assignment the root.
     Which probes a mark answers is a race, so of the marks only that both runs mark is
-    checked."""
-    split = _run("fixpoint", mode, 16, LIMIT, tmp_path)
-    whole = _run("fixpoint", mode, 16, None, tmp_path)
+    checked. On an int32 split and on the int64 word, whose probe and rebase kernels are
+    built apart."""
+    split = _run("fixpoint", mode, shift, _limit(shift), tmp_path)
+    whole = _run("fixpoint", mode, shift, None, tmp_path)
     for which in ("chain", "deep"):
         s, w = split[which], whole[which]
         assert s["queued"] > 0 and s["folds"] >= 1, (which, s["queued"], s["folds"])

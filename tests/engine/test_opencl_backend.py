@@ -230,12 +230,14 @@ def test_wave_and_scalar_reach_the_same_fixpoint():
 
 
 @opencl
-def test_selections_and_readouts_match_a_host_recount():
+@pytest.mark.parametrize("shift", [0, 32])
+def test_selections_and_readouts_match_a_host_recount(shift):
     """The support kernels (completion mask, flag count, bit gathers, soundness check, counter
-    accumulation) equal the same quantities recomputed on the host from the row state."""
+    accumulation) equal the same quantities recomputed on the host from the row state, on the
+    formula's own split and on the int64 word, whose soundness check is built apart."""
     exercised = {"complete": 0, "unsound": 0, "implied": 0}
     for rng, nv, clauses, f in _formulas(11, 12, nv_max=14):
-        eng = _engine("opencl", f)
+        eng = _engine("opencl", f, force_shift=shift)
         K = 40
         # Wide assumption sets, so some rows end fully assigned and some conflict.
         sets = random_assumptions(rng, nv, K, wmin=nv // 2, wmax=nv)
