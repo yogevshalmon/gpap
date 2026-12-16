@@ -52,7 +52,7 @@ gpap_status gpap::formula_state_upload(const std::shared_ptr<Device> &dev, const
         if (shift == f->shift) {
             GPAP_TRY(put(*F, F->packed_init, f->packed_init.data(),
                          f->packed_init.size() * sizeof(int32_t)));
-        } else {   /* pinned to the other split: re-pack the LONG clauses from sizes + sums */
+        } else {   /* a pinned layout: re-pack the LONG clauses from sizes + sums */
             std::vector<int32_t> pk;
             pack_long_init(f, shift, pk);
             GPAP_TRY(put(*F, F->packed_init, pk.data(), pk.size() * sizeof(int32_t)));
@@ -104,15 +104,12 @@ gpap_status gpap::formula_growth_plan(const FormulaState &old, const int32_t *fl
         return st;
     }
     std::unique_ptr<gpap_formula> add(raw);
-    /* N never changes, so neither does the split: a clause past its length bound is refused.
-     * The engine's split, which may be a pin, not the one the builder would pick. */
-    const PackedSplit *sp = nullptr;
-    for (const auto &cand : kPackedSplits)
-        if (cand.shift == old.shift) sp = &cand;
-    if (!sp || add->max_clause_len > sp->max_len) {
+    /* N never changes, so neither does the split (packed_shift): a clause past its count field
+     * is refused. The engine's split, which may be a pin, not the one the builder would pick. */
+    if (add->max_clause_len > packed_max_len(old.shift)) {
         set_error("gpap_engine_add_clauses: a clause of %d literals does not fit the engine's "
-                  "packed split (shift %d holds at most %d)", add->max_clause_len, old.shift,
-                  sp ? sp->max_len : 0);
+                  "packed word (split %d|%d counts at most %d)", add->max_clause_len,
+                  old.shift, 32 - old.shift, packed_max_len(old.shift));
         return GPAP_ERR_ENVELOPE;
     }
     if ((int64_t)h->num_clauses + add->num_clauses > INT32_MAX) {
@@ -169,7 +166,6 @@ gpap_status gpap::formula_growth_plan(const FormulaState &old, const int32_t *fl
     };
     /* A word is the count and the sum of the literals not yet false, as the kernels keep it: each
      * falsified literal takes 1 + (its index << shift) off its clause's word. */
-    const uint32_t sum_mask = (uint32_t)((1ull << (32 - old.shift)) - 1);
     int32_t long_id = old.num_long;
     const int32_t *lit = flat.data() + n_old;
     for (int32_t c = 0; c < add->num_clauses; ++c) {
@@ -187,7 +183,7 @@ gpap_status gpap::formula_growth_plan(const FormulaState &old, const int32_t *fl
             }
         }
         if (is_long_clause(k))
-            g->words[(size_t)long_id++] = (int32_t)(count | ((sum & sum_mask) << old.shift));
+            packed_put(g->words.data() + (size_t)long_id++, old.shift, count, sum);
         if (!satisfied) {
             if (count == 0) g->conflict = true;
             else if (count == 1) g->forced.push_back(open);

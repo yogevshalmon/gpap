@@ -3,7 +3,7 @@
  * and the fast path) and gpu_opencl.cpp (OpenCL and cpp/kernels/bcp.cl). Nothing above this
  * header names a GPU library, so a new one is one more plug.
  *
- * A kernel is named by its KEY ("fixpoint.s16.w0", the names of cpp/tools/build_kernels.py) and
+ * A kernel is named by its KEY ("fixpoint.p32.w0", the names of cpp/tools/build_kernels.py) and
  * runs over a WORK EXTENT (n0, n1): rows, or rows x columns. Its arguments are listed in the
  * order of the Triton signature. How an extent becomes a launch grid, and how the arguments
  * reach the kernel, is the plug's business: the CUDA plug passes them as they are, the OpenCL

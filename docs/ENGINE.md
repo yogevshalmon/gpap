@@ -57,21 +57,18 @@ decrement only happens at `sat_count ≥ 1` (a row that reaches 0 has conflicted
 the `−1` never borrows into the sum, and the sum wraps off the top of the word.
 
 ```
- SHIFT = 16   (16|16 split: 2N ≤ 65,535, clause length ≤ 65,535)
-   bit:  31                     16 15                      0
-        +-------------------------+-------------------------+
-        |  Σ surviving lits % 2^16 |        sat_count        |
-        +-------------------------+-------------------------+
-
- SHIFT = 8    (8|24 "wide" split: 2N ≤ 16,777,215, clause length ≤ 255)
-   bit:  31                                  8 7            0
-        +--------------------------------------+--------------+
-        |      Σ surviving lits % 2^24          |  sat_count   |
-        +--------------------------------------+--------------+
+ SHIFT = 32 − (the bits the value 2N needs)
+   bit:  31                      SHIFT SHIFT−1              0
+        +---------------------------+-----------------------+
+        |     Σ surviving lits      |       sat_count       |
+        +---------------------------+-----------------------+
 ```
 
-The split is chosen per formula — 16|16 when it fits, else 8|24. A formula outside both
-envelopes is rejected at construction; there is no slower fallback. Why a bitmap: `l` and `l^1`
+One rule picks the split (`gpap_packed_shift`): the sum field as wide as the value 2N needs,
+the count field the rest of the word. It follows from the variable count alone, so adding
+clauses never moves it, and it is a kernel argument, so every split runs the same binaries. A
+formula whose longest clause does not fit the count field is refused at construction; there is
+no slower fallback. `force_shift` or `GPAP_SHIFT` pins a split. Why a bitmap: `l` and `l^1`
 share a 32-bit word, so one load (or one atomic) answers free / duplicate / contradiction
 together, and the assignment is 8× smaller than a byte per literal.
 
@@ -467,7 +464,7 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 - **Every emitted model is verifiable** by anyone: a full assignment satisfying every clause,
   checked on the device before it is returned and re-checkable on the host.
 - **Validated** against a pure-Python reference BCP (`tests/reference/bcp.py`) and a reference
-  formula builder (`tests/reference/formula.py`), in both kernels and both packed splits, plus a
+  formula builder (`tests/reference/formula.py`), in both kernels and several packed splits, plus a
   bit-identical model-count gate that re-runs on every kernel change.
 
 ## 10. Where the evidence lives

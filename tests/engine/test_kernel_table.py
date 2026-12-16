@@ -113,7 +113,7 @@ def test_only_the_builds_that_stop_read_the_device_clock(tmp_path):
     families = ("queue", "probe", "vivify", "vivify_win", "vivify_prefix")
     stops = sorted(k for k in table if k.startswith(tuple(f + "_stop." for f in families)))
     plain = sorted(k for k in table if k.startswith(tuple(f + "." for f in families)))
-    assert len(stops) == 20 and len(plain) == 20, (stops, plain)
+    assert len(stops) == 10 and len(plain) == 10, (stops, plain)
     for key in stops + ["clock"]:
         sass = _sass(table[key], tmp_path, key)
         assert "SR_GLOBALTIMER" in sass, f"{key} never reads the device clock"
@@ -147,7 +147,7 @@ def test_wave_atomics_are_relaxed_and_ordered_by_barriers(tmp_path):
         assert wave["BAR.SYNC"] == scalar["BAR.SYNC"] + 2, \
             f"{key}: {wave['BAR.SYNC']} barriers, its scalar twin {scalar['BAR.SYNC']}"
         checked += 1
-    assert checked == 30, f"checked {checked} WAVE kernels, expected 30"
+    assert checked == 15, f"checked {checked} WAVE kernels, expected 15"
 
 
 @pytest.mark.gpu

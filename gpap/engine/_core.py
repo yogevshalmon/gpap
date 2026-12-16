@@ -20,7 +20,7 @@ import numpy as np
 
 
 GPAP_OK = 0
-_STATUS = {0: "OK", 1: "bad argument", 2: "GPU driver error", 3: "formula outside packed envelopes",
+_STATUS = {0: "OK", 1: "bad argument", 2: "GPU driver error", 3: "packed word too narrow",
            4: "I/O error", 5: "missing kernel", 6: "allocation failed"}
 
 
@@ -33,7 +33,8 @@ class GpapError(RuntimeError):
 
 
 class EnvelopeError(GpapError, ValueError):
-    """The formula is outside both packed splits; also a ValueError, which suite drivers catch."""
+    """No packed split, or not the pinned one, holds the formula, or an engine's word a clause
+    added to it (GPAP_ERR_ENVELOPE); also a ValueError, which suite drivers catch."""
 
 
 class GpapMemoryError(GpapError, MemoryError):
@@ -48,7 +49,7 @@ _LIB = None
 #: bindings and the library come from one tree, so load() takes that version alone. Another may
 #: take other arguments under the same names (0.5's apply reads int32 literals where 0.4's read
 #: int64), and load() refuses it rather than misread every call. tests/repo checks the two agree.
-ABI_VERSION = (0, 5)
+ABI_VERSION = (0, 6)
 
 
 class LibraryVersionError(GpapError):
@@ -258,7 +259,7 @@ def _declare(lib: ctypes.CDLL, path) -> None:
         ("gpap_formula_clause_arrays", [c_void_p, _I32P, _I32P], c_int),
         ("gpap_formula_clauses", [c_void_p, _I32P, _I64P], c_int),
         ("gpap_formula_support", [c_void_p, _I32P, _I32P], c_int),
-        ("gpap_packed_envelope", [c_int32, c_int32, _I32P], c_int),
+        ("gpap_packed_shift", [c_int32, c_int32], c_int32),
         ("gpap_engine_create", [c_void_p, POINTER(EngineOptions), POINTER(c_void_p)], c_int),
         ("gpap_engine_free", [c_void_p], None),
         ("gpap_engine_set_mode", [c_void_p, c_int], c_int),
@@ -620,14 +621,11 @@ def _pool_arg(pool) -> tuple:
     return arr.ctypes.data_as(_I32P), int(arr.size)
 
 
-def packed_envelope(num_vars: int, max_clause_len: int) -> "tuple[int | None, str]":
-    """(SHIFT, "") when the formula shape fits a packed split, else (None, reason)."""
-    lib = load()
-    shift = c_int32(0)
-    st = lib.gpap_packed_envelope(num_vars, max_clause_len, byref(shift))
-    if st == GPAP_OK:
-        return int(shift.value), ""
-    return None, lib.gpap_last_error().decode(errors="replace")
+def packed_shift(num_vars: int, max_clause_len: int) -> int:
+    """The packed word's split for a formula shape, as the library's rule picks it
+    (`gpap_packed_shift`): the count field's bits, 1..30; 0 where no split holds the formula,
+    whose Engine then raises EnvelopeError."""
+    return int(load().gpap_packed_shift(int(num_vars), int(max_clause_len)))
 
 
 class Formula:
@@ -728,7 +726,9 @@ class Engine:
                  force_shift: int = 0, vscan: int = 0):
         """`mode=None` means "auto": the CORE picks the kernel on every reset(K) and honours
         $GPAP_KERNEL=scalar|wave there, so the override reaches every consumer. `requested_mode`
-        is what the caller asked for, `mode` what the core resolved; pin one only to A/B them."""
+        is what the caller asked for, `mode` what the core resolved; pin one only to A/B them.
+        `force_shift` pins the packed word's split (0: the formula's own, `packed_shift`), as
+        $GPAP_SHIFT does for every engine; `shift` is the one in use."""
         lib = load()
         self.requested_mode = mode or "auto"
         self._f = formula                       # keep the formula alive

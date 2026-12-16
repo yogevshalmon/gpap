@@ -540,7 +540,7 @@ gpap_status fixpoint_call(gpap_engine *e, const gpap_probe_options *opts, gpap_p
     if (batch <= 0) return e->sizing_status;           /* not one literal fits: engine_batch said why */
     Schedule s(*e->fs->host, assignment);
     bool queued = false;
-    if (e->gpu->has_kernel("rebase")) {
+    if (e->gpu->has_kernel(gpap::rebase_key(*e->fs).c_str())) {
         /* On the queue when it engages; a fold takes at most one block's literals. Its first
          * launch, where time matters, is the chunk it replaces (queue_blocks.hpp). */
         gpap::QueuedCall q(e);

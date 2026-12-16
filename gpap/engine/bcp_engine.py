@@ -17,30 +17,6 @@ from gpap.engine.calibrate import dispatch_mode
 from gpap.engine.device import resolve_device
 from gpap.engine.formula import CnfFormula
 
-# Packed envelopes. Two conditions make the sum-trick word exact and are the whole overflow story:
-# the sum field must hold any single literal index (2N <= 2^(32-SHIFT)) and the count field any
-# clause's length (max len <= 2^SHIFT - 1). A formula outside BOTH splits is REJECTED, so a suite
-# sweep should pre-check with packed_envelope().
-PACKED_SPLITS = ((16, 65535, 65535), (8, 0xFFFFFF, 255))   # (SHIFT, max 2N, max clause len)
-
-
-def packed_envelope(num_vars: int, max_clause_len: int) -> "tuple[int | None, str]":
-    """Pick the packed field split: (SHIFT, "") when it fits, else (None, reason). 16|16 whenever
-    2N fits, else the 8|24 "wide" split for the big unrolls."""
-    n2 = 2 * num_vars
-    for shift, max_2n, max_len in PACKED_SPLITS:
-        if n2 <= max_2n and max_clause_len <= max_len:
-            return shift, ""
-    return None, (f"outside the packed envelopes: 2N={n2}, max clause len={max_clause_len} "
-                  f"(16|16 needs 2N<=65535 and len<=65535; 8|24 needs 2N<={0xFFFFFF} and "
-                  f"len<=255)")
-
-
-def clauses_envelope(num_vars: int, clauses: list) -> "tuple[int | None, str]":
-    """packed_envelope of a clause list, measured as the builder measures it: a clause's length
-    is its count of DISTINCT literals (repeats are merged at build)."""
-    return packed_envelope(num_vars, max((len(set(c)) for c in clauses), default=0))
-
 
 def make_assumption_matrix(assumptions_lit_indices: list[list[int]]) -> np.ndarray:
     """list[list[int]] -> the (K, L) int32 decision matrix apply_and_propagate takes, L the
@@ -73,16 +49,17 @@ class BCPEngine:
     """
 
     def __init__(self, formula: CnfFormula, *, device: "int | None" = None,
-                 force_wide: bool = False, mode: "str | None" = None):
+                 force_shift: int = 0, mode: "str | None" = None):
         """`device` is a device number of the backend $GPAP_BACKEND names (None is 0). `mode`:
         None means "auto", which picks the propagate kernel per `reset(K)` (see `plan_for`);
         "scalar" is the serial-trail kernel, "wave" the warp-wide one, and naming either PINS
         it, as does $GPAP_KERNEL. Auto is resolved IN THE CORE on every `gpap_engine_reset`, so
-        the dispatch reaches every consumer; same fixpoints either way."""
+        the dispatch reaches every consumer; same fixpoints either way. `force_shift` pins
+        the packed word's split (`_core.Engine`); 0 is the formula's own."""
         self._formula = formula
         self._device = resolve_device(device)
         self._core = _core.Engine(formula.core, device=self._device, mode=mode,
-                                  force_shift=8 if force_wide else 0)
+                                  force_shift=force_shift)
         self._mode = self._core.requested_mode
 
 

@@ -151,10 +151,11 @@ extern "C" gpap_status gpap_check_sound(gpap_engine *e, int32_t slot, int32_t ma
     GPAP_TRY(e->staging_b.reserve(e->mem, (size_t)n));
     /* Long clauses against their packed words, binary/unit against the bitmap via the
      * (n_pairs, 2) pair list (helpers.py::sound_rows). */
-    const std::string key = "sound_rows.s" + std::to_string(e->fs->shift);
+    const std::string key = std::string("sound_rows.") + e->fs->tag();
     GPAP_TRY(e->gpu->run(key.c_str(), n, 1,
                          {buf(e->packed), buf(e->abits), buf(s.rows), i32(e->fs->num_long), i32(e->fs->nw),
-                          buf(e->fs->pair_check), i32(e->fs->n_pairs), buf(e->staging_b)}));
+                          buf(e->fs->pair_check), i32(e->fs->n_pairs), buf(e->staging_b),
+                          i32(e->fs->shift)}));
     return reduce_flags(e, e->staging_b, n, n_unsound_out);
 }
 

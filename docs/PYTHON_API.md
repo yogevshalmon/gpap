@@ -52,7 +52,8 @@ the tier the one-call faces are written on. Tier 3 is private: its surface track
 - **A device is a number**: `device=` is a device of the backend `GPAP_BACKEND` names, 0 by
   default, as in the C ABI; `gpap info` and `gpap.engine.device_info()` list them.
 - **Return types**: numpy arrays everywhere, in host memory, as the C++ face returns vectors.
-- **Errors**: out-of-envelope formulas raise `ValueError` at construction; a missing or stale
+- **Errors**: a formula no packed split holds, or a split pinned too narrow, raises `ValueError`
+  at construction; a missing or stale
   library raises with the build instructions; out-of-range literals raise before any GPU work.
 - **`__all__` is the contract.** What `gpap`, `gpap.engine` and `gpap.sampling` export is the
   supported API; anything reached another way may change without notice.

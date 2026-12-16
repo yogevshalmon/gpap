@@ -178,12 +178,13 @@ def test_merging_keeps_clause_count_and_order():
 
 
 @pytest.mark.core
-def test_the_envelope_is_chosen_from_the_merged_length():
-    """2N = 80,000 needs the 8|24 split, whose length field stops at 255. A clause written with
-    300 entries but two distinct literals fits it; measured before merging, it did not."""
-    f = _core.Formula.from_clauses(40_000, [[1] * 299 + [2], [3, 4, 5]])
+def test_the_split_is_chosen_from_the_merged_length():
+    """40,000 variables leave the packed word a 15-bit count field, 32,767 literals. A clause
+    written with 40,000 entries but two distinct literals fits it; measured before merging, no
+    split would have held it."""
+    f = _core.Formula.from_clauses(40_000, [[1] * 39_999 + [2], [3, 4, 5]])
     assert f.info.max_clause_len == 3
-    assert f.info.shift == 8
+    assert f.info.shift == 15
 
 
 @pytest.mark.core
@@ -492,9 +493,35 @@ def test_dimacs_parse_matches_the_reference_parser(tmp_path):
 
 
 @pytest.mark.core
-def test_envelope_matches():
-    """The packed-split envelope in cpp/src/runtime.cpp and its Python mirror (used to
-    pre-check formulas without CUDA) agree."""
-    from gpap.engine.bcp_engine import packed_envelope
-    for nv, ml in [(10, 3), (32767, 5), (33000, 5), (40000, 300), (9_000_000, 3)]:
-        assert _core.packed_envelope(nv, ml)[0] == packed_envelope(nv, ml)[0]
+def test_the_packed_split_follows_from_the_variable_count():
+    """gpap_packed_shift, the one rule: the sum field is as wide as the value 2N needs and the
+    count field is the rest of the word, whatever the clauses, while the longest fits it; else
+    no split holds the formula (0). Fails if the split depends on a clause, which an add could
+    then move, or if a field is a bit too narrow at a power of two."""
+    for nv, sum_bits in ((1, 2), (4, 4), (100, 8), (32_767, 16), (32_768, 17), (40_000, 17),
+                         (8_388_607, 24), (8_388_608, 25), (9_000_000, 25)):
+        for longest in (0, 3, 7):
+            assert _core.packed_shift(nv, longest) == 32 - sum_bits, (nv, longest)
+    # the count field's last length, then no split
+    assert _core.packed_shift(40_000, 2 ** 15 - 1) == 15
+    assert _core.packed_shift(40_000, 2 ** 15) == 0
+    assert _core.packed_shift(9_000_000, 127) == 7
+    assert _core.packed_shift(9_000_000, 128) == 0
+    assert _core.packed_shift(2 ** 30 - 16, 3) == 0        # no count field left for a clause
+
+
+@pytest.mark.core
+def test_every_formula_the_two_old_splits_took_is_held():
+    """Before the split was derived there were two, 16|16 (2N <= 65,535, clauses to 65,535) and
+    8|24 (2N <= 16,777,215, clauses to 255), and a formula outside both was refused. The rule
+    holds each of those still, at their corners too."""
+    for nv, longest in ((32_767, 65_535), (1, 65_535), (8_388_607, 255), (32_768, 255)):
+        assert 1 <= _core.packed_shift(nv, longest) <= 30, (nv, longest)
+
+
+@pytest.mark.core
+def test_a_formula_past_a_literal_index_is_refused_at_build():
+    """A literal index is an int32 everywhere, so the builder takes at most (2^31 - 32) / 2
+    variables."""
+    with pytest.raises(_core.GpapError, match="variables"):
+        _core.Formula.from_clauses(2 ** 30, [])

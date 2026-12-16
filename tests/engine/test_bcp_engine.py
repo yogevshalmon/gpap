@@ -167,11 +167,17 @@ def test_counters_accumulate():
     assert engine.ops_total() > 0
 
 
-def test_envelope_rejection():
+def test_a_formula_the_two_old_splits_refused_is_taken(monkeypatch):
+    """40,000 variables and a 299-literal clause fit neither of the two splits the engine once
+    had (2N > 65,535; length > 255), and it refused them. The split derived from the variable
+    count holds them (15 count bits). `force_shift` reaches this face: a split too narrow for
+    the clause is still refused."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     f = CnfFormula()
-    f.init_formula(40_000, [list(range(1, 300))])                # 2N>65535 and len>255
-    with pytest.raises(ValueError):
-        BCPEngine(f, device=DEV)
+    f.init_formula(40_000, [list(range(1, 300))])
+    assert BCPEngine(f, device=DEV).shift == 15
+    with pytest.raises(ValueError, match="of 8 does not hold"):
+        BCPEngine(f, device=DEV, force_shift=8)
 
 
 def test_make_assumption_matrix_shapes():

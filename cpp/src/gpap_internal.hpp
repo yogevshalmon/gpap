@@ -378,12 +378,30 @@ int32_t probe_batch(gpap_engine *e, int32_t k, int64_t n_tuples, int32_t request
  * are implication edges or flush-cache facts. The one definition. */
 constexpr int32_t kMinLongLen = 3;
 inline bool is_long_clause(int32_t n) { return n >= kMinLongLen; }
+/* The most variables a formula has: a literal index (2N - 1) and the bitmap's word count
+ * ((2N + 31) / 32) are int32 everywhere. */
+constexpr int32_t kMaxVars = (INT32_MAX - 31) / 2;
 
-/* Packed-word envelopes: (SHIFT, max 2N, max clause length); outside both is rejected. */
-struct PackedSplit {
-    int32_t shift, max_two_n, max_len;
-};
-extern const PackedSplit kPackedSplits[2];
+/* THE PACKED WORD'S SPLIT (docs/ENGINE.md §2), the count field's bits, 1..30: an int32 word's
+ * low `shift` bits count a clause's literals not yet false and the other 32 - shift hold the
+ * sum of their indices. The kernels take the split as an argument, so every split runs the
+ * same binaries. The rule (packed_shift): the sum field is as wide as the value 2N needs and
+ * the count field is the rest, so the split follows from the variable count alone and adding
+ * clauses never moves it; a formula whose longest clause does not fit that count field is
+ * refused. */
+/* The longest clause a split's count field holds. */
+inline int32_t packed_max_len(int32_t shift) { return (int32_t)((1u << shift) - 1u); }
+/* The layout tag in a kernel's key: fixpoint.p32.w1, sound_rows.p32, ... */
+inline const char *packed_tag(int32_t) { return "p32"; }
+/* The split of a formula shape (formula.cpp): the rule's, or `pin` (gpap_engine_options'
+ * force_shift; 0 = none) where the shape fits it, else GPAP_ERR_ENVELOPE with the message set.
+ * THE owner of the rule and of its message. */
+gpap_status packed_shift(int32_t num_vars, int32_t max_clause_len, int32_t pin, int32_t *out);
+/* One packed word at `at`, as the device holds it: `count`, and `sum` cut to its field. */
+inline void packed_put(int32_t *at, int32_t shift, uint32_t count, uint32_t sum) {
+    const uint32_t mask = (uint32_t)((1ull << (32 - shift)) - 1);
+    *at = (int32_t)(count | ((sum & mask) << shift));
+}
 
 }  // namespace gpap
 
@@ -429,8 +447,8 @@ struct gpap_formula {
 };
 
 namespace gpap {
-/* Build the (num_long,) packed init words for `shift`: size | ((lit_sum & mask) << shift), in
- * the dense re-index the occ payloads use. One definition, shared with the force_shift repack. */
+/* Build the num_long packed init words for `shift` (packed_put of each long clause's size and
+ * literal sum), in the dense re-index the occ payloads use. */
 inline void pack_long_init(const gpap_formula *f, int32_t shift, std::vector<int32_t> &out);
 }  // namespace gpap
 
@@ -478,7 +496,10 @@ struct FormulaState {
     MemHolder mem;                     /* declared before every buffer, which uncounts itself here */
 
     int32_t num_vars = 0, num_clauses = 0, nw = 0;
-    int32_t shift = 16;                /* the engine's split: f->shift, or the force_shift pin */
+    int32_t shift = 0;                 /* the packed word's split (packed_shift): f->shift, or
+                                          the force_shift pin. Every launch that reads a word
+                                          passes it as the kernel's last argument */
+    std::string tag() const { return packed_tag(shift); }          /* in its kernels' keys */
     int32_t num_long = 0;              /* packed-word (state) clauses; num_clauses stays TOTAL,
                                           n_pairs = soundness pairs (binaries + units as (u,u)) */
     int32_t n_pairs = 0;
@@ -510,6 +531,10 @@ struct FormulaState {
     ~FormulaState();
 };
 
+/* The fold's rewrite of the queued rows (bcp.py, _bcp_rebase_kernel) copies words and reads no
+ * split: one build per word type. */
+inline std::string rebase_key(const FormulaState &F) { return "rebase." + F.tag(); }
+
 /* Upload `f` as a new FormulaState on `dev`, its packed words in the split `shift` (f->shift,
  * or a pin, which must fit f), counted on its own holder under the device's account. In this
  * order: the occurrence CSR, the packed initial words when `with_init`, the soundness pairs; and
@@ -540,7 +565,7 @@ struct FormulaGrowth {
 /* Check the new clauses and plan the grown formula; writes nothing on the device. The clauses go
  * through the builder alone first, so each is taken as the formula's own clauses were (its
  * distinct literals, an empty one flagged). GPAP_ERR_ARG for a bad literal or length,
- * GPAP_ERR_ENVELOPE for a clause longer than the state's packed split holds. */
+ * GPAP_ERR_ENVELOPE for a clause longer than the state's packed word counts. */
 gpap_status formula_growth_plan(const FormulaState &old, const int32_t *flat_lits,
                                 const int32_t *clause_lens, int32_t n, FormulaGrowth *g);
 /* Upload the planned formula as a new state on old's device, its baseline the planned one. On
@@ -659,14 +684,11 @@ struct gpap_probe {
 namespace gpap {
 inline void pack_long_init(const gpap_formula *f, int32_t shift, std::vector<int32_t> &out) {
     out.assign((size_t)f->num_long, 0);
-    if (!shift) return;                      /* outside every envelope: no packed representation */
-    const uint32_t mask = (uint32_t)((1ull << (32 - shift)) - 1);
-    int32_t j = 0;
+    size_t j = 0;
     for (int32_t c = 0; c < f->num_clauses; ++c) {
         const int32_t n = f->clause_sizes[(size_t)c];
         if (!is_long_clause(n)) continue;
-        out[(size_t)j++] = (int32_t)((uint32_t)n |
-                                     (((uint32_t)f->lit_sum[(size_t)c] & mask) << shift));
+        packed_put(out.data() + j++, shift, (uint32_t)n, (uint32_t)f->lit_sum[(size_t)c]);
     }
 }
 }  // namespace gpap

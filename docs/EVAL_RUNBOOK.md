@@ -124,12 +124,11 @@ matters: [findings/RIVAL_FAIRNESS_FINDINGS.md](findings/RIVAL_FAIRNESS_FINDINGS.
 
 ## 5. What the engine refuses
 
-Every number comes from the packed sum-trick kernels; there is no other execution path. Two
-layouts keep the one 32-bit word per (row, clause of length ≥ 3) exact: `16|16` for 2N ≤ 65,535
-and clause length ≤ 65,535, and `8|24` for 2N ≤ 16,777,215 and clause length ≤ 255. Outside them
-`gpap.engine.packed_envelope` rejects the formula, as do the `--max-clauses` and `--max-vars`
-guards (4M clauses by default). In a sweep such an instance becomes a `skipped` row that names
-the reason, never a crash.
+Every number comes from the packed sum-trick kernels; there is no other execution path. The
+32-bit word per (row, clause of length ≥ 3) takes a split that follows from the variable count
+([ENGINE.md](ENGINE.md) §2), and a formula whose longest clause does not fit it is refused, as
+is an instance past the `--max-clauses` and `--max-vars` guards (4M clauses by default). In a
+sweep such an instance becomes a `skipped` row that names the reason, never a crash.
 
 ## 6. The GPU samplers
 

@@ -582,6 +582,20 @@ _WRITTEN_OUT = r"^__kernel (GPAP_WAVE_GROUP\s+)?void (gpap_\w+)\("
 #: A macro that defines kernels, `GPAP_QUEUE_KERNEL(NAME, SHIFT, STOP)` and the like: group 1 its
 #: name, group 2 its continued lines.
 _KERNEL_MACRO = r"^#define (GPAP_\w+_KERNEL)\(NAME, SHIFT(?:, STOP)?\)((?:.*\\\n)+.*)$"
+#: One row of kSpecs: group 1 its key, 2 its launch shape, 3 its row marks.
+_SPEC_ROW = r'\{"([a-z0-9_.]+)",\s*(\w+),\s*\w+,\s*(k\w+Rows)(?:,\s*(?:true|false))?\}'
+
+
+def _bcp_cl(tags=("p32",)) -> str:
+    """bcp.cl with its kernel names written out. A kernel that reads a packed word is named
+    through GPAP_KEY / GPAP_KEY0 with its word's tag, p32 (bcp.cl, "the packed word")."""
+    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+
+    def named(tag: str) -> str:
+        text = re.sub(r"GPAP_KEY\((\w+), (\w+)\)", rf"gpap_\1_{tag}\2", src)
+        return re.sub(r"GPAP_KEY0\((\w+)\)", rf"gpap_\1_{tag}", text)
+    return "\n".join(named(tag) for tag in tags)
+
 
 def test_the_kernel_list_matches_bcp_cl():
     """Every kernel key the launch rules list is defined in bcp.cl under the name they derive
@@ -592,7 +606,7 @@ def test_the_kernel_list_matches_bcp_cl():
     keys = re.findall(r'\{"([a-z0-9_.]+)",\s*(?:ROWS|GRID|GROUP|LANES)', table)
     assert len(keys) == len(set(keys)) >= 17, keys
 
-    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    src = _bcp_cl()
     defined = set(m.group(2) for m in re.finditer(_WRITTEN_OUT, src, re.M))
     defined |= set(re.findall(r"^GPAP_\w+_KERNEL\((gpap_\w+),", src, re.M))
     assert {"gpap_" + k.replace(".", "_") for k in keys} == defined
@@ -605,9 +619,7 @@ def _row_marks_in_the_plug(plug: str) -> dict:
               for m in re.finditer(r"constexpr uint32_t (k\w+Rows) = (?:rows_at\(\{([\d, ]+)\}\)|0);",
                                    plug)}
     table = plug[plug.index("kSpecs[] = {"):plug.index("constexpr size_t kGroup")]
-    return {m.group(1): consts[m.group(2)]
-            for m in re.finditer(r'\{"([a-z0-9_.]+)",\s*\w+,\s*\w+,\s*(k\w+Rows)(?:,\s*true)?\}',
-                                 table)}
+    return {m.group(1): consts[m.group(3)] for m in re.finditer(_SPEC_ROW, table)}
 
 
 def _row_params_in_bcp_cl(src: str) -> dict:
@@ -676,7 +688,7 @@ def test_the_plugs_row_marks_match_bcp_cls_row_parameters():
     j-th one's rows per piece from the slot the plug fills for it, and every kernel that indexes
     rows declares at least one. No device needed."""
     plug = open(LAUNCH_RULES).read()   # the plug runs by these rules (opencl_launch.hpp)
-    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    src = _bcp_cl()
     marks = _row_marks_in_the_plug(plug)
     declared = _row_params_in_bcp_cl(src)
     assert len(marks) >= 21, marks
@@ -702,7 +714,7 @@ def test_the_plugs_row_slots_and_piece_bounds_match_bcp_cl():
     block. And every kernel the plug lists has its mark read by the check above: an entry whose
     mark is not one of the named masks would slip past it."""
     plug = open(LAUNCH_RULES).read()   # the plug runs by these rules (opencl_launch.hpp)
-    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    src = _bcp_cl()
     num = lambda pattern, text: int(re.search(pattern, text).group(1))  # noqa: E731
     row_slots = num(r"constexpr int kRowSlots = (\d+);", plug)
     assert row_slots == (num(r"#define GPAP_PRM_ARG (\d+)", src)
@@ -747,7 +759,7 @@ def test_the_plug_launches_the_group_sizes_bcp_cl_is_written_for():
     a group a row (LANES) declare the group size (reqd_work_group_size), so a host that launches
     them otherwise is refused."""
     plug = open(LAUNCH_RULES).read()   # the plug runs by these rules (opencl_launch.hpp)
-    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    src = _bcp_cl()
     sizes = _launch_sizes(plug, src)
     assert sizes["plug_wave"] == sizes["cl_wave"]
     assert sizes["plug_reduce"] == sizes["cl_reduce"]

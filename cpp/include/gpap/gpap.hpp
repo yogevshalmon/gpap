@@ -54,7 +54,8 @@ enum class Mode { Auto = GPAP_MODE_AUTO, Scalar = GPAP_MODE_SCALAR, Wave = GPAP_
 struct Options {
     int device = 0;
     Mode mode = Mode::Auto;
-    /** Pin the packed split (8 or 16) instead of deriving it from the formula. Testing only. */
+    /** Pin the packed word's split (1..30) instead of the formula's own (gpap_engine_options).
+     *  Testing only. */
     std::int32_t force_shift = 0;
     /** Warp-wide decision scan in the wave kernel: 0 = default (on), 1 = on, -1 = off. */
     std::int32_t vscan = 0;
@@ -492,12 +493,10 @@ inline std::string version() { return gpap_version(); }
 /** Identity of this exact build; key a cache of measurements on this, never on version(). */
 inline std::string build_id() { return gpap_build_id(); }
 
-/** Can this engine run that formula? The packed clause word has two field splits (16|16, 8|24)
- *  and an Engine over a formula that fits neither throws; sweep a suite with this, not a catch. */
-inline bool is_supported(const Formula &f) {
-    const gpap_formula_info i = f.info();
-    std::int32_t shift = 0;
-    return gpap_packed_envelope(i.num_vars, i.max_clause_len, &shift) == GPAP_OK;
+/** The packed word's split for a formula shape (gpap_packed_shift): 0 where none holds it, and
+ *  an Engine over it throws; sweep a suite with this, not a catch. */
+inline std::int32_t packed_shift(std::int32_t num_vars, std::int32_t max_clause_len) {
+    return gpap_packed_shift(num_vars, max_clause_len);
 }
 
 /* ================================ TIER 1 — the high-level API ======================== */

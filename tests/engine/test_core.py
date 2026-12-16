@@ -263,29 +263,73 @@ def test_empty_decision_order_is_a_noop():
     np.testing.assert_array_equal(core.flags()[0], before)
 
 
-def test_out_of_envelope_formula_builds_but_engine_rejects():
-    """The packed split is the engine's choice: shape queries work on a formula no split fits,
-    and the engine raises ValueError (suite drivers skip on it)."""
-    cf = _core.Formula.from_clauses(40_000, [list(range(1, 300))])   # 2N>65535 and len>255
-    assert cf.info.shift == 0 and cf.info.num_vars == 40_000
-    with pytest.raises(ValueError):
+def test_a_formula_no_split_holds_builds_but_its_engine_is_refused(monkeypatch):
+    """70,000 variables leave the packed word a 14-bit count field (gpap_packed_shift), and a
+    clause of 69,999 literals does not fit it: the formula builds, its shape queries work and
+    its split reads 0, and its engine is refused with the reason (EnvelopeError, a ValueError
+    that suite drivers skip on)."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
+    nv = 70_000
+    cf = _core.Formula.from_clauses(nv, [list(range(1, nv))])
+    assert (cf.info.shift, cf.info.max_clause_len) == (0, nv - 1)
+    assert _core.packed_shift(nv, nv - 1) == 0 and _core.packed_shift(nv, 3) == 14
+    with pytest.raises(_core.EnvelopeError, match="no packed split holds"):
         _core.Engine(cf)
 
 
-def test_small_formulas_take_the_16_bit_split():
+def test_the_count_field_takes_what_the_sum_field_leaves(monkeypatch):
+    """Four variables: literal indices need 4 bits (the value 2N = 8), so the count field is
+    the other 28. The split is the variable count's alone (gpap_packed_shift)."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     core = _core.Engine(_core.Formula.from_clauses(4, [[1, 2], [-1, 2], [1, -2], [3, 4]]))
-    assert core.shift == 16
+    assert core.shift == 28
+
+
+def test_a_pinned_split_that_cannot_hold_the_formula_is_refused():
+    """force_shift pins an int32 split only where both its fields hold the formula: the sum
+    field the value 2N, the count field the longest clause. Otherwise the engine is refused
+    (GPAP_ERR_ENVELOPE) with the split named, never built on a word that would overflow. The
+    next split that does hold it is taken."""
+    many = _core.Formula.from_clauses(40_000, [[1, 2, 3]])
+    with pytest.raises(_core.EnvelopeError, match="of 16 does not hold"):
+        _core.Engine(many, force_shift=16)             # 16 bits of sum, 17 needed
+    assert _core.Engine(many, force_shift=15).shift == 15
+    long = _core.Formula.from_clauses(400, [list(range(1, 301))])
+    with pytest.raises(_core.EnvelopeError, match="of 8 does not hold"):
+        _core.Engine(long, force_shift=8)              # counts 255 literals, 300 needed
+    assert _core.Engine(long, force_shift=9).shift == 9
+    for pin in (-1, 31, 32, 64):                       # no split at all: a bad argument
+        with pytest.raises(_core.GpapError, match=f"split of {pin} was pinned") as e:
+            _core.Engine(many, force_shift=pin)
+        assert not isinstance(e.value, _core.EnvelopeError)
+
+
+def test_gpap_shift_pins_the_split_where_the_options_do_not(monkeypatch):
+    """$GPAP_SHIFT is force_shift for every engine of the process, read in the core so an A/B
+    reaches every consumer, as $GPAP_KERNEL does. An option's pin wins over it, and a value
+    that is no split is an error, never a silent default."""
+    f = _core.Formula.from_clauses(8, [[1, 2, 3], [-1, 4, 5]])
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
+    assert _core.Engine(f).shift == 27                 # 2N = 16: 5 bits of sum
+    monkeypatch.setenv("GPAP_SHIFT", "16")
+    assert _core.Engine(f).shift == 16
+    assert _core.Engine(f, force_shift=12).shift == 12
+    for junk in ("wide", "0", "31", "32", "8x"):
+        monkeypatch.setenv("GPAP_SHIFT", junk)
+        with pytest.raises(_core.GpapError, match="GPAP_SHIFT"):
+            _core.Engine(f)
 
 
 @pytest.mark.gpu
 @pytest.mark.cuda_only       # hands the engine a CUDA device pointer (trajectory_dev)
-def test_wide_split_is_selected_and_sound():
-    """8|24 'wide' split: 2N > 65535 forces the second envelope, and it must still be sound."""
+def test_wide_split_is_selected_and_sound(monkeypatch):
+    """40,000 variables: a 17-bit sum field, so a 15|17 split, and it must still be sound."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(31)
     nv = 40000
     clauses = random_cnf(rng, nv, 60000, kmax=4, kmin=3)
     core = _core.Engine(_core.Formula.from_clauses(nv, clauses))
-    assert core.shift == 8
+    assert core.shift == 15
     order = np.random.default_rng(2).permutation(nv)
     core.reset(64)
     with on_cuda(order) as ptr:
@@ -534,10 +578,10 @@ def test_the_warp_wide_decision_scan_picks_identically(B):
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("soft", [False, True])
-def test_both_packed_splits_draw_identical_trajectories(mode, soft):
-    """The 8|24 and 16|16 splits differ only in how the packed word is divided, so at one seed
-    they complete the same rows with the same bits. The formulas are loose so each yields
-    models; two empty sets would compare equal."""
+def test_two_packed_splits_draw_identical_trajectories(mode, soft):
+    """Two splits run one binary, the split an argument, and differ only in how the packed word
+    is divided, so at one seed they complete the same rows with the same bits. The formulas are
+    loose so each yields models; two empty sets would compare equal."""
     rng = random.Random(3)
     formulas = [(6, [[3], [1, 2, -3], [-1, 4], [-2, -4], [3, -4, 5], [-5, 1], [2, 5, 6],
                      [-6, -2]])]

@@ -27,19 +27,50 @@ static inline int32_t lit_index(int32_t ext, int32_t nv) {
     return (int32_t)gpap::lit_index_from_dimacs(ext, nv);
 }
 
-extern "C" gpap_status gpap_packed_envelope(int32_t num_vars, int32_t max_clause_len,
-                                            int32_t *shift_out) {
+/* Bits of a sum field that holds the value 2N: one value past the largest literal index, the
+ * margin the packed word has always kept. Two at least, so a count field never reaches an
+ * int32 word's sign bit. */
+static int32_t sum_bits(int64_t two_n) {
+    int32_t bits = 2;
+    while ((1ll << bits) <= two_n) ++bits;
+    return bits;
+}
+
+gpap_status gpap::packed_shift(int32_t num_vars, int32_t max_clause_len, int32_t pin,
+                               int32_t *out) {
     const int64_t two_n = 2ll * num_vars;
-    for (const auto &s : gpap::kPackedSplits) {
-        if (two_n <= s.max_two_n && max_clause_len <= s.max_len) {
-            if (shift_out) *shift_out = s.shift;
-            return GPAP_OK;
-        }
+    const int32_t sum = sum_bits(two_n);
+    const auto holds = [&](int32_t shift) {
+        return shift >= 1 && shift <= 30 && sum <= 32 - shift &&
+               max_clause_len <= packed_max_len(shift);
+    };
+    if (pin < 0 || pin > 30) {
+        set_error("a packed split of %d was pinned (force_shift, or GPAP_SHIFT): 1..30 is an "
+                  "int32 word's count field, 0 the formula's own", pin);
+        return GPAP_ERR_ARG;
     }
-    set_error("formula outside the packed envelopes: 2N=%lld, max clause len=%d "
-              "(16|16 needs 2N<=65535 and len<=65535; 8|24 needs 2N<=16777215 and len<=255)",
-              (long long)two_n, max_clause_len);
-    return GPAP_ERR_ENVELOPE;
+    const int32_t shift = pin ? pin : 32 - sum;
+    if (!holds(shift)) {
+        if (pin)
+            set_error("the pinned packed split (force_shift, or GPAP_SHIFT) of %d does not hold "
+                      "this formula (2N=%lld, longest clause %d): split %d|%d counts at most %d "
+                      "literals a clause and needs 2N below %lld. 0 picks the formula's own",
+                      pin, (long long)two_n, max_clause_len, pin, 32 - pin, packed_max_len(pin),
+                      1ll << (32 - pin));
+        else
+            set_error("no packed split holds this formula: 2N=%lld needs a %d-bit sum field, "
+                      "whose split counts at most %d literals a clause, and the longest has %d",
+                      (long long)two_n, sum, sum < 32 ? packed_max_len(32 - sum) : 0,
+                      max_clause_len);
+        return GPAP_ERR_ENVELOPE;
+    }
+    *out = shift;
+    return GPAP_OK;
+}
+
+extern "C" int32_t gpap_packed_shift(int32_t num_vars, int32_t max_clause_len) {
+    int32_t shift = 0;
+    return gpap::packed_shift(num_vars, max_clause_len, 0, &shift) == GPAP_OK ? shift : 0;
 }
 
 static gpap_status build(int32_t num_vars, const int32_t *flat, const int32_t *lens, int32_t m,
@@ -49,6 +80,12 @@ static gpap_status build(int32_t num_vars, const int32_t *flat, const int32_t *l
     if (num_vars < 0 || m < 0 || (m > 0 && (!flat || !lens))) {
         set_error("gpap_formula_from_clauses: bad arguments (num_vars=%d, num_clauses=%d)",
                   num_vars, m);
+        return GPAP_ERR_ARG;
+    }
+    /* A literal index, and the bitmap's word count, are int32 everywhere. */
+    if (num_vars > gpap::kMaxVars) {
+        set_error("formula too large: %d variables exceeds the %d a literal index holds",
+                  num_vars, gpap::kMaxVars);
         return GPAP_ERR_ARG;
     }
     /* Owned for the whole build: every vector operation below can throw. */
@@ -126,9 +163,9 @@ static gpap_status build(int32_t num_vars, const int32_t *flat, const int32_t *l
         return GPAP_ERR_ARG;
     }
 
-    /* The packed split is the engine's choice, so an out-of-envelope formula still builds with
-     * shift == 0; engine_create is what rejects it. */
-    if (gpap_packed_envelope(num_vars, f->max_clause_len, &f->shift) != GPAP_OK) f->shift = 0;
+    /* The packed word's split for this shape, or 0 where none holds it: such a formula still
+     * builds, and engine_create refuses it. An engine may pin another split (force_shift). */
+    if (gpap::packed_shift(num_vars, f->max_clause_len, 0, &f->shift) != GPAP_OK) f->shift = 0;
 
     const int32_t M = f->num_clauses;
     f->clause_sizes.resize(M);
