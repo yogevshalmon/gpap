@@ -31,8 +31,8 @@ argument) numbers the OpenCL devices, GPUs first, and `gpap info` lists them.
 | batched assumption checking (`AssumptionChecker`, `gpap_check_sets`) | yes | yes |
 | probing and mining (`LiteralProbe`, `gpap_probe_*`, `gpap.mining`) | yes | yes |
 | selections and readouts (`gpap_select_complete`, `gpap_var_bits`, `gpap_check_sound`, …) | yes | yes |
-| the scalar propagate kernel, every packed split ([ENGINE.md](ENGINE.md) §2) | yes | yes |
-| the WAVE propagate kernel | yes | yes |
+| the scalar propagate kernel, every packed layout ([ENGINE.md](ENGINE.md) §2) | yes | yes |
+| the WAVE propagate kernel | yes | yes; on the int64 word, where the device has `cl_khr_int64_base_atomics` (else as a device with no WAVE group, below) |
 | CLEAN mode | yes | yes |
 | the queue ([ENGINE.md](ENGINE.md) §6b), scalar and WAVE | yes | yes |
 | the width-1 fixpoint (`gpap_probe_fixpoint`), folding on the queue's rows | yes | yes |

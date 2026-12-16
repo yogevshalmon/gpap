@@ -93,10 +93,10 @@ extern "C" int32_t gpap_trail_cap(int32_t num_vars) {
  * per row; binary clauses are implication edges in the occ CSR and units live in the flush
  * cache's bitmap, at zero per-row bytes. It is deliberately not called `M`, which means the
  * total clause count everywhere else here. */
-extern "C" int64_t gpap_row_bytes(int32_t num_long, int32_t N, int32_t trail_cap) {
+extern "C" int64_t gpap_row_bytes(int32_t num_long, int32_t N, int32_t shift, int32_t trail_cap) {
     if (trail_cap <= 0) trail_cap = gpap_trail_cap(N);
     const int64_t words = (2ll * N + 31) / 32;          /* assignment bitmap, int32 words */
-    return 4ll * num_long                               /* packed clause word (K, num_long) */
+    return 4ll * gpap::packed_ints(shift) * num_long    /* packed word (K, num_long): 4 or 8 */
            + 4ll * words                                /* assignment bitmap    (K, ceil2N/32)*/
            + 4ll * trail_cap                            /* trail                (K, cap)    */
            + 2                                          /* active + conflict                */
@@ -239,8 +239,9 @@ int32_t gpap::rows_fitting(int64_t bytes, int64_t per_row, int32_t cap) {
     return (int32_t)std::min<int64_t>(std::max<int64_t>(k, 1), INT32_MAX);
 }
 
-extern "C" int32_t gpap_compute_k_safe(int32_t num_long, int32_t N, int64_t bytes, int32_t cap) {
-    return gpap::rows_fitting(bytes, gpap_row_bytes(num_long, N, gpap_trail_cap(N)), cap);
+extern "C" int32_t gpap_compute_k_safe(int32_t num_long, int32_t N, int32_t shift, int64_t bytes,
+                                        int32_t cap) {
+    return gpap::rows_fitting(bytes, gpap_row_bytes(num_long, N, shift, gpap_trail_cap(N)), cap);
 }
 
 extern "C" int32_t gpap_resident_warps(int device) {

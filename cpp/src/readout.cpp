@@ -250,18 +250,18 @@ extern "C" gpap_status gpap_sat_rows(gpap_engine *e, const int32_t *rows, int32_
     GPAP_TRY(gpap::engine_reject_if_packed_is_baseline(e, "gpap_sat_rows"));
     GPAP_TRY(engine_use_ctx(e));
     const int32_t M = e->fs->num_clauses, ML = e->fs->num_long;
-    const uint32_t sat_mask = (1u << e->fs->shift) - 1;
+    const size_t pw = (size_t)e->fs->pw();                 /* int32 per packed word */
     /* The bitmap is only read to synthesize binary/unit counts, and that copy is per ROW, so an
      * all-long formula must not pay for it. */
     const bool need_bits = e->fs->n_pairs > 0;
-    std::vector<int32_t> lw((size_t)ML);
+    std::vector<int32_t> lw((size_t)ML * pw);
     std::vector<uint32_t> aw((size_t)(need_bits ? e->fs->nw : 0));
     for (int32_t i = 0; i < n_rows; ++i) {
         if (rows[i] < 0 || rows[i] >= e->K) return GPAP_ERR_ARG;
         if (ML)
             GPAP_TRY(e->gpu->download(lw.data(), e->packed.ptr,
-                                      (size_t)rows[i] * ML * sizeof(int32_t),
-                                      (size_t)ML * sizeof(int32_t)));
+                                      (size_t)rows[i] * ML * pw * sizeof(int32_t),
+                                      (size_t)ML * pw * sizeof(int32_t)));
         if (need_bits)
             GPAP_TRY(e->gpu->download(aw.data(), e->abits.ptr,
                                       (size_t)rows[i] * e->fs->nw * sizeof(int32_t),
@@ -274,7 +274,7 @@ extern "C" gpap_status gpap_sat_rows(gpap_engine *e, const int32_t *rows, int32_
         for (int32_t c = 0; c < M; ++c) {
             const int32_t src = e->fs->sat_src_host[(size_t)c];   /* THE kind/slot map, not a cursor */
             if (src >= 0) {
-                dst[c] = (int32_t)((uint32_t)lw[(size_t)src] & sat_mask);
+                dst[c] = (int32_t)gpap::packed_count(lw.data() + (size_t)src * pw, e->fs->shift);
             } else {
                 const int32_t p = -src - 1;
                 dst[c] = not_falsified(e->fs->pair_host[(size_t)(2 * p)]);
@@ -287,18 +287,20 @@ extern "C" gpap_status gpap_sat_rows(gpap_engine *e, const int32_t *rows, int32_
 }
 
 extern "C" gpap_status gpap_packed_rows(gpap_engine *e, const int32_t *rows, int32_t n_rows,
-                                        int32_t *out_host) {
-    /* RAW words, sum field included, (n, num_long): gpap_sat_rows masks the sum off, which would
-     * hide sum corruption from the CLEAN-mode gate (tests/engine/test_clean_mode.py). */
+                                        int64_t *out_host) {
     if (!e || !rows || !out_host || n_rows < 0) return GPAP_ERR_ARG;
     GPAP_TRY(engine_use_ctx(e));
     const int32_t M = e->fs->num_long;
+    const size_t pw = (size_t)e->fs->pw();                 /* int32 per packed word */
+    std::vector<int32_t> row((size_t)M * pw);
     for (int32_t i = 0; i < n_rows; ++i) {
         if (rows[i] < 0 || rows[i] >= e->K) return GPAP_ERR_ARG;
-        if (M)
-            GPAP_TRY(e->gpu->download(out_host + (size_t)i * M, e->packed.ptr,
-                                      (size_t)rows[i] * M * sizeof(int32_t),
-                                      (size_t)M * sizeof(int32_t)));
+        if (!M) continue;
+        GPAP_TRY(e->gpu->download(row.data(), e->packed.ptr,
+                                  (size_t)rows[i] * M * pw * sizeof(int32_t),
+                                  (size_t)M * pw * sizeof(int32_t)));
+        for (int32_t c = 0; c < M; ++c)
+            out_host[(size_t)i * M + c] = gpap::packed_get(row.data() + (size_t)c * pw, e->fs->shift);
     }
     return GPAP_OK;
 }

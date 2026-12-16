@@ -113,7 +113,7 @@ def test_only_the_builds_that_stop_read_the_device_clock(tmp_path):
     families = ("queue", "probe", "vivify", "vivify_win", "vivify_prefix")
     stops = sorted(k for k in table if k.startswith(tuple(f + "_stop." for f in families)))
     plain = sorted(k for k in table if k.startswith(tuple(f + "." for f in families)))
-    assert len(stops) == 10 and len(plain) == 10, (stops, plain)
+    assert len(stops) == 20 and len(plain) == 20, (stops, plain)
     for key in stops + ["clock"]:
         sass = _sass(table[key], tmp_path, key)
         assert "SR_GLOBALTIMER" in sass, f"{key} never reads the device clock"
@@ -147,7 +147,7 @@ def test_wave_atomics_are_relaxed_and_ordered_by_barriers(tmp_path):
         assert wave["BAR.SYNC"] == scalar["BAR.SYNC"] + 2, \
             f"{key}: {wave['BAR.SYNC']} barriers, its scalar twin {scalar['BAR.SYNC']}"
         checked += 1
-    assert checked == 15, f"checked {checked} WAVE kernels, expected 15"
+    assert checked == 30, f"checked {checked} WAVE kernels, expected 30"
 
 
 @pytest.mark.gpu
@@ -164,12 +164,13 @@ def test_every_reachable_kernel_key_resolves():
     formula = _core.Formula.from_clauses(200, clauses)
     order = np.arange(200, dtype=np.int32)
     launched = 0
-    for mode in ("scalar", "wave"):
-        for vscan in (0, 1, -1):
-            for soft in (False, True):
-                engine = _core.Engine(formula, mode=mode, vscan=vscan)
-                engine.reset(1024)
-                engine.trajectory(order, 200, 8, 7, soft)     # raises if the key is missing
-                launched += 1
+    for shift in (0, 32):                  # the formula's int32 layout, and the int64 word
+        for mode in ("scalar", "wave"):
+            for vscan in (0, 1, -1):
+                for soft in (False, True):
+                    engine = _core.Engine(formula, mode=mode, vscan=vscan, force_shift=shift)
+                    engine.reset(1024)
+                    engine.trajectory(order, 200, 8, 7, soft)     # raises if the key is missing
+                    launched += 1
     # Not raising is the check, so count the launches to show the loop ran.
-    assert launched == 12, f"only {launched} of the 12 reachable keys were launched"
+    assert launched == 24, f"only {launched} of the 24 reachable keys were launched"

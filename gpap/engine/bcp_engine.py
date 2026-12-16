@@ -2,8 +2,8 @@
 marshalling and numpy accessors over `gpap.engine._core`. The core writes every result to host
 memory, so every accessor returns a numpy array, as the C++ face returns vectors.
 
-State layout (identical to the C core, docs/ENGINE.md): one packed clause word (K, num_long) int32
-for LENGTH >= 3 clauses only, low SHIFT bits = sat_count and high bits = the modular SUM of the
+State layout (identical to the C core, docs/ENGINE.md): one packed clause word (K, num_long), int32
+or int64, for LENGTH >= 3 clauses only, low SHIFT bits = sat_count and high bits = the modular SUM of the
 surviving literal indices (at sat_count == 1 that field IS the forced literal); an assignment
 BITMAP (K, ceil(2N/32)) int32 where l and ~l share a word, which is what makes the kernels'
 one-atomic dedup/contradiction work; and the post-units-flush cache, broadcast-restored by
@@ -55,7 +55,7 @@ class BCPEngine:
         "scalar" is the serial-trail kernel, "wave" the warp-wide one, and naming either PINS
         it, as does $GPAP_KERNEL. Auto is resolved IN THE CORE on every `gpap_engine_reset`, so
         the dispatch reaches every consumer; same fixpoints either way. `force_shift` pins
-        the packed word's split (`_core.Engine`); 0 is the formula's own."""
+        the packed word's layout (`_core.Engine`); 0 is the formula's own."""
         self._formula = formula
         self._device = resolve_device(device)
         self._core = _core.Engine(formula.core, device=self._device, mode=mode,

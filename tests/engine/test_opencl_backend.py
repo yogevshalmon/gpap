@@ -59,7 +59,7 @@ def _formulas(seed, n, nv_max=26):
 
 @opencl
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_fixpoint_matches_the_reference(shift, mode):
     """Conflict flags, assignments and per-clause counts of the OpenCL fixpoint kernels equal the
     pure-Python propagation, on both packed splits and both propagate kernels.
@@ -95,7 +95,7 @@ def test_fixpoint_matches_the_reference(shift, mode):
 
 @opencl
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_a_clean_launch_restores_the_baseline(shift, mode):
     """After a CLEAN launch every packed row equals the baseline, conflicted rows included; the
     conflict flags equal the reference's and a plain launch's; the surviving rows' implication
@@ -326,7 +326,7 @@ def test_a_batch_past_65535_rows_is_whole(mode):
 # ---------------------------------------------------------------- against the CUDA backend
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 @pytest.mark.gpu
 @opencl
 def test_both_backends_agree_row_for_row(shift, mode):
@@ -357,7 +357,7 @@ def test_both_backends_agree_row_for_row(shift, mode):
     assert compared > 200, f"only {compared} surviving rows compared"
 
 
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 @pytest.mark.parametrize("name", ["s386-c5", "b03-c5"])
 @pytest.mark.gpu
 @opencl
@@ -470,7 +470,7 @@ def test_mining_circuits_is_backend_invariant(circuit_cnfs, name):
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 @pytest.mark.gpu
 @opencl
 def test_vivify_agrees_across_backends(circuit_cnfs, shift, mode):
@@ -582,13 +582,17 @@ _WRITTEN_OUT = r"^__kernel (GPAP_WAVE_GROUP\s+)?void (gpap_\w+)\("
 #: A macro that defines kernels, `GPAP_QUEUE_KERNEL(NAME, SHIFT, STOP)` and the like: group 1 its
 #: name, group 2 its continued lines.
 _KERNEL_MACRO = r"^#define (GPAP_\w+_KERNEL)\(NAME, SHIFT(?:, STOP)?\)((?:.*\\\n)+.*)$"
-#: One row of kSpecs: group 1 its key, 2 its launch shape, 3 its row marks.
-_SPEC_ROW = r'\{"([a-z0-9_.]+)",\s*(\w+),\s*\w+,\s*(k\w+Rows)(?:,\s*(?:true|false))?\}'
+#: One row of kSpecs: group 1 its key, 2 its launch shape, 3 its row marks, 4 the program that
+#: defines it (Spec::word; none written is W32).
+_SPEC_ROW = (r'\{"([a-z0-9_.]+)",\s*(\w+),\s*\w+,\s*(k\w+Rows)(?:,\s*(?:true|false))?'
+             r'(?:,\s*(W\w+))?\}')
 
 
-def _bcp_cl(tags=("p32",)) -> str:
+def _bcp_cl(tags=("p32", "p64")) -> str:
     """bcp.cl with its kernel names written out. A kernel that reads a packed word is named
-    through GPAP_KEY / GPAP_KEY0 with its word's tag, p32 (bcp.cl, "the packed word")."""
+    through GPAP_KEY / GPAP_KEY0 with its program's tag: p32 as the file is compiled, p64 under
+    GPAP_WORD64 (bcp.cl, "the packed word"). The text comes back once per tag, so the checks
+    below see every kernel either program defines."""
     src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
 
     def named(tag: str) -> str:
@@ -610,6 +614,45 @@ def test_the_kernel_list_matches_bcp_cl():
     defined = set(m.group(2) for m in re.finditer(_WRITTEN_OUT, src, re.M))
     defined |= set(re.findall(r"^GPAP_\w+_KERNEL\((gpap_\w+),", src, re.M))
     assert {"gpap_" + k.replace(".", "_") for k in keys} == defined
+
+
+def test_the_kernel_list_names_the_program_that_defines_each_kernel():
+    """bcp.cl is compiled once per packed word, and a plug looks a kernel up in the program its
+    list names (Spec::word): the int32 program for a .p32 key and for every kernel that reads
+    no word, the int64 one for a .p64 key, and for its WAVE kernels only where the device has
+    64-bit atomics. So the list must mark exactly the kernels bcp.cl puts under each guard: a
+    .p64 key marked W32 would be looked up in a program that does not define it, and an int64
+    WAVE kernel not marked W64_ATOMIC would be promised on a device that cannot compile it.
+    No device needed."""
+    rules = open(LAUNCH_RULES).read()
+    start = rules.index("kSpecs[] = {")
+    rows = {m.group(1): (m.group(2), m.group(4) or "W32")
+            for m in re.finditer(_SPEC_ROW, rules[start:rules.index("};", start)])}
+    assert len(rows) == 60, sorted(rows)
+    wide = _bcp_cl(tags=("p64",))
+    # the kernels bcp.cl defines only where its word has an atomic (GPAP_WAVE_WORD)
+    atomic = set()
+    for block in re.findall(r"^#ifdef GPAP_WAVE_WORD\n((?:GPAP_\w+_KERNEL\(.*\n)+)#endif", wide,
+                            re.M):
+        atomic |= set(re.findall(r"^GPAP_\w+_KERNEL\((gpap_\w+),", block, re.M))
+    assert len(atomic) == 12, sorted(atomic)
+    for key, (shape, word) in rows.items():
+        fn = "gpap_" + key.replace(".", "_")
+        if ".p64" not in key:
+            assert word == "W32", key
+        elif fn in atomic:
+            assert (shape, word) == ("LANES", "W64_ATOMIC"), key
+        else:
+            assert word == "W64", key
+    # and the kernels that read no word are compiled into the int32 program alone
+    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    for fn in ("gpap_bcast_rows", "gpap_fill_i8", "gpap_complete_mask", "gpap_var_bits",
+               "gpap_unpack_rows", "gpap_sum_i8_to", "gpap_sum_i32_acc", "gpap_clock"):
+        before = src[:src.index(f"void {fn}(")]
+        opened = [m.group(0) for m in re.finditer(r"^#(?:ifndef GPAP_WORD64|if defined\("
+                                                  r"GPAP_HAS_CLOCK\) && !defined\(GPAP_WORD64\)|"
+                                                  r"endif /\* GPAP_WORD64 \*/)", before, re.M)]
+        assert opened and not opened[-1].startswith("#endif"), fn
 
 
 def _row_marks_in_the_plug(plug: str) -> dict:

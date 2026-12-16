@@ -9,8 +9,8 @@ library (`kernel_available()` reports whether this host could).
 PACKED STATE: propagation runs in Triton kernels (cpp/kernels/bcp.py) over a packed clause
 word — low SHIFT bits = sat_count, high bits = the SUM of surviving literal indices mod the field
 width, so at sat_count == 1 that field IS the forced literal and the update is a single
-atomic_add. The split is per formula (`packed_shift`: it follows from the variable count, and
-a formula with a clause too long for its count field is refused; docs/ENGINE.md §2), and
+atomic_add. The layout is per formula (`packed_shift`: an int32 word whose split follows from the
+variable count, or an int64 word where a clause is too long for it; docs/ENGINE.md §2), and
 setting literal l TRUE updates exactly the entries in occ[l],
 the CSR occurrence list of the NEGATED literal — no clause scanning, ever. ONLY length >= 3 clauses
 carry that word: binaries are implication EDGES inside occ and units live in the construction

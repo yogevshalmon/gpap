@@ -37,6 +37,19 @@ def _promised(c, p, a=None) -> list:
 # in the trail. Under this limit a piece holds six packed rows and fifteen trail rows, so a batch
 # of 91 spans sixteen packed pieces, the last of one row, and every other buffer stays under it.
 LIMIT = 16 << 10
+# The same for the int64 packed word (shift 32), whose row is twice as wide: a limit that again
+# holds six packed rows of the first formula, and an odd number of trail rows (31), which the
+# vivify test needs of both.
+LIMIT_WIDE = 34_000
+
+
+def _limit(shift: int) -> int:
+    return LIMIT_WIDE if shift == 32 else LIMIT
+
+
+def _word(shift: int) -> int:
+    """Bytes of one packed word."""
+    return 8 if shift == 32 else 4
 
 
 def _main_workload(mode: str, shift: int) -> dict:
@@ -53,7 +66,8 @@ def _main_workload(mode: str, shift: int) -> dict:
     clauses = random_cnf(rng, nv, 900, kmin=2, kmax=5)
     f = _core.Formula.from_clauses(nv, clauses)
     e = _core.Engine(f, mode=mode, force_shift=shift)
-    out = {"num_long": e.num_long, "rows_per_buffer": LIMIT // (4 * e.num_long)}
+    out = {"num_long": e.num_long,
+           "rows_per_buffer": _limit(shift) // (_word(shift) * e.num_long)}
 
     # A batch sized by the engine, then one pinned: apply, then every readout of every row.
     out["auto_batch"] = e.check_chunk_size(1 << 20, 4)
@@ -291,8 +305,8 @@ def _vivify_workload(mode: str, shift: int) -> dict:
                 clauses.append([-x for x in s])
     lits = np.array([x for c in clauses for x in c], np.int32)
     off = np.cumsum([0] + [len(c) for c in clauses]).astype(np.int64)
-    out = {"packed_rows": LIMIT // (4 * e.num_long),
-           "trail_rows": LIMIT // (4 * _core.trail_cap(nv))}
+    out = {"packed_rows": _limit(shift) // (_word(shift) * e.num_long),
+           "trail_rows": _limit(shift) // (4 * _core.trail_cap(nv))}
     for rule, kw in (("walk", dict(window=1)), ("window", dict(window=8)),
                      ("prefix", dict(prefix=True))):
         keep, _ = e.vivify(lits, off, **kw)
@@ -339,7 +353,7 @@ def _run(workload: str, mode: str, shift: int, limit: "int | None", tmp_path) ->
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_row_buffers_in_pieces_answer_as_one_buffer(mode, shift, tmp_path):
     """Under a limit that holds a few rows a buffer, every call answers as it does in one
     buffer: flags, implied counts, assignments (a check's where its set did not conflict, all
@@ -349,7 +363,7 @@ def test_row_buffers_in_pieces_answer_as_one_buffer(mode, shift, tmp_path):
     which run on the queue under the limit, and the baseline after units are folded in and
     clauses added, which copy row 0 out of the pieces. And the batch really spans pieces: the
     engine's own batch, and the pinned one, hold more rows than one buffer does."""
-    split = _run("main", mode, shift, LIMIT, tmp_path)
+    split = _run("main", mode, shift, _limit(shift), tmp_path)
     whole = _run("main", mode, shift, None, tmp_path)
     assert split["rows_per_buffer"] >= 2 and 91 % split["rows_per_buffer"] != 0
     assert split["auto_batch"] > split["rows_per_buffer"], split["auto_batch"]
@@ -447,14 +461,14 @@ def test_the_fixpoints_folds_move_rows_in_pieces_as_in_one_buffer(mode, tmp_path
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_vivify_keeps_in_pieces_what_it_keeps_in_one_buffer(mode, shift, tmp_path):
     """gpap_vivify on the queue's rows in pieces keeps the literals it keeps in one buffer, under
     the walk, the windowed walk and the prefix rule. The rows span more than three pieces of
     packed words and two of trail, and a piece holds an odd number of rows of each, so some of
     the windowed walk's programs have their work row and their base row in two pieces: each
     row of the pair must be found through its own piece (bcp.cl, gpap_row)."""
-    split = _run("vivify", mode, shift, LIMIT, tmp_path)
+    split = _run("vivify", mode, shift, _limit(shift), tmp_path)
     whole = _run("vivify", mode, shift, None, tmp_path)
     packed, trail = split["packed_rows"], split["trail_rows"]
     assert packed % 2 == 1 and trail % 2 == 1, (packed, trail)

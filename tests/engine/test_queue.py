@@ -154,7 +154,7 @@ def _assert_rows_at_baseline(eng, f, what, **kw):
 
 @pytest.mark.usefixtures("any_rule")
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_queued_sweep_reports_the_reference_and_restores_every_row(monkeypatch, mode, shift):
     """On few rows and many tuples (so every row runs several), a queued sweep reports exactly
     the tuples the reference BCP conflicts on, in input order, and afterwards every row equals
@@ -261,7 +261,7 @@ def test_a_tuple_budget_inside_a_host_slice_stops_on_its_count(monkeypatch, k):
 
 @pytest.mark.usefixtures("any_rule")
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_flag_checks_on_the_queue_give_the_chunked_answers(monkeypatch, mode, shift):
     """`check_sets` without assignments or sat counts runs on the queue: the same conflict flags
     as the chunked check and, on every set that does not conflict, the same implied count. The

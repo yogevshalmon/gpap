@@ -34,9 +34,11 @@ import triton.backends                                           # noqa: E402
 
 # ---------------------------------------------------------------- specialization matrix
 
-# The packed word's layout (docs/ENGINE.md §2), a key tag and the word's pointer type: p32 is an
-# int32 word whose split is the kernels' SHIFT argument, so one binary serves every split.
-WORDS = (("p32", "*i32:16"),)
+# The packed word's two layouts (docs/ENGINE.md §2), each a key tag and the word's pointer type:
+# p32 is an int32 word whose split is the kernels' SHIFT argument, so one binary serves every
+# split; p64 is an int64 word, always split 32|32. SHIFT is an argument of both (bcp.py's
+# _fields does not read it in a p64 build), so the two layouts' kernels take the same arguments.
+WORDS = (("p32", "*i32:16"), ("p64", "*i64:16"))
 # Wavefront lane width: 32 only, and a power of two (tl.arange enforces it). Both ways of
 # raising it measured out — over real warps and as ILP within one
 # (docs/findings/WAVE_SHUFFLE_FINDINGS.md).

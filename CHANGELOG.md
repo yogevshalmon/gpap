@@ -11,15 +11,17 @@ change to its C ABI does not.
 libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, against it.
 
 ### Engine
-- ABI break, soname 3 (libgpap 0.6.0): the packed word's split follows from the formula
-  (issue 49). It is derived from the variable count and passed to the kernels at launch, where
-  two splits were compiled in, so a formula is refused only where its longest clause does not
-  fit the count field that leaves. `gpap_packed_shift` replaces `gpap_packed_envelope` (Python:
-  `packed_shift` for `packed_envelope` and `clauses_envelope`; C++: `packed_shift` for
-  `is_supported`; `BCPEngine(force_shift=)` for `force_wide=`); `force_shift` takes any split
-  that holds the formula, and `GPAP_SHIFT` pins one for every engine. A host plug updates its
-  launches: kernel keys name the word (`.p32`) and every kernel that reads one takes the split
-  last.
+- ABI break, soname 3 (libgpap 0.6.0): the packed word's layout follows from the formula
+  (issue 49). An int32 word's split is derived from the variable count and passed to the kernels
+  at launch, where two splits were compiled in, and a formula whose longest clause does not fit
+  runs on an int64 word instead of being refused. `gpap_packed_shift` replaces
+  `gpap_packed_envelope` (Python: `packed_shift` for `packed_envelope` and `clauses_envelope`;
+  C++: `packed_shift` for `is_supported`; `BCPEngine(force_shift=)` for `force_wide=`);
+  `gpap_row_bytes` and `gpap_compute_k_safe` take the layout; `gpap_packed_rows` fills int64
+  words; `force_shift` takes any int32 split or 32, the int64 word, and `GPAP_SHIFT` pins one
+  for every engine. A host plug updates its launches: kernel keys name the word (`.p32`,
+  `.p64`), every kernel that reads one takes the split last, and `bcp.cl` compiles a second
+  time for the int64 word (`-D GPAP_WORD64`).
 
 ## 0.5.0 — 2026-12-14
 

@@ -48,7 +48,7 @@
  *   * THE LAUNCH IS ROUNDED UP to whole work groups, so every kernel checks its ids against
  *     the extent before touching memory.
  *   * WORDS ARE UNSIGNED. The packed word's sum field wraps off the top by design; that is
- *     defined for `uint` and undefined for `int` in C.
+ *     defined for `uint` and `ulong` and undefined for the signed types in C.
  *   * THE FIXPOINT'S MARKS ARE ATOMICS. Its probe rows read and stamp one shared word per literal
  *     and race for it by design (gpap_mark_*). Triton reads and stamps it with plain loads and
  *     stores; in OpenCL C two work items that touch one word without an atomic are a data
@@ -59,10 +59,11 @@
  *     device clock" below), and without it a queued launch never stops early and the plug
  *     lists no clock.
  *
- * Plain OpenCL C 1.2 with no vendor extension unless a clock macro asks for one, and host macros
- * that all default to that (GPAP_PIECES to one piece, no clock), so the same file runs under
- * libgpap's OpenCL plug, under another host's loader and on a CPU implementation. Not ported:
- * the trajectory (sampling) kernel. */
+ * Plain OpenCL C 1.2 with no extension unless a macro asks for one (a clock; the int64 word's
+ * atomics, "the packed word" below), and host macros that all default to that (GPAP_PIECES to
+ * one piece, no clock, the int32 word), so the same file runs under libgpap's OpenCL plug,
+ * under another host's loader and on a CPU implementation. Not ported: the trajectory
+ * (sampling) kernel. */
 
 #define GPAP_PRM_N0 0
 #define GPAP_PRM_N1 1
@@ -149,15 +150,36 @@ __global uint *gpap_row(const gpap_rows *b, long k, const long width)
 
 /* ------------------------------------------------------------------ the packed word */
 
-/* THE PACKED WORD'S LAYOUT (bcp.py::_fields; the engine picks it, gpap_packed_shift): an
- * int32 word whose split is the last scalar of every kernel that reads a word, so one program
- * runs every split. */
+/* THE PACKED WORD'S LAYOUT (bcp.py::_fields; the engine picks it, gpap_packed_shift). The plug
+ * compiles this file for the int32 word, whose split is the last scalar of every kernel that
+ * reads a word, so one program runs every split. For a formula no int32 split holds it
+ * compiles the file again with -D GPAP_WORD64: the int64 word, always split 32|32 (the scalar
+ * is still passed, and not read). That second program holds the kernels that take a packed
+ * word and nothing else, under the other tag of their keys (.p64 for .p32).
+ * A WAVE kernel updates a packed word with an atomic, which for an int64 word is the extension
+ * cl_khr_int64_base_atomics. The plug adds -D GPAP_WORD64_ATOMICS where the device lists it,
+ * and the int64 WAVE kernels exist only there; elsewhere the int64 word has the scalar kernels
+ * and the rebase alone, as a device that cannot form a WAVE work group has of either word. */
+#ifdef GPAP_WORD64
+typedef ulong gpap_word;
+#define GPAP_WORD_BITS 64
+#define GPAP_WORD_INTS 2                /* a packed row of M words is 2 M of its buffer's uints */
+#define GPAP_WORD_TAG _p64
+#define GPAP_SPLIT(prm, i) 32
+#ifdef GPAP_WORD64_ATOMICS
+#pragma OPENCL EXTENSION cl_khr_int64_base_atomics : enable
+#define GPAP_WORD_SUB(p, v) atom_sub((volatile __global ulong *)(p), (v))
+#define GPAP_WAVE_WORD 1
+#endif
+#else
 typedef uint gpap_word;
 #define GPAP_WORD_BITS 32
 #define GPAP_WORD_INTS 1
 #define GPAP_WORD_TAG _p32
 #define GPAP_SPLIT(prm, i) ((int)(prm)[GPAP_PRM_ARG + (i)])
 #define GPAP_WORD_SUB(p, v) atomic_sub((volatile __global uint *)(p), (v))
+#define GPAP_WAVE_WORD 1
+#endif
 
 /* The kernel function of the key family.<tag> or family.<tag>.<rest>: gpap_fixpoint_p32_w0. */
 #define GPAP_KEY0(family) GPAP_CAT(gpap_##family, GPAP_WORD_TAG)
@@ -354,11 +376,16 @@ void gpap_scalar_row(__global const long *prm, const gpap_rows *st, const gpap_r
 #define GPAP_SH_CONFLICT 1
 
 /* One occurrence entry of a wave: the packed-word atomic, then the bitmap atomic and the trail
- * append for a literal it forces. Returns 1 when this lane found a conflict. */
+ * append for a literal it forces. Returns 1 when this lane found a conflict. A program with no
+ * atomic for its word (GPAP_WAVE_WORD, above) defines no WAVE kernel, so nothing calls this
+ * there: its body then reports a conflict on every entry, never a silent non-atomic update. */
 int gpap_wave_entry(__global gpap_word *st_row, __global uint *ab_row, __global int *trail_row,
                     __global const int *occ_cls, volatile __local int *sh, const int o,
                     const uint neg, const int TRAIL_CAP, const int SHIFT)
 {
+#ifndef GPAP_WAVE_WORD
+    return 1;
+#else
     const gpap_word SAT_MASK = ((gpap_word)1 << SHIFT) - 1;
     const gpap_word SUM_MASK = ((gpap_word)1 << (GPAP_WORD_BITS - SHIFT)) - 1;
     const int pay = occ_cls[o];
@@ -383,6 +410,7 @@ int gpap_wave_entry(__global gpap_word *st_row, __global uint *ab_row, __global 
         }
     }
     return 0;
+#endif
 }
 
 /* bcp.py::_bcp_fixpoint_kernel and _bcp_fixpoint_clean_kernel, WAVE = 1 (_wave_propagate and
@@ -630,8 +658,10 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
 
 GPAP_FIXPOINT_KERNEL(GPAP_KEY(fixpoint, _w0), GPAP_SPLIT(prm, 4))
 GPAP_FIXPOINT_CLEAN_KERNEL(GPAP_KEY(fixpoint_clean, _w0), GPAP_SPLIT(prm, 4))
+#ifdef GPAP_WAVE_WORD
 GPAP_WAVE_KERNEL(GPAP_KEY(fixpoint, _w1), GPAP_SPLIT(prm, 4))
 GPAP_WAVE_CLEAN_KERNEL(GPAP_KEY(fixpoint_clean, _w1), GPAP_SPLIT(prm, 4))
+#endif
 
 /* ------------------------------------------------------------------ the device clock */
 
@@ -668,7 +698,7 @@ int gpap_claim(volatile __global int *next, const int start, const long deadline
     return atomic_inc(next);
 }
 
-#ifdef GPAP_HAS_CLOCK
+#if defined(GPAP_HAS_CLOCK) && !defined(GPAP_WORD64)
 /* bcp.py::_bcp_clock_kernel: a stamp of the device clock at long index 1 of a queued call's
  * counter buffer, bytes 8..15, where the host reads it back. Extent: (1). */
 __kernel void gpap_clock(__global const long *prm, __global long *next)
@@ -878,10 +908,14 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
 /* Each in two builds, as bcp.py's (_claim): the plain one for a launch with no deadline, whose
  * claims fold to a bare atomic_inc, and, where the device has a clock, the one that stops. */
 GPAP_QUEUE_KERNEL(GPAP_KEY(queue, _w0), GPAP_SPLIT(prm, 5), 0)
+#ifdef GPAP_WAVE_WORD
 GPAP_QUEUE_WAVE_KERNEL(GPAP_KEY(queue, _w1), GPAP_SPLIT(prm, 5), 0)
+#endif
 #ifdef GPAP_HAS_CLOCK
 GPAP_QUEUE_KERNEL(GPAP_KEY(queue_stop, _w0), GPAP_SPLIT(prm, 5), 1)
+#ifdef GPAP_WAVE_WORD
 GPAP_QUEUE_WAVE_KERNEL(GPAP_KEY(queue_stop, _w1), GPAP_SPLIT(prm, 5), 1)
+#endif
 #endif
 
 /* ------------------------------------------------------------------ the fixpoint's probes */
@@ -1187,10 +1221,14 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
     }
 
 GPAP_PROBE_KERNEL(GPAP_KEY(probe, _w0), GPAP_SPLIT(prm, 6), 0)
+#ifdef GPAP_WAVE_WORD
 GPAP_PROBE_WAVE_KERNEL(GPAP_KEY(probe, _w1), GPAP_SPLIT(prm, 6), 0)
+#endif
 #ifdef GPAP_HAS_CLOCK
 GPAP_PROBE_KERNEL(GPAP_KEY(probe_stop, _w0), GPAP_SPLIT(prm, 6), 1)
+#ifdef GPAP_WAVE_WORD
 GPAP_PROBE_WAVE_KERNEL(GPAP_KEY(probe_stop, _w1), GPAP_SPLIT(prm, 6), 1)
+#endif
 #endif
 
 /* bcp.py::_bcp_rebase_kernel: after a fold (QueuedCall::fold) move row k from the old baseline
@@ -1922,20 +1960,27 @@ void gpap_vivify_prefix_wave_row(__global const long *prm, const gpap_rows *st,
 GPAP_VIVIFY_KERNEL(GPAP_KEY(vivify, _w0), GPAP_SPLIT(prm, 5), 0)
 GPAP_VIVIFY_WIN_KERNEL(GPAP_KEY(vivify_win, _w0), GPAP_SPLIT(prm, 6), 0)
 GPAP_VIVIFY_PREFIX_KERNEL(GPAP_KEY(vivify_prefix, _w0), GPAP_SPLIT(prm, 5), 0)
+#ifdef GPAP_WAVE_WORD
 GPAP_VIVIFY_WAVE_KERNEL(GPAP_KEY(vivify, _w1), GPAP_SPLIT(prm, 5), 0)
 GPAP_VIVIFY_WIN_WAVE_KERNEL(GPAP_KEY(vivify_win, _w1), GPAP_SPLIT(prm, 6), 0)
 GPAP_VIVIFY_PREFIX_WAVE_KERNEL(GPAP_KEY(vivify_prefix, _w1), GPAP_SPLIT(prm, 5), 0)
+#endif
 #ifdef GPAP_HAS_CLOCK
 GPAP_VIVIFY_KERNEL(GPAP_KEY(vivify_stop, _w0), GPAP_SPLIT(prm, 5), 1)
 GPAP_VIVIFY_WIN_KERNEL(GPAP_KEY(vivify_win_stop, _w0), GPAP_SPLIT(prm, 6), 1)
 GPAP_VIVIFY_PREFIX_KERNEL(GPAP_KEY(vivify_prefix_stop, _w0), GPAP_SPLIT(prm, 5), 1)
+#ifdef GPAP_WAVE_WORD
 GPAP_VIVIFY_WAVE_KERNEL(GPAP_KEY(vivify_stop, _w1), GPAP_SPLIT(prm, 5), 1)
 GPAP_VIVIFY_WIN_WAVE_KERNEL(GPAP_KEY(vivify_win_stop, _w1), GPAP_SPLIT(prm, 6), 1)
 GPAP_VIVIFY_PREFIX_WAVE_KERNEL(GPAP_KEY(vivify_prefix_stop, _w1), GPAP_SPLIT(prm, 5), 1)
 #endif
+#endif
 
 /* ------------------------------------------------------------------ support kernels */
 
+/* The kernels that read no packed word are the int32 program's alone (GPAP_WORD64, above):
+ * every one here but sound_rows. A packed row is copied as the uints it is made of. */
+#ifndef GPAP_WORD64
 /* helpers.py::bcast_rows — dst (K, n_cols) int32 <- src (n_cols,) broadcast over rows. `dst`
  * is a row buffer. Extent: (K, n_cols). Scalars: n_cols. */
 __kernel void gpap_bcast_rows(__global const long *prm, GPAP_ROW_PARAMS(dst),
@@ -1978,6 +2023,7 @@ __kernel void gpap_complete_mask(__global const long *prm, GPAP_ROW_PARAMS(ab),
     out[k] = (char)sel;
 }
 
+#endif /* GPAP_WORD64 */
 
 /* helpers.py::sound_rows — per selected row i: bad[i] = 1 iff some clause is EMPTIED. Long
  * clauses read their packed word's count, binary and unit clauses the bitmap through the
@@ -2013,6 +2059,7 @@ __kernel void gpap_complete_mask(__global const long *prm, GPAP_ROW_PARAMS(ab),
 
 GPAP_SOUND_ROWS_KERNEL(GPAP_KEY0(sound_rows), GPAP_SPLIT(prm, 3))
 
+#ifndef GPAP_WORD64
 /* helpers.py::var_bits — out (n_rows, n_cols) int8 = 1 iff variable cols[j] is TRUE in row
  * rows[i]. Extent: (n_rows, n_cols). Scalars: n_cols, NW. */
 __kernel void gpap_var_bits(__global const long *prm, GPAP_ROW_PARAMS(ab),
@@ -2094,3 +2141,4 @@ __kernel void gpap_sum_i32_acc(__global const long *prm, __global const int *src
         acc[0] += total;
     }
 }
+#endif /* GPAP_WORD64 */

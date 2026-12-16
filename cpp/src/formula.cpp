@@ -41,28 +41,29 @@ gpap_status gpap::packed_shift(int32_t num_vars, int32_t max_clause_len, int32_t
     const int64_t two_n = 2ll * num_vars;
     const int32_t sum = sum_bits(two_n);
     const auto holds = [&](int32_t shift) {
-        return shift >= 1 && shift <= 30 && sum <= 32 - shift &&
+        return shift >= 1 && shift <= 31 && sum <= 32 - shift &&
                max_clause_len <= packed_max_len(shift);
     };
-    if (pin < 0 || pin > 30) {
-        set_error("a packed split of %d was pinned (force_shift, or GPAP_SHIFT): 1..30 is an "
-                  "int32 word's count field, 0 the formula's own", pin);
+    int32_t shift = kWideShift;            /* the int64 word holds every formula the builder takes */
+    if (pin < 0 || pin == 31 || pin > kWideShift) {
+        set_error("a packed layout of %d was pinned (force_shift, or GPAP_SHIFT): 1..30 is an "
+                  "int32 word's count field, %d the int64 word, 0 the formula's own", pin,
+                  kWideShift);
         return GPAP_ERR_ARG;
     }
-    const int32_t shift = pin ? pin : 32 - sum;
-    if (!holds(shift)) {
-        if (pin)
-            set_error("the pinned packed split (force_shift, or GPAP_SHIFT) of %d does not hold "
-                      "this formula (2N=%lld, longest clause %d): split %d|%d counts at most %d "
-                      "literals a clause and needs 2N below %lld. 0 picks the formula's own",
+    if (pin != 0 && pin != kWideShift) {
+        if (!holds(pin)) {
+            set_error("the pinned packed layout (force_shift, or GPAP_SHIFT) of %d does not hold "
+                      "this formula (2N=%lld, longest clause %d): an int32 word split %d|%d "
+                      "counts at most %d literals a clause and needs 2N below %lld. 0 picks a "
+                      "layout that holds it, %d the int64 word",
                       pin, (long long)two_n, max_clause_len, pin, 32 - pin, packed_max_len(pin),
-                      1ll << (32 - pin));
-        else
-            set_error("no packed split holds this formula: 2N=%lld needs a %d-bit sum field, "
-                      "whose split counts at most %d literals a clause, and the longest has %d",
-                      (long long)two_n, sum, sum < 32 ? packed_max_len(32 - sum) : 0,
-                      max_clause_len);
-        return GPAP_ERR_ENVELOPE;
+                      1ll << (32 - pin), kWideShift);
+            return GPAP_ERR_ENVELOPE;
+        }
+        shift = pin;
+    } else if (pin == 0 && holds(32 - sum)) {
+        shift = 32 - sum;
     }
     *out = shift;
     return GPAP_OK;
@@ -70,7 +71,8 @@ gpap_status gpap::packed_shift(int32_t num_vars, int32_t max_clause_len, int32_t
 
 extern "C" int32_t gpap_packed_shift(int32_t num_vars, int32_t max_clause_len) {
     int32_t shift = 0;
-    return gpap::packed_shift(num_vars, max_clause_len, 0, &shift) == GPAP_OK ? shift : 0;
+    gpap::packed_shift(num_vars, max_clause_len, 0, &shift);
+    return shift;
 }
 
 static gpap_status build(int32_t num_vars, const int32_t *flat, const int32_t *lens, int32_t m,
@@ -82,7 +84,8 @@ static gpap_status build(int32_t num_vars, const int32_t *flat, const int32_t *l
                   num_vars, m);
         return GPAP_ERR_ARG;
     }
-    /* A literal index, and the bitmap's word count, are int32 everywhere. */
+    /* A literal index, and the bitmap's word count, are int32 everywhere. No packed layout
+     * bounds the variable count any more, so this is the bound. */
     if (num_vars > gpap::kMaxVars) {
         set_error("formula too large: %d variables exceeds the %d a literal index holds",
                   num_vars, gpap::kMaxVars);
@@ -163,9 +166,8 @@ static gpap_status build(int32_t num_vars, const int32_t *flat, const int32_t *l
         return GPAP_ERR_ARG;
     }
 
-    /* The packed word's split for this shape, or 0 where none holds it: such a formula still
-     * builds, and engine_create refuses it. An engine may pin another split (force_shift). */
-    if (gpap::packed_shift(num_vars, f->max_clause_len, 0, &f->shift) != GPAP_OK) f->shift = 0;
+    /* The packed word's layout for this shape; an engine may pin another (force_shift). */
+    gpap::packed_shift(num_vars, f->max_clause_len, 0, &f->shift);
 
     const int32_t M = f->num_clauses;
     f->clause_sizes.resize(M);

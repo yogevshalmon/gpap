@@ -124,11 +124,11 @@ matters: [findings/RIVAL_FAIRNESS_FINDINGS.md](findings/RIVAL_FAIRNESS_FINDINGS.
 
 ## 5. What the engine refuses
 
-Every number comes from the packed sum-trick kernels; there is no other execution path. The
-32-bit word per (row, clause of length ≥ 3) takes a split that follows from the variable count
-([ENGINE.md](ENGINE.md) §2), and a formula whose longest clause does not fit it is refused, as
-is an instance past the `--max-clauses` and `--max-vars` guards (4M clauses by default). In a
-sweep such an instance becomes a `skipped` row that names the reason, never a crash.
+Every number comes from the packed sum-trick kernels; there is no other execution path. No
+formula is refused for its shape: one whose longest clause does not fit an int32 packed word
+runs on an int64 word, slower and with fewer rows ([ENGINE.md](ENGINE.md) §2). The
+`--max-clauses` and `--max-vars` guards (4M clauses by default) still skip an instance: in a
+sweep it becomes a `skipped` row that names the reason, never a crash.
 
 ## 6. The GPU samplers
 

@@ -33,7 +33,7 @@ The lists are one CSR array shared read-only by every row.
 |---|---|---|---|
 | 1 (unit) | asserted once, at construction, into the flush cache (§3) | none | nothing |
 | 2 (binary) | an implication edge in `occ`: the entry for `(~l \| b)` in `occ[l]` carries `b` itself | none | one bitmap `atomic_or` (§2) |
-| ≥ 3 (long) | a clause index in `occ`, plus one packed counter word per row | 4 bytes | one `atomic_add` on that word (§2) |
+| ≥ 3 (long) | a clause index in `occ`, plus one packed counter word per row | 4 bytes (8 on the int64 word, §2) | one `atomic_add` on that word (§2) |
 
 On circuit CNFs 59–82% of clauses are binary and only 10–23% are long, so per-row state is
 `4·M_long` bytes rather than `4·M`. Within each `occ[l]` segment the binary entries come first
@@ -48,7 +48,7 @@ one atomic, and its return value resolves any race between lanes of the WAVE ker
 
 | state | one word holds | the update | what the old value says |
 |---|---|---|---|
-| long clause — `(K, M_long)` int32 | `sat_count` in the low `SHIFT` bits; the sum of the surviving literal indices mod 2^(32−SHIFT) above | `atomic_add(−(1 + (¬l ≪ SHIFT)))` | old count 1: this update emptied the clause (conflict); old count 2: it is now unit, and the forced literal is `(old_sum − ¬l) & MASK` |
+| long clause — `(K, M_long)` words | `sat_count` in the low `SHIFT` bits; the sum of the surviving literal indices, modulo its field, above | `atomic_add(−(1 + (¬l ≪ SHIFT)))` | old count 1: this update emptied the clause (conflict); old count 2: it is now unit, and the forced literal is `(old_sum − ¬l) & MASK` |
 | assignment — `(K, ⌈2N/32⌉)` int32 bitmap | bit `l` = literal `l` is true | `atomic_or(1 ≪ (l & 31))` | old bit `l`: duplicate, skip; old bit `l^1`: contradiction |
 
 Why a sum: when `sat_count` reaches 1 exactly one literal survives, so the sum of surviving
@@ -57,20 +57,21 @@ decrement only happens at `sat_count ≥ 1` (a row that reaches 0 has conflicted
 the `−1` never borrows into the sum, and the sum wraps off the top of the word.
 
 ```
- SHIFT = 32 − (the bits the value 2N needs)
+ an int32 word: SHIFT = 32 − (the bits the value 2N needs)
    bit:  31                      SHIFT SHIFT−1              0
         +---------------------------+-----------------------+
         |     Σ surviving lits      |       sat_count       |
         +---------------------------+-----------------------+
+ an int64 word: SHIFT = 32, both fields 32 bits
 ```
 
-One rule picks the split (`gpap_packed_shift`): the sum field as wide as the value 2N needs,
-the count field the rest of the word. It follows from the variable count alone, so adding
+One rule picks the layout (`gpap_packed_shift`): the sum field as wide as the value 2N needs,
+the count field the rest of an int32 word. It follows from the variable count alone, so adding
 clauses never moves it, and it is a kernel argument, so every split runs the same binaries. A
-formula whose longest clause does not fit the count field is refused at construction; there is
-no slower fallback. `force_shift` or `GPAP_SHIFT` pins a split. Why a bitmap: `l` and `l^1`
-share a 32-bit word, so one load (or one atomic) answers free / duplicate / contradiction
-together, and the assignment is 8× smaller than a byte per literal.
+formula whose longest clause does not fit takes the int64 word, slower and at 8 bytes a long
+clause; none is refused for its shape. `force_shift` or `GPAP_SHIFT` pins a layout. Why a
+bitmap: `l` and `l^1` share a 32-bit word, so one load (or one atomic) answers free /
+duplicate / contradiction together, and the assignment is 8× smaller than a byte per literal.
 
 ## 3. Lifecycle
 
@@ -342,7 +343,7 @@ Nobody names K. Every face sizes it from the formula and the GPU, by one rule
 (`size_rows` in `cpp/src/memory.cpp`):
 
 ```
-row_bytes = 4·M_long  +  4·⌈2N/32⌉  +  4·trail_cap  +  flags and counters
+row_bytes = w·M_long  +  4·⌈2N/32⌉  +  4·trail_cap  +  flags and counters     (w = 4; 8 for the int64 word of §2)
 K         = min( rows the memory bounds leave ,  cap )
 cap       = 64 · resident warps                   (262,144 where they are unknown: OpenCL)
 ```
@@ -464,7 +465,7 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 - **Every emitted model is verifiable** by anyone: a full assignment satisfying every clause,
   checked on the device before it is returned and re-checkable on the host.
 - **Validated** against a pure-Python reference BCP (`tests/reference/bcp.py`) and a reference
-  formula builder (`tests/reference/formula.py`), in both kernels and several packed splits, plus a
+  formula builder (`tests/reference/formula.py`), in both kernels and every packed layout, plus a
   bit-identical model-count gate that re-runs on every kernel change.
 
 ## 10. Where the evidence lives
