@@ -157,12 +157,15 @@ def test_vivify_leaves_the_engine_at_its_baseline():
     assert np.array_equal(before, after)
 
 
+@pytest.mark.parametrize("shift", [0, 32])
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("seed", [0, 1, 2])
-def test_prefix_flags_are_the_references(seed, mode):
+def test_prefix_flags_are_the_references(monkeypatch, seed, mode, shift):
     """Proves the prefix kernel's flags are the prefix rule's, computed with the reference BCP,
-    and `tests` its count, one per literal set false and propagated, in both modes; and that all
-    three of its cases (a literal forced false, forced true, a conflict) occur."""
+    and `tests` its count, one per literal set false and propagated, in both modes, on the
+    formula's own split and on the int64 word; and that all three of its cases (a literal forced
+    false, forced true, a conflict) occur."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(seed)
     nv = 40
     # Looser than the walk's formula: at 120 clauses nearly every literal fails on its own, and
@@ -174,7 +177,7 @@ def test_prefix_flags_are_the_references(seed, mode):
     for (a, b), c in zip([f for f in formula if len(f) == 2], clauses[:40]):
         if abs(a) != abs(b) and not {abs(a), abs(b)} & {abs(x) for x in c}:
             clauses.append([a, -b] + c)
-    engine = _core.Engine(_core.Formula.from_clauses(nv, formula), mode=mode)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula), mode=mode, force_shift=shift)
     lits, off = _flat(clauses)
     ref = [ref_prefix(formula, c) for c in clauses]
     want = [w for w, _ in ref]
@@ -225,18 +228,24 @@ def test_vivify_rejects_a_bad_literal():
         engine.vivify(lits, off)
 
 
+@pytest.mark.parametrize("shift", [0, 32])
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("window", [0, 4, -1])
-def test_vivify_stopping_builds_resume_to_the_plain_builds_flags(monkeypatch, window, mode):
+def test_vivify_stopping_builds_resume_to_the_plain_builds_flags(monkeypatch, window, mode, shift):
     """Proves each kernel's stopping build (`*_stop`, which a launch with a deadline runs) gives
-    the plain build's flags, in both modes: with a watchdog's slice of 0 every launch stops after one clause and
+    the plain build's flags, in both modes, on the formula's own split and on the int64 word (a
+    build of its own): with a watchdog's slice of 0 every launch stops after one clause and
     the queue resumes it (QueuedCall::run_jobs), so every resumed launch's first clause is
     checked too. Fails if the stopping build does not run, or resumes from the wrong clause."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(5)
     nv = 40
-    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    # The prefix rule's formula is looser, as in test_prefix_flags_are_the_references: at 120
+    # clauses most of these clauses end at their first literal, which a build that misreads the
+    # long clauses' words still finds.
+    formula = random_cnf(rng, nv, 70 if window < 0 else 120, kmin=2, kmax=3)
     clauses = implied_clauses(rng, formula, nv, 150)
-    engine = _core.Engine(_core.Formula.from_clauses(nv, formula), mode=mode)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula), mode=mode, force_shift=shift)
     lits, off = _flat(clauses)
     monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
