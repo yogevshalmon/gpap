@@ -25,8 +25,8 @@ Notes:
   (1.3–14.5 MB) land there, gitignored. There is no `b16`: the set is
   b01-b15 + b17-b22 = 21 circuits, 30 sequential with the 9 ISCAS-89 files, and the campaign runs
   all 30.
-- **The big ITC'99 circuits are a task limit, not a size limit** (2026-09-02): they encode inside
-  the packed envelope (T=25 `abc:fast`: b21 252k clauses, b17 442k, under `s35932`'s 319k), but at
+- **The big ITC'99 circuits are a task limit, not a size limit** (2026-09-02): they encode
+  (T=25 `abc:fast`: b21 252k clauses, b17 442k, under `s35932`'s 319k), but at
   a rare pin the target has 0 hits in 917,504 simulated sequences
   (p_accept < 1.1e-6) and GPAP discards conflicted trajectories, so nothing is emitted. Depth is
   the lever: b20 gives 5,574 models at T=5, nothing at T=10 or T=25.

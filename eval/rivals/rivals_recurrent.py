@@ -179,7 +179,7 @@ def miter_bench(src, dst, T, seed):
             n = f"GPAPN{i}"
             extra.append(f"{n} = NOT({o})")
             terms.append(n)
-    # Wide AND -> bounded fan-in tree, or a many-output circuit emits a clause the envelope refuses.
+    # Wide AND -> bounded fan-in tree, as in unroll_to_bench (and_tree).
     terms = and_tree(extra, terms, "GPAPAND")
     if len(terms) == 1:
         extra.append(f"GPAPM0 = NOT({terms[0]})")
