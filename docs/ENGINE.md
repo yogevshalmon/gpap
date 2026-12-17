@@ -65,11 +65,11 @@ the `−1` never borrows into the sum, and the sum wraps off the top of the word
  an int64 word: SHIFT = 32, both fields 32 bits
 ```
 
-One rule picks the layout (`gpap_packed_shift`): the sum field as wide as the value 2N needs,
-the count field the rest of an int32 word. It follows from the variable count alone, so adding
-clauses never moves it, and it is a kernel argument, so every split runs the same binaries. A
-formula whose longest clause does not fit takes the int64 word, slower and at 8 bytes a long
-clause; only a plug without the int64 kernels refuses one, at its creation. `force_shift` or
+One rule picks the layout (`gpap_packed_shift`): the sum field as wide as 2N needs, the count
+field the rest of an int32 word. It follows from the variable count alone, so added clauses
+never move it; as a kernel argument, it lets every split run the same binaries. A formula whose
+longest clause does not fit takes the int64 word, slower, at 8 bytes a long clause; only a plug
+without the int64 kernels refuses one, at its creation. `force_shift` or
 `GPAP_SHIFT` pins a layout
 ([findings/PACKED_WORD_FINDINGS.md](findings/PACKED_WORD_FINDINGS.md)). Why a bitmap: `l` and
 `l^1` share a 32-bit word, so one load (or one atomic) answers free / duplicate / contradiction
@@ -445,7 +445,7 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 | `GPAP_SHIFT=<1..30\|32>` | pin the packed layout for every engine whose options pin none (§2): an int32 split, or the int64 word. A split that does not hold the formula refuses the engine; another value is an error | the formula's own |
 | `GPAP_CLEAN=0` | disable CLEAN mode, the reset skip and the queue (exact legacy behaviour); `gpap_vivify`, which has no chunked path, is refused | on |
 | `GPAP_QUEUE=0` | run probe sweeps and flags-only checks in chunks, one set per row per launch (§6b); `gpap_vivify` is refused | on |
-| `GPAP_QUEUE_WATCHDOG=0\|1` | run queued launches as on a device without (0) or with (1) a kernel watchdog: 1 stops each launch after a slice, or keeps the clock's short launches where launches cannot stop; 0 lets a call with no budget take full ones (§6b). Read by every probe sweep, flags-only check and fixpoint; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
+| `GPAP_QUEUE_WATCHDOG=0\|1` | run queued launches as on a device without (0) or with (1) a kernel watchdog: 1 stops each launch after a slice, or keeps the clock's short launches where launches cannot stop; 0 lets a call with no budget take full ones (§6b). Read by every probe sweep, flags-only check, vivify call and queued fixpoint; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
 | `GPAP_QUEUE_CLOCK=0\|1` | run queued launches as on a device without (0) or with (1) a clock a launch stops itself at (§6b): 0 keeps the clock's short launches, for A/Bs, and the OpenCL plug then compiles its kernels without a clock ([OPENCL.md](OPENCL.md)); 1 refuses a call on a device without one. The engine reads it where `GPAP_QUEUE_WATCHDOG` is, and any other value refuses the call; the OpenCL plug reads it once, when it first lists its devices, so there a 0 holds for the process and any other value refuses the engine | what the device has |
 | `GPAP_QUEUE_SLICE=<seconds>` | how long a queued launch runs on a watchdog device before it stops and the next one resumes it (§6b); 0 runs one set a launch. A finite number, at least 0; anything else refuses the call | `kQueueWatchdogSliceS` (`cpp/src/queue_blocks.hpp`) |
 | `GPAP_MARKS=0` | run the fixpoint's probes as plain queued jobs: no marks, no kept states (§3). Same results | on |
