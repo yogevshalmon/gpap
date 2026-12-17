@@ -295,10 +295,9 @@ def _vram_cap_mib() -> int:
 
 # ---------------------------------------------------------------- oversize pre-check
 # THE RIVAL PATH CANNOT USE abc:fast: a circuit-level rival consumes .bench and unrolls it
-# itself, so our arm must encode THE SAME circuit — Tseitin, far larger, which can exceed the
-# packed 8|24 cap and, worse, exhaust host memory so the process is KILLED with no exception and
-# no row. So the size is checked BEFORE anything is built, from the .bench alone. The bound is a
-# GATE COUNT: it bounds the BUILD, not the envelope.
+# itself, so our arm must encode THE SAME circuit — Tseitin, far larger, which can exhaust host
+# memory so the process is KILLED with no exception and no row. So the size is checked BEFORE
+# anything is built, from the .bench alone. The bound is a GATE COUNT: it bounds the BUILD.
 MAX_UNROLLED_GATES = 4_000_000
 
 # The SECOND term is the box's own RAM, because the first is a fixed number and the machines are

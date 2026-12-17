@@ -146,10 +146,10 @@ def test_every_committed_circuit_their_table_covers_is_transcribed():
          f"absent from TARGETS, so the harness skips them silently: {missing}")
 
 
-def test_wide_miter_and_is_decomposed_within_the_packed_envelope():
+def test_wide_miter_and_keeps_its_clauses_under_255_literals():
     """A miter over k outputs is a tree of narrow ANDs, not one k-input AND: Tseitin makes that a
-    (k+1)-literal clause, and the packed 8|24 envelope caps clause length at 255, so a
-    wide-output circuit would be refused by the engine."""
+    (k+1)-literal clause, which the tree keeps under 255 literals, as at the paper's tag, so the
+    rivals' input does not change with the engine (RIVAL_FAIRNESS_FINDINGS.md §17j)."""
     from eval.rivals.unroll_to_bench import _MITER_FANIN, and_tree
 
     # narrow: unchanged, so existing instances encode bit-identically
@@ -163,7 +163,7 @@ def test_wide_miter_and_is_decomposed_within_the_packed_envelope():
     assert len(roots) <= _MITER_FANIN
     widest = max(len(g.split("(")[1].rstrip(")").split(",")) for g in lines)
     assert widest <= _MITER_FANIN, f"emitted an AND of fan-in {widest}"
-    assert widest + 1 <= 255, "still outside the packed 8|24 clause-length cap"
+    assert widest + 1 <= 255, "a miter clause past 255 literals: the rivals' input moved"
 
     # every original term is consumed exactly once (no term dropped or duplicated)
     used = [t for g in lines for t in g.split("(")[1].rstrip(")").split(", ")]
