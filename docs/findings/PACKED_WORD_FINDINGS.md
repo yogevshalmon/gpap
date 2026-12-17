@@ -37,9 +37,9 @@ their executable sections.
 | flag checks, 2 circuits | 1.00 | 0.79 to 0.94 |
 | rows where memory sets the batch | the same | 0.67 to 0.87 |
 
-So the split is an argument: one binary serves every split, and the sum field can be exactly as
-wide as the variable count needs. The int64 word is kept for the formulas that need it and for
-no other: it loses about a fifth of the rate, and rows wherever memory bounds the batch.
+So the split is an argument: one binary serves every split, and the sum field is as wide as the
+variable count needs. The int64 word serves only the formulas that need it: it loses about a
+fifth of the rate, and rows where memory bounds the batch.
 
 ## 3. What each layout accepts
 
@@ -56,10 +56,9 @@ The branch against v0.5.0 (21675e9), two trees built on one T4, arms back to bac
 rotated, best of two processes per arm, each the best of five calls after 1.5 s of warm-up.
 "int64" is the branch with every engine pinned to the int64 word (`GPAP_SHIFT=32`). On 26
 formulas of the SAT Competition 2024 main track (a stratified sample, six per clause-count band
-up to 5M clauses, picked 2026-11-20 with a fixed seed; the 27th, a twin of one hwmcc17 miter, was
-lost to a name clash in the runner), probes of random literal tuples of widths 1 and 2 on the
-queue, and checks of 65,536 sets of 8 literals, flags only and with the assignment read back.
-Every cell gave the same answers under all three arms.
+up to 5M clauses, fixed seed, 2026-11-20; a 27th was lost to a name clash), probes of random
+literal tuples of widths 1 and 2 on the queue, and checks of 65,536 sets of 8 literals, flags
+only and with the assignment read back. Every cell gave the same answers under all three arms.
 
 | rate over 0.5.0's | branch: geometric mean, median (range) | int64 word: geometric mean, median (range) |
 |---|---|---|
@@ -69,14 +68,13 @@ Every cell gave the same answers under all three arms.
 | checks, OpenCL, flags / assignments | 1.039, 1.000 (0.95–1.77) / 1.001, 0.996 (0.88–1.19) | 0.907, 0.913 / 0.916, 0.976 |
 
 The checks' outliers above 1.1 are 0.5.0's slow runs: the int64 arm gains in the same cells.
-A first pass timed each check after one warm-up call and read two rates a factor 1.9 apart on
-the same build: a check of a small formula lasts 0.2 s, shorter than the T4 takes to raise its
-clocks.
+A first pass, one warm-up call a check, read rates 1.9x apart on one build: a check of a small
+formula lasts 0.2 s, shorter than the T4 takes to raise its clocks.
 
 The sampler (CUDA) and the circuits of §2, three repetitions an arm: the branch at 0.999 of
 0.5.0's rate over 12 sampler cells with a pinned batch (0.99 to 1.01), 0.997 over 12 with each
 kernel forced, 1.001 where memory sets the batch, with the same rows, and 1.00 on probes and
-checks (one check's assignment readout read 0.89 and, run again four times, 0.99). Every
+checks (one assignment readout read 0.89, then 0.99 in four reruns). Every
 count-terminated cell gave 0.5.0's model count. The int64 word there: 0.80 of the rate with a
 pinned batch, 0.86 forced, 0.67 to 0.75 of the rows where memory sets the batch.
 
@@ -84,11 +82,11 @@ Not measured: mining and the bandit (off).
 
 ## 5. The same on an A100
 
-The comparison of §4 on Athena: the branch as an uncommitted `dev` snapshot against 0.5.0's, one
-A100 per worker, arms interleaved in each cell. The sample up to 13.3M clauses, 33 formulas (one
-rep an arm above 5M). Every cell gave the same answers. The probes of 65,536 tuples lasted 1 to
-8 ms on most formulas there, and on a loaded node repeats of one build differed up to 3x, so they
-were rerun with each formula's sweep sized to about a quarter second (up to 2^23 tuples).
+The comparison of §4 on Athena: the branch (an uncommitted `dev` snapshot) against 0.5.0, one
+A100 per worker, arms interleaved in each cell, on 33 formulas up to 13.3M clauses (one rep an
+arm above 5M). Every cell gave the same answers. Probes of 65,536 tuples lasted 1 to 8 ms there,
+and on a loaded node repeats of one build differed up to 3x, so each formula's sweep was sized
+to about a quarter second (up to 2^23 tuples).
 
 | rate over 0.5.0's | branch: geometric mean, median (range) | int64 word: geometric mean, median |
 |---|---|---|
@@ -101,28 +99,26 @@ were rerun with each formula's sweep sized to about a quarter second (up to 2^23
   the branch at 0.92 to 0.97 of 0.5.0's rate in both repeats (`ITC2021_Early_3`, width 1: 68.8
   and 68.7M against 66.8 and 66.7M); CUDA there 0.97 to 1.03, and the T4 0.96 to 1.06 on both
   backends. Not the split read at run time: §6.
-- The checks' 0.33: one of 0.5.0's two runs on `hwmcc17miters-...b00s` read the assignments back
-  3x faster than every other run of that formula and of its twin.
+- The checks' 0.33: one 0.5.0 run on `hwmcc17miters-...b00s` read the assignments back 3x
+  faster than every other run of it and its twin.
 - The int64 word where memory sets the batch: `REGRandom-K4-L3` (13.2M clauses, 11.2M long), at
   0.50 to 0.53 on every kind.
-- The sampler (CUDA), three reps: the branch at 0.993 over 10 cells with a pinned batch (one,
-  which samples for 10 ms, left out), 0.998 forced, 0.996 where memory sets the batch, with the
-  same rows. The int64 word: 0.84, 0.89, and 0.67 of the rows.
-- The suites on the A100: CUDA 1228 passed and 1 failed, OpenCL 1068 passed, the engine tests on
-  the int64 word 753, the evaluation layer's 216. The failure is
-  `test_a_budget_shorter_than_a_blocks_fill_leaves_its_launch_time`, a 10 ms budget: on the
-  debug node it failed 4 of 20 runs on 0.5.0 and 2 of 20 on the branch (issue 122).
+- The sampler (CUDA), three reps: the branch at 0.993 over 10 cells with a pinned batch (a
+  10 ms cell left out), 0.998 forced, 0.996 where memory sets the batch, with the same rows.
+  The int64 word: 0.84, 0.89, and 0.67 of the rows.
+- The suites on the A100: CUDA 1228 passed and 1 failed (a 10 ms budget's test, which failed 4
+  of 20 runs on 0.5.0 too: issue 122), OpenCL 1068 passed, the engine tests on the int64 word
+  753, the evaluation layer's 216.
 
 ## 6. The split compiled into the OpenCL program does not help
 
-Does §5's OpenCL loss come from reading the split at run time? A trial plug compiled `bcp.cl`
-once more with the formula's split a constant, told the split when an engine was created, and
-ran every launch that passed it on that program; `GPAP_OPENCL_SPLIT=0` kept the one program
-(`$GPAP_RESULTS/packed_split_49_20261214/`, `split_a100/`, `split_t4/`). Three arms on
-Athena's A100s, as in §5: 0.5.0, the branch, and the branch with a program per split. OpenCL
-probes on the 26 formulas of §4, each sweep about a quarter second (up to 2^25 tuples), three
-processes an arm on the 15 fastest; checks on those 15. Every cell gave the same answers, and the
-trial's tests failed with the constant one off, so its program ran.
+Does §5's OpenCL loss come from reading the split at run time? A trial plug, since reverted,
+compiled `bcp.cl` once more per split, the split a constant
+(`$GPAP_RESULTS/packed_split_49_20261214/`, `split_trial.patch`, `split_a100/`, `split_t4/`).
+Three arms on Athena's A100s, as in §5: 0.5.0, the branch, and the branch with a program per
+split. OpenCL probes on the 26 formulas of §4, sweeps of about a quarter second (up to 2^25
+tuples), three processes an arm on the 15 fastest; checks on those 15. Every cell gave the same
+answers; the trial's tests failed with the constant one off: its program ran.
 
 | rate over 0.5.0's, best process | the branch | with a program per split |
 |---|---|---|
@@ -131,15 +127,20 @@ trial's tests failed with the constant one off, so its program ran.
 | checks, the 15 fastest, flags / assignments | 0.998 / 1.008 | 0.999 / 0.998 |
 
 - The loss is a slow mode that some processes of the branch fall into, with or without the
-  constant: 10 to 16% below 0.5.0's rate at width 1, with the five calls of a process alike.
+  constant: 10 to 16% below 0.5.0's rate at width 1, all five calls of a process alike.
   On the 7 formulas above 95M tuples a second, 0.5.0 had no process below 0.95 of its best, the
   branch 12 of 21, a program per split 10 of 21 (`fixedbandwidth-eq-31`: 0.5.0 200 to 203M in
   all three; the branch 203, 203 and 174M; a program per split 175, 177 and 174M). At width 2,
-  1, 1 and 2 of 21. §5's loss there is this mode, caught in both of its processes. The cause is
-  not known.
-- A split new to the device costs a compile when the engine is created: about 5 s on the A100,
-  6 to 7 s on the T4; NVIDIA's driver keeps compiled programs on disk, so later processes pay 15
-  to 30 ms. On the T4 the OpenCL backend's own tests took 155 s with it, the first run, against
-  32 s without it after.
+  1, 1 and 2 of 21. §5's loss there is this mode, in both of its processes.
+- What it is not, on one A100 of a debug node (2026-12-16; `slow_dbg/`, `split16_dbg/`,
+  `trial_dbg/`): host load, which slows and spreads both versions; the split's value,
+  since pinned to 0.5.0's, 16, the branch is as slow (`fixedbandwidth-eq-31`: 189.3M against
+  200.1M); how the split reaches the kernels, since a program per split had as many processes
+  slow, 7 of 10; slower code, since the branch's fast processes reach 0.5.0's best (204.4M
+  against 203.9M); the clock, alike for both versions (OpenCL at the A100's 1095 MHz base clock
+  there, CUDA 1230 to 1365 MHz). Next: issue 125.
+- A split new to the device costs a compile at engine creation, about 5 s on the A100 and 6 to
+  7 s on the T4, then 15 to 30 ms from NVIDIA's disk cache; the T4's OpenCL backend tests took
+  155 s with it, the first run, against 32 s without it.
 
-So the branch keeps one int32 program, which reads the split each launch passes.
+So the branch keeps one int32 program, which reads the split from each launch.
