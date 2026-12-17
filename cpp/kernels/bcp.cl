@@ -1527,7 +1527,7 @@ void gpap_vivify_win_scalar_row(__global const long *prm, const gpap_rows *st,
                 for (int p = lo - 1; p < hi && live != 0; ++p) {
                     const int base = p < lo;
                     if (!base && (row_dec[p] < 0 || row_keep[p] == 0 || alive < 2)) continue;
-                    __global uint *st_r = base ? st_b : st_w;
+                    __global gpap_word *st_r = base ? st_b : st_w;
                     __global uint *ab_r = base ? ab_b : ab_w;
                     __global int *tr_r = base ? tr_b : tr_w;
                     gpap_trail t = {0, 0, 0, 0};
@@ -1629,7 +1629,7 @@ void gpap_vivify_win_wave_row(__global const long *prm, const gpap_rows *st, con
                 for (int p = lo - 1; p < hi && live != 0; ++p) {
                     const int base = p < lo;
                     if (!base && (row_dec[p] < 0 || row_keep[p] == 0 || alive < 2)) continue;
-                    __global uint *st_r = base ? st_b : st_w;
+                    __global gpap_word *st_r = base ? st_b : st_w;
                     __global uint *ab_r = base ? ab_b : ab_w;
                     __global int *tr_r = base ? tr_b : tr_w;
                     if (lane == 0) {
