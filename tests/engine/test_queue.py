@@ -1002,7 +1002,7 @@ def test_the_builds_that_stop_answer_as_the_plain_builds(monkeypatch, shift, mod
     """A launch with a deadline runs the queued kernels built to stop (bcp.py, _claim), one with
     none the plain builds. Under a deadline the call never nears, the builds that stop probe
     every tuple with the plain builds' answers, with either kernel, on the formula's own split
-    and on the int64 word, whose stopping builds no other test runs."""
+    and on the int64 word."""
     _stopping(monkeypatch)
     monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(23)

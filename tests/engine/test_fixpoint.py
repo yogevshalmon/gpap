@@ -709,19 +709,23 @@ def _stops_by_name(e) -> bool:
     return e.backend == "cuda" or ("CUDA" in name and "PoCL" not in name)
 
 
-def test_a_slice_of_zero_moves_no_fold(monkeypatch):
+@pytest.mark.parametrize("shift", [0, 32])
+def test_a_slice_of_zero_moves_no_fold(monkeypatch, shift):
     """A watchdog's slice stops a block's launch and the next launch resumes it, inside the
     block, so no fold moves: with a slice of 0, one probe a launch, the failed literals in order,
-    the folds and the passes are those of the call that runs a block a launch."""
+    the folds and the passes are those of the call that runs a block a launch, on the formula's
+    own split and on the int64 word, whose probe build that stops is a binary of its own."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(14)
     nv, clauses, _ = failed_chain(rng, links=30, noise=400)
+    kw = {"force_shift": shift}
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
-    e0, a = _fixpoint(nv, clauses, batch=4)
+    e0, a = _fixpoint(nv, clauses, engine_kw=kw, batch=4)
     monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1")
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "1")
     monkeypatch.setenv("GPAP_QUEUE_SLICE", "0")
     try:
-        e1, b = _fixpoint(nv, clauses, batch=4)
+        e1, b = _fixpoint(nv, clauses, engine_kw=kw, batch=4)
     except _core.GpapError as err:
         if "GPAP_QUEUE_CLOCK" in str(err) and not _stops_by_name(e0):
             pytest.skip("this device has no clock a queued launch can stop at")

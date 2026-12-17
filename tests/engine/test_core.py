@@ -47,9 +47,9 @@ def test_check_sound_agrees_with_an_independent_recount(monkeypatch, mode, shift
 
     Expecting every conflicted row to be unsound would be wrong: a row can conflict by forcing
     both polarities of a literal without emptying any clause, which is how most conflicts show
-    up on the scalar kernel. Under WAVE a long clause can be emptied, its count field 0, and the
-    fixture must hold such a row there: a count mask that took the sum field in too would then
-    miss it."""
+    up on the scalar kernel. Under WAVE a long clause can be emptied, its word 0, and the fixture
+    must hold such a row there: a check that read the words at the wrong width or stride would
+    then miscount."""
     monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(11)
     nv, nc, K = 40, 90, 256

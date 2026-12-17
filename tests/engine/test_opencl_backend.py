@@ -62,7 +62,7 @@ def _formulas(seed, n, nv_max=26):
 @pytest.mark.parametrize("shift", [16, 8, 32])
 def test_fixpoint_matches_the_reference(shift, mode):
     """Conflict flags, assignments and per-clause counts of the OpenCL fixpoint kernels equal the
-    pure-Python propagation, on both packed splits and both propagate kernels.
+    pure-Python propagation, on two int32 splits and the int64 word, with both propagate kernels.
 
     The counts are recomputed from the reference assignment (a literal survives unless its
     negation is assigned), so a wrong packed-word update shows even where it forces nothing."""
