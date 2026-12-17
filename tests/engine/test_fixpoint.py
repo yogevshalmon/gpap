@@ -709,16 +709,18 @@ def _stops_by_name(e) -> bool:
     return e.backend == "cuda" or ("CUDA" in name and "PoCL" not in name)
 
 
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("shift", [0, 32])
-def test_a_slice_of_zero_moves_no_fold(monkeypatch, shift):
+def test_a_slice_of_zero_moves_no_fold(monkeypatch, shift, mode):
     """A watchdog's slice stops a block's launch and the next launch resumes it, inside the
     block, so no fold moves: with a slice of 0, one probe a launch, the failed literals in order,
-    the folds and the passes are those of the call that runs a block a launch, on the formula's
-    own split and on the int64 word, whose probe build that stops is a binary of its own."""
+    the folds and the passes are those of the call that runs a block a launch. With either probe
+    kernel pinned (the queue runs WAVE unless one is) and on both words, so each of the four
+    probe builds that stop runs: only a launch with a deadline or a slice reaches them."""
     monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(14)
     nv, clauses, _ = failed_chain(rng, links=30, noise=400)
-    kw = {"force_shift": shift}
+    kw = {"force_shift": shift, "mode": mode}
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
     e0, a = _fixpoint(nv, clauses, engine_kw=kw, batch=4)
     monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1")
@@ -734,4 +736,5 @@ def test_a_slice_of_zero_moves_no_fold(monkeypatch, shift):
     assert (a["probed"], a["folds"], a["passes"]) == (b["probed"], b["folds"], b["passes"])
     assert e1.queue_stats()[:2] == (b["probed"], b["probed"]), "one probe a launch"
     assert e0.queue_stats()[0] < e1.queue_stats()[0]
+    assert e1.queue_mode() == mode
 
