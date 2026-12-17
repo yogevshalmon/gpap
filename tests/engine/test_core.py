@@ -553,11 +553,15 @@ def test_a_slot_with_no_selection_yields_nothing_not_the_uninitialized_mask():
     assert core.select_complete(mask, 0) == 0     # and the real answer is 0 before a trajectory
 
 
+@pytest.mark.parametrize("shift", [0, 32])
 @pytest.mark.parametrize("B", [1, 8, 64])
-def test_the_warp_wide_decision_scan_picks_identically(B):
+def test_the_warp_wide_decision_scan_picks_identically(monkeypatch, B, shift):
     """The warp-wide decision scan (VSCAN, on by default in the wave kernel) picks the same
     variables and polarities as the scalar scan, so wave with and without it and the scalar
-    kernel draw the same models. Compare the model sets, not counts."""
+    kernel draw the same models, on the formula's own split and on the int64 word, where the
+    wave kernel without the scan (`vscan=-1`) is a build of its own. Compare the model sets, not
+    counts."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(808)
     compared = models_seen = 0
     for trial in range(4):
@@ -573,7 +577,7 @@ def test_the_warp_wide_decision_scan_picks_identically(B):
         order = np.random.default_rng(trial).permutation(nv).astype(np.int32)
 
         def run(mode, vscan, seed):
-            core = _core.Engine(f, mode=mode, vscan=vscan)
+            core = _core.Engine(f, mode=mode, vscan=vscan, force_shift=shift)
             core.reset(512)
             core.trajectory(order, nv, B, seed)
             n = core.select_complete(core.pair_mask(None), 0)
