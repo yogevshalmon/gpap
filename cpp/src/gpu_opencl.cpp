@@ -211,6 +211,7 @@ struct ClDevice {
     /* The same two for the int64 packed word, built on the first ask for a .p64 kernel
      * (ensure_word64): what the device has of them, and the build log of a refusal. */
     bool word64_tried = false;
+    bool word64_atomics = true;          /* may use them: false under GPAP_OPENCL_INT64_ATOMICS=0 */
     Word64 word64 = NO_WORD64;
     std::string word64_error;
     cl_program program64 = nullptr;
@@ -247,6 +248,17 @@ int64_t max_buffer_override() {
  * 1 = none (0); -1 = malformed (an error). */
 int clock_override() {
     const char *v = std::getenv("GPAP_QUEUE_CLOCK");
+    if (!v || !*v || std::strcmp(v, "1") == 0) return 0;
+    return std::strcmp(v, "0") == 0 ? 1 : -1;
+}
+
+/* $GPAP_OPENCL_INT64_ATOMICS=0 builds the int64 word's program without its 64-bit atomics on
+ * every device, FOR TESTS: no device the suite runs on lacks cl_khr_int64_base_atomics, and this
+ * is how the program such a device runs is built and run there (test_opencl_backend.py). Read
+ * once, when the plug first lists its devices. 0 = the atomics where the device lists them
+ * (unset, or 1); 1 = none (0); -1 = malformed (an error). */
+int atomics_override() {
+    const char *v = std::getenv("GPAP_OPENCL_INT64_ATOMICS");
     if (!v || !*v || std::strcmp(v, "1") == 0) return 0;
     return std::strcmp(v, "0") == 0 ? 1 : -1;
 }
@@ -345,6 +357,12 @@ gpap_status load_devices() {
         set_error("GPAP_QUEUE_CLOCK must be 0 or 1, not '%s'", std::getenv("GPAP_QUEUE_CLOCK"));
         return GPAP_ERR_ARG;
     }
+    const int no_atomics = atomics_override();
+    if (no_atomics < 0) {
+        set_error("GPAP_OPENCL_INT64_ATOMICS must be 0 or 1, not '%s'",
+                  std::getenv("GPAP_OPENCL_INT64_ATOMICS"));
+        return GPAP_ERR_ARG;
+    }
     std::vector<ClDevice> gpus, others;
     for (cl_platform_id p : platforms) {
         cl_uint n = 0;
@@ -381,6 +399,7 @@ gpap_status load_devices() {
             d.max_group = std::max<size_t>(group, 1);
             d.gpu = (type & CL_DEVICE_TYPE_GPU) != 0;
             d.clock = no_clock ? ClClock::NONE : pick_clock(id);
+            d.word64_atomics = !no_atomics;
             (d.gpu ? gpus : others).push_back(d);
         }
     }
@@ -474,17 +493,17 @@ gpap_status ensure_program(ClDevice *d) {
 
 /* The device's int64-word programs, built on the first ask (the plug's header says when). Call
  * with g_mu held, on a device ensure_program has opened. With the 64-bit atomics where the
- * device lists the extension, and without them where it does not or its compiler refuses
- * them; a device that compiles neither has no int64 word, and says why when asked for a
- * kernel of it (bind). The last error is left as it was: this is a question, not a call. */
+ * device lists the extension, and without them where it does not, its compiler refuses them
+ * or GPAP_OPENCL_INT64_ATOMICS=0 says so; a device that compiles neither has no int64 word,
+ * and says why when asked for a kernel of it (bind). The last error is left as it was: this is
+ * a question, not a call. */
 void ensure_word64(ClDevice *d) {
     if (d->word64_tried) return;
     d->word64_tried = true;
     const std::string before = get_error();
-    Word64 have = device_string(d->id, CL_DEVICE_EXTENSIONS).find("cl_khr_int64_base_atomics") !=
-                          std::string::npos
-                      ? WORD64_ATOMICS
-                      : WORD64;
+    const bool listed = device_string(d->id, CL_DEVICE_EXTENSIONS)
+                            .find("cl_khr_int64_base_atomics") != std::string::npos;
+    Word64 have = listed && d->word64_atomics ? WORD64_ATOMICS : WORD64;
     if (build_program(d, 1, &d->program64, have) != GPAP_OK && have == WORD64_ATOMICS) {
         have = WORD64;
         build_program(d, 1, &d->program64, have);

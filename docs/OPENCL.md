@@ -38,7 +38,7 @@ argument) numbers the OpenCL devices, GPUs first, and `gpap info` lists them.
 | the width-1 fixpoint (`gpap_probe_fixpoint`), folding on the queue's rows | yes | yes |
 | the fixpoint's marks and kept states (the probe kernel, [ENGINE.md](ENGINE.md) §3) | yes | yes |
 | sampling (`gpap sample`, `gpap_sampler_*`, `gpap_engine_trajectory`) | yes | no: refused |
-| clause vivification (`gpap_vivify`) | yes | yes |
+| clause vivification (`gpap_vivify`) | yes | yes; with `GPAP_KERNEL=scalar` where the device lacks the formula's WAVE kernel |
 | device pointers (`gpap_engine_apply_dev`, `gpap_engine_trajectory_dev`) | yes | no: refused |
 
 "Refused" means the call fails with `GPAP_ERR_KERNEL` or `GPAP_ERR_ARG` and a message that names
@@ -175,14 +175,13 @@ measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §
 - **The kernels.** `cpp/kernels/bcp.cl` is plain OpenCL C 1.2, but for the device's clock,
   which a host macro compiles in where the device has one. CMake embeds it in the library,
   so the source a library compiles is always the one it was built with. It ships as source
-  because an OpenCL binary belongs to one device and one driver: the plug has the driver compile
-  it when it first opens the device (twice where it takes pieces; again for the int64 word, the
-  first time an engine needs it), and every
-  engine there shares the programs. The Triton kernels ship compiled because a
-  build targets one GPU architecture, and the CUDA plug refuses any other. Scalars travel in a
-  parameter buffer (the layout is at the top of the file), because some hosts pass buffers
-  only. Every launch is one-dimensional: an OpenCL built over CUDA allows 65,535 work groups in
-  every dimension but the first, and a batch has more rows than that.
+  because an OpenCL binary belongs to one device and one driver: the driver compiles it when
+  the plug first opens the device (again for pieces, and for the int64 word when an engine first
+  needs it), and every engine there shares the programs. The Triton kernels ship compiled for
+  one GPU architecture, and the CUDA plug refuses any other. Scalars travel in a parameter
+  buffer (the layout is at the top of the file), because some hosts pass buffers only. Every
+  launch is one-dimensional: an OpenCL built over CUDA allows 65,535 work groups in every
+  dimension but the first, and a batch has more rows than that.
 - **A row.** The scalar kernel gives a row one work item, so it needs no atomics. The WAVE
   kernel gives a row one work group of 32 work items. Triton's lanes exchange values through
   warp shuffles, which OpenCL C does not have: here the lanes share the trail's tail and the
@@ -228,8 +227,8 @@ scripts/setup_opencl.sh oclgrind pytest tests/engine tests/mining -m "(engine or
 `GPAP_OPENCL_MAX_BUFFER=<bytes>` lowers the plug's one-buffer limit, for tests only: it is read
 once, when the plug first lists its devices, and `tests/engine/test_opencl_pieces.py` uses it to
 run small formulas with their row state in many pieces on any device. `GPAP_QUEUE_CLOCK=0`
-compiles the kernels without a clock, read the same way; the test that a device without one
-keeps the clock's rule uses it.
+compiles the kernels without a clock, and `GPAP_OPENCL_INT64_ATOMICS=0` the int64 word's
+without 64-bit atomics, both read the same way, to test a device that lacks them.
 
 The last line runs every engine and mining test that needs no CUDA on the Oclgrind simulator
 (the mode sets `GPAP_BACKEND=opencl`), which reports out-of-bounds accesses and data races; the
@@ -242,9 +241,8 @@ for row (`gpu` and `opencl` together). Under `GPAP_BACKEND=opencl` the rest of t
 on OpenCL too. An `engine` test needs only an engine on the selected backend, so it runs on any
 OpenCL device; CI runs those on PoCL's CPU driver, on a runner with no NVIDIA driver. A `gpu`
 test needs a CUDA device, a `cuda_only` one tests what only the CUDA backend has, and a test that
-samples is skipped when the backend refuses the trajectory kernel by name. Every other failure
-is a real one, and an OpenCL install that cannot compile `bcp.cl` fails the OpenCL tests
-instead of skipping them.
+samples is skipped when the backend refuses the trajectory kernel by name. Any other failure
+is real: an install that cannot compile `bcp.cl` fails the OpenCL tests, not skips them.
 
 Every OpenCL driver compiles `bcp.cl` with its own compiler, and GPAP's results are checked only
 where these tests run. On a device or driver the findings do not list, run CI's selection,
