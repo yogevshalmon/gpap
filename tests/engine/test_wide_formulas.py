@@ -98,15 +98,16 @@ def wide_int64():
 def test_long_clauses_past_one_launch_propagate(wide_int64, mode, monkeypatch):
     """The int64 word with more long clauses than a launch's broadcast spans: the engine is
     built (its baseline is broadcast to a row), and the last two clauses force and conflict.
-    The second round moves each set to another row, so a row that conflicted on those clauses
-    must have been restored by the reset's broadcast to force through them."""
+    In the second round each row the first dirtied forces through the words it dirtied (row 0
+    through [-3, -4, 5], row 1 through [-1, -2, 3], on which it conflicted): a row the reset's
+    broadcast left unrestored past the cap would conflict there, or force nothing."""
     monkeypatch.delenv("GPAP_SHIFT", raising=False)
     f, n_long = wide_int64
     eng = _core.Engine(f, mode=mode, force_shift=32)
     assert (eng.shift, eng.num_long, eng.mode) == (32, n_long, mode)
     forced, through = [0, 2, 4, 6, 8], [4, 6, 8]       # 1..5 TRUE; 3, 4, 5 TRUE
     rounds = (([[1, 2, 4], [1, 2, -3], [-1]], [False, True, False], {0: forced, 2: [1]}),
-              ([[1, 2, -3], [3, 4], [1, 2, 4]], [True, False, False], {1: through, 2: forced}))
+              ([[3, 4], [1, 2, 4], [1, 2, -3]], [False, False, True], {0: through, 1: forced}))
     for sets, conflicts, true in rounds:
         eng.reset(3)
         eng.apply(decision_matrix(sets))
