@@ -303,9 +303,8 @@ The sizes:
   Later blocks grow eightfold while launches take under 50 ms and eight times the last launch
   fits what is left of the budget, which is checked between launches, so a sweep ends within
   about one launch of it. Growth starts from the sets a launch took, which a block cut to keep
-  its job matrix in bounds makes fewer. A GPU that cannot say whether a watchdog kills its
-  kernels is taken to have one, since it may drive a display ([OPENCL.md](OPENCL.md));
-  `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports. Sizing these launches from
+  its job matrix in bounds makes fewer. Whether a device has a watchdog, and the switch that
+  overrides it, are in the knob table (§8). Sizing these launches from
   counted work did not hold against a budget
   ([PROBE_QUEUE_FINDINGS.md](findings/PROBE_QUEUE_FINDINGS.md) §13). No answer depends on the
   sizes.
@@ -445,7 +444,7 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 | `GPAP_SHIFT=<1..30\|32>` | pin the packed layout for every engine whose options pin none (§2): an int32 split, or the int64 word. A split that does not hold the formula refuses the engine; another value is an error | the formula's own |
 | `GPAP_CLEAN=0` | disable CLEAN mode, the reset skip and the queue (exact legacy behaviour); `gpap_vivify`, which has no chunked path, is refused | on |
 | `GPAP_QUEUE=0` | run probe sweeps and flags-only checks in chunks, one set per row per launch (§6b); `gpap_vivify` is refused | on |
-| `GPAP_QUEUE_WATCHDOG=0\|1` | run queued launches as on a device without (0) or with (1) a kernel watchdog: 1 stops each launch after a slice, or keeps the clock's short launches where launches cannot stop; 0 lets a call with no budget take full ones (§6b). Read by every probe sweep, flags-only check, vivify call and queued fixpoint; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
+| `GPAP_QUEUE_WATCHDOG=0\|1` | run queued launches as on a device without (0) or with (1) a kernel watchdog: 1 stops each launch after a slice, or keeps the clock's short launches where launches cannot stop; 0 lets a call with no budget take full ones (§6b). Read by every probe sweep and flags-only check, queued or not, every vivify call, and a fixpoint where the plug has `rebase`; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
 | `GPAP_QUEUE_CLOCK=0\|1` | run queued launches as on a device without (0) or with (1) a clock a launch stops itself at (§6b): 0 keeps the clock's short launches, for A/Bs, and the OpenCL plug then compiles its kernels without a clock ([OPENCL.md](OPENCL.md)); 1 refuses a call on a device without one. The engine reads it where `GPAP_QUEUE_WATCHDOG` is, and any other value refuses the call; the OpenCL plug reads it once, when it first lists its devices, so there a 0 holds for the process and any other value refuses the engine | what the device has |
 | `GPAP_QUEUE_SLICE=<seconds>` | how long a queued launch runs on a watchdog device before it stops and the next one resumes it (§6b); 0 runs one set a launch. A finite number, at least 0; anything else refuses the call | `kQueueWatchdogSliceS` (`cpp/src/queue_blocks.hpp`) |
 | `GPAP_MARKS=0` | run the fixpoint's probes as plain queued jobs: no marks, no kept states (§3). Same results | on |
