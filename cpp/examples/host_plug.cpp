@@ -10,7 +10,9 @@
  *   4. the automatic kernel choice follows the plug's resident_warps();
  *   5. a refused create (a NULL argument, a failed allocation) returns its status and a NULL
  *      engine, keeps the plug's message in gpap_last_error(), and destroys the plug once;
- *   6. the engine checks a host plug's clock as it checks its own: the same clock rate.
+ *   6. the engine checks a host plug's clock as it checks its own: the same clock rate;
+ *   7. a plug without the int64 word's kernels (a host that compiles bcp.cl once) refuses a
+ *      formula that needs that word when the engine is created, naming the kernel.
  * One line per check; exit status 1 at the first that fails. tests/engine/test_host_plug.py
  * runs it.
  *
@@ -46,8 +48,10 @@ class Recorder final : public gpap::Gpu {
   public:
     std::vector<std::string> calls;     /* "make_current", "alloc", "run <key>" in call order */
 
-    Recorder(std::unique_ptr<gpap::Gpu> inner, int32_t warps, int fail_alloc, bool clock)
-        : inner_(std::move(inner)), warps_(warps), fail_alloc_(fail_alloc), clock_(clock) {}
+    Recorder(std::unique_ptr<gpap::Gpu> inner, int32_t warps, int fail_alloc, bool clock,
+             bool word64)
+        : inner_(std::move(inner)), warps_(warps), fail_alloc_(fail_alloc), clock_(clock),
+          word64_(word64) {}
     ~Recorder() override { g_destroyed++; }
 
     const char *backend() const override { return "host-recorder"; }
@@ -81,10 +85,16 @@ class Recorder final : public gpap::Gpu {
         return inner_->adopt(foreign, out);
     }
 
-    bool has_kernel(const char *key) const override { return inner_->has_kernel(key); }
+    bool has_kernel(const char *key) const override {
+        return (word64_ || !std::strstr(key, ".p64")) && inner_->has_kernel(key);
+    }
     gpap_status run(const char *key, int64_t n0, int64_t n1,
                     std::initializer_list<gpap::GpuArg> args) override {
         calls.push_back(std::string("run ") + key);
+        if (!word64_ && std::strstr(key, ".p64")) {
+            gpap::set_error("host-recorder: no int64 kernel '%s'", key);
+            return GPAP_ERR_KERNEL;
+        }
         return inner_->run(key, n0, n1, args);
     }
     double stated_clock_hz() const override { return clock_ ? inner_->stated_clock_hz() : 0.0; }
@@ -96,6 +106,7 @@ class Recorder final : public gpap::Gpu {
     int32_t warps_;
     int fail_alloc_;                    /* refuse this allocation (1 = the first); 0 = none */
     bool clock_;                        /* state the inner plug's clock, or none */
+    bool word64_;                       /* have the int64 word's kernels (.p64), or none */
     int allocs_ = 0;
 
     /* Record an allocation; false (and the message set) for the one to refuse. */
@@ -109,10 +120,12 @@ class Recorder final : public gpap::Gpu {
 
 /* A Recorder over GPAP's own plug for $GPAP_BACKEND, device 0. Without `clock` it states none,
  * so an engine on it allocates nothing to check one and the n-th allocation is the engine's. */
-std::unique_ptr<Recorder> recorder(int32_t warps = 0, int fail_alloc = 0, bool clock = false) {
+std::unique_ptr<Recorder> recorder(int32_t warps = 0, int fail_alloc = 0, bool clock = false,
+                                   bool word64 = true) {
     std::unique_ptr<gpap::Gpu> inner;
     CHECK(gpap::open_gpu(nullptr, 0, &inner) == GPAP_OK && inner, "open GPAP's own plug");
-    return std::unique_ptr<Recorder>(new Recorder(std::move(inner), warps, fail_alloc, clock));
+    return std::unique_ptr<Recorder>(
+        new Recorder(std::move(inner), warps, fail_alloc, clock, word64));
 }
 
 /* (-1 2) (-1 3) (-2 -3) (-4 -5 6) (-6 7) (-6 -7), 7 variables: literals 1 and 6 fail on their
@@ -289,6 +302,30 @@ void check_refusals() {
     ok("5. a refused create returns its status, a NULL engine and frees the plug once");
 }
 
+/* A plug with no .p64 kernel: the int64 word (pinned, shift 32) is refused at create with the
+ * kernel named and the plug freed once; an int32 split (pinned, so $GPAP_SHIFT cannot move it)
+ * runs on the same kind of plug. */
+void check_no_word64() {
+    gpap_formula *f = tiny_formula();
+    gpap_engine_options wide{}, narrow{};
+    wide.force_shift = 32;
+    narrow.force_shift = 16;
+    const int before = g_destroyed;
+    gpap_engine *out = reinterpret_cast<gpap_engine *>(1);
+    gpap_status st = gpap::engine_create_on(f, &wide, recorder(0, 0, false, false), &out);
+    CHECK(st == GPAP_ERR_KERNEL && out == nullptr && g_destroyed == before + 1,
+          "7. the int64 word on a plug without its kernels: ERR_KERNEL at create, plug freed");
+    CHECK(std::strstr(gpap_last_error(), "fixpoint.p64.w0") != nullptr,
+          "7. the refusal names the kernel");
+    st = gpap::engine_create_on(f, &narrow, recorder(0, 0, false, false), &out);
+    CHECK(st == GPAP_OK && out != nullptr, "7. an int32 split runs on such a plug");
+    bool unsat = false;
+    CHECK(!sweep(out, 1, &unsat).empty(), "7. and its sweep finds the failed literals");
+    gpap_engine_free(out);
+    gpap_formula_free(f);
+    ok("7. a plug without the int64 kernels refuses that word at create, by name");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -303,6 +340,7 @@ int main(int argc, char **argv) {
     gpap_formula_free(f);
     check_kernel_choice();
     check_refusals();
+    check_no_word64();
     std::printf("all checks passed\n");
     return 0;
 }

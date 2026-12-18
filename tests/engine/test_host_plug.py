@@ -4,8 +4,9 @@ running two C++ programs.
 The gpap_host_plug example is a plug that forwards to GPAP's own plug for $GPAP_BACKEND and
 records the calls. It checks that an engine on it mines what `gpap_engine_create`'s engine
 mines, reports the plug's backend name, makes the plug current before allocating, chooses its
-kernel from the plug's `resident_warps()`, checks its clock as its own, and that a refused create
-frees the plug exactly once.
+kernel from the plug's `resident_warps()`, checks its clock as its own, that a refused create
+frees the plug exactly once, and that a plug without the int64 word's kernels refuses a formula
+that needs that word when the engine is created, naming the kernel.
 
 The gpap_test_host_memory driver is a plug over host memory that runs no kernel and reports the
 memory it is given, so the batch an engine on a host's plug sizes is checked with no device.
