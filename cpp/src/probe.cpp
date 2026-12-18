@@ -214,7 +214,9 @@ template <typename NextChunk>
 gpap_status sweep_on_queue(gpap::QueuedCall &q, int32_t k, int64_t limit,
                            const gpap_probe_options &o, const Stopwatch &clock, NextChunk &next,
                            gpap_probe *out) {
-    const int64_t max_block = gpap::kQueueMaxLits / std::max(k, 1);
+    /* At least one tuple a block, however wide, as the checks take one set: queue_call_bytes
+     * budgets one, and a block of none would end the sweep as if it were done. */
+    const int64_t max_block = std::max<int64_t>(1, gpap::kQueueMaxLits / std::max(k, 1));
     const int64_t slice = std::max<int64_t>(1, gpap::kQueueHostSliceLits / std::max(k, 1));
     std::vector<int32_t> piece;
     std::vector<int32_t> jobs;
