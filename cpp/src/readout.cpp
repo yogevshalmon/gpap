@@ -17,6 +17,7 @@ gpap_status engine_use_ctx(gpap_engine *e);
 gpap_status engine_stage(gpap_engine *e, DevBuf &dst, const void *host, size_t n);
 gpap_status engine_ensure_rows(gpap_engine *e, int32_t slot);
 size_t engine_readout_slice_bytes();
+int64_t readout_floor_rows(int64_t per_row);
 }  // namespace gpap
 
 using gpap::engine_ensure_rows;
@@ -28,22 +29,26 @@ namespace {
 
 /* Rows one readout slice takes, for `per_row` bytes a row: the slice's bytes, or what the bound
  * in force leaves where that is less (a memory limit, a host's grant, the default budget;
- * staging_b's own bytes count back: a grow frees it first). Never under 32, which keeps the
- * row-pointer offset 16-byte aligned; every bound sets that much aside when it sizes the batch
- * (engine.cpp, exact_terms).
+ * staging_b's own bytes count back: a grow frees it first). Never under readout_floor_rows (32,
+ * or for rows too wide for 32 in a slice what fits in whole fours, at least four), in whole
+ * thirty-twos from 32 and whole fours below: a slice starts at a multiple of its rows, so its
+ * row-pointer offset (4 bytes a row) stays 16-byte aligned. Every bound sets the widest
+ * readout's floor aside when it sizes the batch (engine.cpp, exact_terms, readout_reserve): a
+ * fixed 32 rows of 2N there took 64 bytes a variable, more than a large formula's rows.
  *
- * A slice is one buffer. On a device that limits one, the row state may span pieces, so 32 rows
- * of a readout can pass the limit: there the slice is what one buffer holds, in whole sixteens
- * of rows, which keep the offset aligned too, wherever sixteen fit. Fewer fit only where a row
- * is a sixteenth of the limit, on a plug that passes an offset argument as a copy (OpenCL's
- * `view`), which needs no alignment. */
+ * A slice is one buffer. On a device that limits one, the row state may span pieces, so the
+ * floor's rows of a readout can pass the limit: there the slice is what one buffer holds, in
+ * whole sixteens of rows, which keep the offset aligned too, wherever sixteen fit. Fewer fit
+ * only where a row is a sixteenth of the limit, on a plug that passes an offset argument as a
+ * copy (OpenCL's `view`), which needs no alignment. */
 int32_t slice_rows(gpap_engine *e, int64_t per_row) {
     const int64_t bytes = std::min<int64_t>(
         (int64_t)engine_readout_slice_bytes(),
         gpap::engine_transient_room(e, (int64_t)e->staging_b.bytes));
-    int64_t step = std::max<int64_t>(32, bytes / std::max<int64_t>(per_row, 1));
+    int64_t step = std::max<int64_t>(gpap::readout_floor_rows(per_row),
+                                     bytes / std::max<int64_t>(per_row, 1));
     step = std::min<int64_t>(step, INT32_MAX);
-    step = (step / 32) * 32;
+    step = step >= 32 ? step / 32 * 32 : step / 4 * 4;
     const int64_t whole = e->dev->rows_in_one_buffer(per_row);
     if (step > whole) step = whole >= 16 ? whole / 16 * 16 : std::max<int64_t>(whole, 1);
     return step > 0 ? (int32_t)step : 32;

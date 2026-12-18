@@ -31,6 +31,13 @@ using gpap::set_error;
 namespace {
 
 constexpr size_t kReadoutSliceBytes = 256u << 20;   /* bound a (rows, 2N) readout transient */
+/* The bytes of the largest of the smallest slices any readout of rows at most 2N bytes takes
+ * (readout_floor_rows): 32 rows of 2N while they fit kReadoutSliceBytes, then that slice, then
+ * four rows of 2N. Every sizing sets it aside (exact_terms). */
+int64_t readout_reserve(int64_t num_vars) {
+    const int64_t n = std::max<int64_t>(num_vars, 0);
+    return std::min<int64_t>(64 * n, std::max<int64_t>((int64_t)kReadoutSliceBytes, 8 * n));
+}
 
 /* A kernel's key names its family, the packed word's layout (FormulaState::tag) and the
  * propagate: fixpoint.p32.w1. Every kernel that reads a word takes the layout's shift as its
@@ -1568,7 +1575,7 @@ struct LaterBytes {
     int64_t list_row = 4;              /* each slot's selected-row list (Selection::rows) */
     int64_t flags_row = 1;             /* soundness flags (gpap_check_sound, staging_b) */
     int64_t view_row = 4;              /* an OpenCL plug's copy of a row list from an offset */
-    int64_t slice = 0;                 /* the smallest readout slice, 32 rows of 2N (staging_b) */
+    int64_t slice = 0;                 /* the smallest readout slices' largest (staging_b) */
     int64_t cols = 0;                  /* column lists and the trajectory order (staging_a) */
     int64_t masks = 0;                 /* the sampler's two pair masks */
     int64_t params = 4096;             /* an OpenCL plug's parameter blocks */
@@ -1577,7 +1584,7 @@ struct LaterBytes {
 };
 static LaterBytes exact_terms(const gpap_engine *e) {
     LaterBytes t;
-    t.slice = 32ll * 2 * e->fs->num_vars;
+    t.slice = readout_reserve(e->fs->num_vars);
     t.cols = 8ll * e->fs->num_vars;
     t.masks = 2ll * 4 * e->fs->nw;
     return t;
@@ -1692,7 +1699,7 @@ int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
             break;
     }
     /* A readout slice beside the rows, under the default budget: a sixteenth of it, at most a
-     * whole slice. exact_terms counts a 32-row slice, which a limit's tight room relies on;
+     * whole slice. exact_terms counts the smallest slice, which a limit's tight room relies on;
      * under the default budget a batch that fills it would read a (rows, 2N) readout 32 rows at
      * a time, half as slow again on a large formula (docs/findings/MEMORY_FINDINGS.md §10). */
     if (r.memory >= 0) {
@@ -1815,6 +1822,11 @@ gpap_status engine_stage(gpap_engine *e, DevBuf &dst, const void *host, size_t n
 }
 gpap_status engine_ensure_rows(gpap_engine *e, int32_t slot) { return ensure_rows(e, slot); }
 size_t engine_readout_slice_bytes() { return kReadoutSliceBytes; }
+int64_t readout_floor_rows(int64_t per_row) {
+    const int64_t p = std::max<int64_t>(per_row, 1);
+    const int64_t bytes = (int64_t)kReadoutSliceBytes;
+    return 32 * p <= bytes ? 32 : std::max<int64_t>(4, bytes / p / 4 * 4);
+}
 }  // namespace gpap
 
 extern "C" gpap_status gpap_counters_get(gpap_engine *e, gpap_counters *out) {

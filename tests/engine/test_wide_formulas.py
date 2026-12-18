@@ -9,8 +9,9 @@ formula just past one of those widths, propagate rows whose implications land pa
 both propagate kernels, and read them back: a launch the driver refuses fails a test, and so do
 columns past the cap left unwritten, as a kernel that did not stride would leave them. The
 OpenCL plug launches on one axis and must give the same answers. The rest take the largest
-formula the builder takes, where 2N comes within a block of INT32_MAX, and tuples wider than a
-queued launch's job matrix. Slow: tens of millions of variables or clauses, up to a billion.
+formula the builder takes, where 2N comes within a block of INT32_MAX; tuples wider than a
+queued launch's job matrix; and a check on a formula too large for a 32-row readout slice beside
+its rows. Slow: tens of millions of variables or clauses, up to a billion.
 """
 from ctypes import POINTER, byref, c_int32, c_void_p
 
@@ -165,3 +166,18 @@ def test_tuples_wider_than_a_queued_launch_are_probed():
         got = sweep.conflicts()
     assert eng.queue_mode() is not None, "the sweep ran on the queue"
     assert got.shape == (1, k) and np.array_equal(np.sort(got[0]), np.sort(tuples[0]))
+
+
+def test_a_check_on_a_large_formula_sizes_rows():
+    """A check on a formula of an eightieth of the device's budget in variables: its rows fit
+    beside the formula (16 bytes a variable) and the readout floor every sizing sets aside (16
+    more), but not beside a fixed 32-row slice of 2N (64 bytes a variable), which every sizing
+    set aside before, refusing the call with "not even one row fits". The check sizes its rows
+    and answers. Skipped where host memory is short of the build's 48 bytes a variable."""
+    nv = _core.mem_available() // 80
+    if nv < (1 << 26) or _host_available() < 48 * nv:
+        pytest.skip("needs a device budget past 4 GB and 48 bytes a variable of host memory")
+    eng = _core.Engine(_core.Formula.from_clauses(nv, [[-1, -2], [-(nv - 1), -nv]]))
+    lits = np.array([1, 2, nv - 1, nv, 1, nv], np.int32)
+    conflict = eng.check_sets(lits, np.array([0, 2, 4, 6], np.int64))[0]
+    assert conflict.tolist() == [True, True, False]

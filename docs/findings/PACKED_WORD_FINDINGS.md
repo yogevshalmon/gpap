@@ -17,8 +17,8 @@
 The word held a count of a clause's literals not yet false and the sum of their indices in one
 of two compiled-in splits, 16|16 or 8|24: 60 of the 69 kernel binaries existed once per split,
 and a formula outside both was refused. Of 279 SAT Competition hardware formulas a probing study
-tried, 61 were (`$GPAP_RESULTS/probe_value_20261127`). Two alternatives were built into one
-library beside the two splits and measured against them
+tried, 61 were (`$GPAP_RESULTS/probe_value_20261127`). Two alternatives were built beside the
+two splits and measured against them
 (`$GPAP_RESULTS/packed_split_49_20261214/`, `prototype.patch`).
 
 ## 2. A split passed at launch is free; an int64 word is not
@@ -37,9 +37,9 @@ their executable sections.
 | flag checks, 2 circuits | 1.00 | 0.79 to 0.94 |
 | rows where memory sets the batch | the same | 0.67 to 0.87 |
 
-So the split is an argument: one binary serves every split, and the sum field is as wide as the
-variable count needs. The int64 word serves only the formulas that need it: it loses about a
-fifth of the rate, and rows where memory bounds the batch.
+So the split is an argument: one binary serves every split, its sum field as wide as the
+variable count needs. The int64 word serves only formulas that need it: it loses about a fifth
+of the rate, and rows where memory bounds the batch.
 
 ## 3. What each layout accepts
 
@@ -141,6 +141,6 @@ answers; the trial's tests failed with the constant one off: its program ran.
   there, CUDA 1230 to 1365 MHz). Next: issue 125.
 - A split new to the device costs a compile at engine creation, about 5 s on the A100 and 6 to
   7 s on the T4, then 15 to 30 ms from NVIDIA's disk cache; the T4's OpenCL backend tests took
-  155 s with it, the first run, against 32 s without it.
+  155 s with it on a first run, 32 s without.
 
 So the branch keeps one int32 program, which reads the split from each launch.
