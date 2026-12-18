@@ -233,16 +233,17 @@ samples' don't-care columns now come from numpy's generator.
 ### 17j. Every formula has a packed layout (2026-12-14)
 
 GitHub issue 49 on main: the packed word's split follows from the variable count, and a formula
-whose longest clause does not fit an int32 word runs on an int64 word. Not a protocol change:
+whose longest clause does not fit runs on an int64 word. Not a protocol change:
 the paper's tag keeps its two compiled-in splits. What moves for a sweep on main:
 - A cell the engine refused as outside both splits (2N past 16,777,215, or a clause past 255
   literals with 2N past 65,535) is no longer a `skipped` row. It runs, on the int64 word where
   it must, slower and with fewer rows.
 - A row's `engine.split` is the derived one (`24|8` at 100 variables, where it read `16|16`),
-  so `verify_artifact.py --recheck` reports a deterministic-field mismatch between a sweep
-  recorded before this change and one measured after it.
-- Formulas the two splits took keep their answers, batches and rates
-  ([PACKED_WORD_FINDINGS.md](PACKED_WORD_FINDINGS.md) §4).
+  so `verify_artifact.py --recheck` reports a deterministic-field mismatch between sweeps from
+  before and after it.
+- Formulas the two splits took keep their answers and rates
+  ([PACKED_WORD_FINDINGS.md](PACKED_WORD_FINDINGS.md) §4), and their batches to 4,194,304
+  variables, past which a smaller readout slice set aside can add rows.
 
 `_MITER_FANIN` in `eval/rivals/unroll_to_bench.py` still keeps a miter's clauses under 255
-literals: the rivals' input does not change with the engine.
+literals: the rivals' input does not follow the engine.
