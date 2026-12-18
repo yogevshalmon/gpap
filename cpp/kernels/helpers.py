@@ -10,7 +10,11 @@ Conventions shared with cpp/kernels/bcp.py:
   * one program owns one row wherever a row is the unit of work.
   * a kernel tiled along its columns (grid axis 1) strides over its column blocks by the
     programs launched along that axis, so it covers every column whatever their number: CUDA
-    launches at most 65,535 there (gpu_cuda.cpp), fewer than the blocks of a wide formula.
+    launches at most 65,535 there (gpu_cuda.cpp), fewer than the blocks of a wide formula. It
+    counts its blocks as (n - 1) // BLOCK + 1 and offsets its columns in int64: a column count
+    can come within a block of INT32_MAX (2N near kMaxVars, a caller's var_bits request), where
+    tl.cdiv's n + BLOCK - 1 wraps and the loop would run no block. n > 0: a plug launches no
+    empty extent.
 
 Do not use a scalar atomic here: Triton executes scalar code redundantly on every thread of the
 program, which is benign for a store of a uniform value but multiplies an atomic counter by the
@@ -28,8 +32,8 @@ def bcast_rows(dst_ptr, src_ptr, n_cols, BLOCK: tl.constexpr):
     neighbours in launch order, so a wide src is read once and served from cache: a refactor
     that walks a row's blocks together reads it once a row."""
     r = tl.program_id(0).to(tl.int64)
-    for cb in range(tl.program_id(1), tl.cdiv(n_cols, BLOCK), tl.num_programs(1)):
-        offs = cb * BLOCK + tl.arange(0, BLOCK)
+    for cb in range(tl.program_id(1), (n_cols - 1) // BLOCK + 1, tl.num_programs(1)):
+        offs = cb.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         m = offs < n_cols
         v = tl.load(src_ptr + offs, mask=m, other=0)
         tl.store(dst_ptr + r * n_cols + offs, v, mask=m)
@@ -117,8 +121,8 @@ def var_bits(ab_ptr, rows_ptr, cols_ptr, out_ptr, n_cols, NW, BLOCK: tl.constexp
     gather — no (K, N) materialization."""
     i = tl.program_id(0).to(tl.int64)
     r = tl.load(rows_ptr + i).to(tl.int64)
-    for cb in range(tl.program_id(1), tl.cdiv(n_cols, BLOCK), tl.num_programs(1)):
-        offs = cb * BLOCK + tl.arange(0, BLOCK)
+    for cb in range(tl.program_id(1), (n_cols - 1) // BLOCK + 1, tl.num_programs(1)):
+        offs = cb.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         m = offs < n_cols
         c = tl.load(cols_ptr + offs, mask=m, other=0)
         w = tl.load(ab_ptr + r * NW + (c >> 4), mask=m, other=0)
@@ -132,8 +136,8 @@ def unpack_rows(ab_ptr, rows_ptr, out_ptr, two_n, NW, BLOCK: tl.constexpr):
     (the strided variant measured 16x sector RMW amplification)."""
     i = tl.program_id(0).to(tl.int64)
     r = tl.load(rows_ptr + i).to(tl.int64)
-    for cb in range(tl.program_id(1), tl.cdiv(two_n, BLOCK), tl.num_programs(1)):
-        offs = cb * BLOCK + tl.arange(0, BLOCK)
+    for cb in range(tl.program_id(1), (two_n - 1) // BLOCK + 1, tl.num_programs(1)):
+        offs = cb.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         m = offs < two_n
         w = tl.load(ab_ptr + r * NW + (offs >> 5), mask=m, other=0)
         tl.store(out_ptr + i * two_n + offs, ((w >> (offs & 31)) & 1).to(tl.int8), mask=m)

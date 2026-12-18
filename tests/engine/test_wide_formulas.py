@@ -1,15 +1,16 @@
-"""Formulas wider than a CUDA launch's second axis run whole.
+"""Formulas past the sizes 0.5.0 took (8,388,607 variables, 255 literals a clause) run whole.
 
 A CUDA grid takes at most 65,535 programs along y, and three support kernels tile their columns
 there: the readout of chosen variables (`var_bits`, 256 columns a program), the byte-a-literal
 assignment (`unpack_rows`, 1,024) and the reset's broadcast of the baseline row (`bcast_rows`,
 1,024 int32: 512 long clauses of the int64 word). Each strides over its column blocks
-(cpp/kernels/helpers.py), so the CUDA plug launches it on the cap. Each test builds a formula
-just past one of those widths, propagates rows whose implications land past it with both
-propagate kernels, and reads them back: a launch the driver refuses fails the test, and so do
+(cpp/kernels/helpers.py), so the CUDA plug launches it on the cap. The first tests build a
+formula just past one of those widths, propagate rows whose implications land past it with
+both propagate kernels, and read them back: a launch the driver refuses fails a test, and so do
 columns past the cap left unwritten, as a kernel that did not stride would leave them. The
-OpenCL plug launches on one axis and must give the same answers. Slow: tens of millions of
-variables or clauses.
+OpenCL plug launches on one axis and must give the same answers. The last takes the largest
+formula the builder takes, where 2N comes within a block of INT32_MAX. Slow: tens of millions of
+variables or clauses, up to a billion.
 """
 from ctypes import POINTER, byref, c_int32, c_void_p
 
@@ -23,6 +24,7 @@ from tests.support import decision_matrix
 pytestmark = [pytest.mark.engine, pytest.mark.slow]
 
 GRID_Y = 65_535          # programs a CUDA grid takes along y (gpu_cuda.cpp, kGridMaxY)
+TOP = (2 ** 31 - 1 - 31) // 2       # kMaxVars (gpap_internal.hpp): the most variables built
 
 
 def _across(nv: int, b: int):
@@ -115,3 +117,34 @@ def test_long_clauses_past_one_launch_propagate(wide_int64, mode, monkeypatch):
         asg = eng.rows_assignment(sorted(true))
         for row, got in zip(sorted(true), asg):
             assert np.flatnonzero(got).tolist() == true[row], (mode, sets, row)
+
+
+def _host_available() -> int:
+    """Host memory the kernel says a new allocation can take (MemAvailable), in bytes."""
+    with open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    return 0
+
+
+def test_the_top_of_the_variable_range_reads_back():
+    """At kMaxVars variables, the most the builder takes, 2N is within a block of INT32_MAX, so a
+    kernel that counted its column blocks as 2N + BLOCK - 1 in int32 would wrap and read no
+    block, leaving stale bytes in a readout that reports success. `assignment_rows` reads back
+    exactly the literals a row holds TRUE, the last variable's included. Two rows: the formula
+    takes about 17 GB of device memory and a row 4.6 GB. Needs 33 GB of device memory and 56 GB
+    of host memory (the build): skipped on smaller machines (a 40 GB A100 runs it)."""
+    if _core.mem_available() < (33 << 30) or _host_available() < (56 << 30):
+        pytest.skip("needs 33 GB of device memory and 56 GB of host memory")
+    with pytest.raises(_core.GpapError, match="variables"):
+        _core.Formula.from_clauses(TOP + 1, [])            # TOP is the builder's bound
+    clauses, sets, want = _across(TOP, TOP - 600)
+    eng = _core.Engine(_core.Formula.from_clauses(TOP, clauses))
+    eng.reset(2)
+    eng.apply(decision_matrix(sets[:2]))
+    assert not eng.flags()[1].any()
+    asg = eng.rows_assignment([0, 1])
+    assert asg.shape == (2, 2 * TOP)
+    for row in (0, 1):
+        assert np.flatnonzero(asg[row]).tolist() == sorted(2 * (v - 1) for v in want[row]), row
