@@ -344,8 +344,8 @@ def oversize_reason(bench_file, T, limit=MAX_UNROLLED_GATES, avail_bytes=None,
     unrolled = n_gates * max(T, 1)
     if unrolled > limit:
         return (f"{n_gates:,} gates x T={T} = {unrolled:,} unrolled gates > {limit:,}: the "
-                f"Tseitin CNF the rival path requires exceeds the packed envelope and its build "
-                f"exhausts host memory (abc:fast, used in the CMSGen table, is far smaller)")
+                f"Tseitin CNF the rival path requires would exhaust host memory in its build "
+                f"(abc:fast, used in the CMSGen table, is far smaller)")
     avail = _available_bytes() if avail_bytes is None else avail_bytes
     if avail:
         need, budget = peak_host_gib(unrolled), HOST_MEM_FRACTION * avail / (1 << 30)
