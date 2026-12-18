@@ -6,6 +6,7 @@
 #include <cuda.h>
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -88,7 +89,12 @@ gpap_status load_cuda() {
 
 /* Elements ONE PROGRAM covers along each axis of a work extent: the BLOCK constexpr of the
  * kernels that tile their extent (cpp/tools/build_kernels.py::kernel_specs). Every other kernel
- * is one program per row. A BLOCK changed there must change here. */
+ * is one program per row. A BLOCK changed there must change here.
+ * A CUDA grid takes at most 65,535 programs along y. A kernel tiled along n1 (b1 > 1) strides
+ * over its column blocks by the programs launched there (helpers.py), so run() caps its y and
+ * every column is still covered; a kernel tiled along n1 without the stride would silently skip
+ * the columns past the cap. Any other launch past CUDA's grid is refused by name. */
+constexpr int64_t kGridMaxX = 2147483647, kGridMaxY = 65535;
 const struct {
     const char *key;
     int b0, b1;
@@ -223,8 +229,15 @@ class CudaGpu final : public Gpu {
         if (n0 <= 0 || n1 <= 0) return GPAP_OK;             /* empty extent: nothing to do */
         Kernel k;
         GPAP_TRY(get(key, &k));
-        const unsigned gx = (unsigned)((n0 + k.b0 - 1) / k.b0);
-        const unsigned gy = (unsigned)((n1 + k.b1 - 1) / k.b1);
+        const int64_t gx = (n0 + k.b0 - 1) / k.b0;
+        int64_t gy = (n1 + k.b1 - 1) / k.b1;
+        if (k.b1 > 1) gy = std::min(gy, kGridMaxY);         /* strided: kBlocks */
+        if (gx > kGridMaxX || gy > kGridMaxY) {
+            set_error("CUDA: kernel '%s' over (%lld, %lld) needs a grid of %lld x %lld programs, "
+                      "past CUDA's %lld x %lld", key, (long long)n0, (long long)n1,
+                      (long long)gx, (long long)gy, (long long)kGridMaxX, (long long)kGridMaxY);
+            return GPAP_ERR_ARG;
+        }
         /* cuLaunchKernel takes a pointer to each argument's value. The three stores are sized
          * up front, so the addresses taken below stay valid. */
         std::vector<CUdeviceptr> ptrs;
@@ -252,8 +265,8 @@ class CudaGpu final : public Gpu {
         static thread_local CUdeviceptr scratch[2] = {0, 0};
         argv.push_back(&scratch[0]);
         argv.push_back(&scratch[1]);
-        GPAP_CU(g_cu.cuLaunchKernel(k.fn, gx, gy, 1, k.threads, 1, 1, k.shared, nullptr,
-                                    argv.data(), nullptr));
+        GPAP_CU(g_cu.cuLaunchKernel(k.fn, (unsigned)gx, (unsigned)gy, 1, k.threads, 1, 1,
+                                    k.shared, nullptr, argv.data(), nullptr));
         return GPAP_OK;
     }
 
