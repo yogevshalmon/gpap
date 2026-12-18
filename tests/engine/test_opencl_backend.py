@@ -892,3 +892,100 @@ def test_pocl_has_no_clock_and_keeps_the_50_ms_rule():
     assert probe.get("conflicts") == [[1]] and probe["stats"] == [2, 5], probe
     assert "GPAP_QUEUE_CLOCK=1" in probe["required"], probe
 
+
+
+# ---------------------------------------------------------------- the int64 word without atomics
+
+_WORD64_CALLS = r"""
+import json, random
+import numpy as np
+from gpap.engine import _core
+from tests.support import decision_matrix, random_assumptions, random_cnf
+out = {k: [] for k in ("mode", "apply", "checks", "probes", "vivify", "queued", "refused")}
+rng = random.Random(125)
+try:
+    for nv, nc in ((14, 40), (20, 70), (26, 90), (400, 2400)):   # the last past WAVE's 2,048
+        clauses = random_cnf(rng, nv, nc, kmin=2, kmax=4)
+        f = _core.Formula.from_clauses(nv, clauses)
+        eng = _core.Engine(f, force_shift=32)                     # the core picks the kernel
+        sets = random_assumptions(rng, nv, 32, wmin=1, wmax=4)
+        eng.reset(len(sets))
+        out["mode"].append(eng.mode)
+        eng.apply(decision_matrix(sets))
+        c = eng.flags()[1]
+        asg = eng.rows_assignment(np.arange(len(sets), dtype=np.int32))
+        out["apply"].append([c.astype(int).tolist(),
+                             [None if bad else a.tolist() for a, bad in zip(asg, c)]])
+        lits = np.array([x for s in sets for x in s], np.int32)
+        off = np.cumsum([0] + [len(s) for s in sets]).astype(np.int64)
+        c, p, _, _ = eng.check_sets(lits, off, chunk=8)           # more sets than rows: queued
+        out["checks"].append([c.astype(int).tolist(), np.where(c, -1, p).tolist()])
+        queued = [eng.queue_mode()]
+        with eng.probe_combinations(None, 1, batch=8) as s:
+            out["probes"].append(sorted(s.conflicts().reshape(-1).tolist()))
+        out["queued"].append(queued + [eng.queue_mode()])
+        long = [cl for cl in clauses if len(cl) >= 3]
+        vl = np.array([x for cl in long for x in cl], np.int32)
+        vo = np.cumsum([0] + [len(cl) for cl in long]).astype(np.int64)
+        scalar = _core.Engine(f, force_shift=32, mode="scalar")
+        out["vivify"].append(scalar.vivify(vl, vo)[0].astype(int).tolist())
+        def wave():
+            w = _core.Engine(f, force_shift=32, mode="wave")
+            w.reset(len(sets))
+            w.apply(decision_matrix(sets))
+        for call in (wave, lambda: eng.vivify(vl, vo)):
+            try:
+                call()
+                out["refused"].append("")
+            except _core.GpapError as err:
+                out["refused"].append(str(err))
+except _core.GpapError as err:
+    out = {"engine": str(err)}
+print(json.dumps(out))
+"""
+
+
+def _word64_calls(**env) -> dict:
+    """`_WORD64_CALLS` in a process of its own on the OpenCL backend: the plug reads
+    $GPAP_OPENCL_INT64_ATOMICS once, when it lists its devices."""
+    import json
+    import subprocess
+    import sys
+    if os.environ.get("OCLGRIND_LOG"):
+        pytest.skip("a child process under Oclgrind would erase the parent's report")
+    base = dict(os.environ, GPAP_BACKEND="opencl", PYTHONPATH=str(REPO_ROOT))
+    for switch in ("GPAP_KERNEL", "GPAP_QUEUE", "GPAP_CLEAN", "GPAP_SHIFT", "GPAP_MEM_LIMIT",
+                   "GPAP_OPENCL_MAX_BUFFER", "GPAP_OPENCL_INT64_ATOMICS"):
+        base.pop(switch, None)
+    p = subprocess.run([sys.executable, "-c", _WORD64_CALLS], cwd=REPO_ROOT,
+                       env={**base, **env}, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stderr[-2000:]
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+@opencl
+def test_the_int64_word_without_64_bit_atomics_answers_alike():
+    """$GPAP_OPENCL_INT64_ATOMICS=0 builds the int64 word's program as a device without
+    cl_khr_int64_base_atomics has it, which no device the suite runs on lacks: only the scalar
+    kernels. Propagation, checks, probes and the scalar vivify then give the answers of the
+    program with the atomics; the core dispatches scalar where it would pick WAVE; checks and
+    probes run in chunks, the queue having no WAVE kernel for them; and a pinned WAVE kernel and
+    a vivify left to the queue's choice are refused, by name and with the pin to use. 1 keeps
+    the atomics, as the switch unset does, and any other value refuses the device. Fails if that
+    program does not compile, or answers otherwise."""
+    have = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="1")
+    assert "engine" not in have, have["engine"]
+    if "cl_khr_int64_base_atomics" in have["refused"][0]:
+        pytest.skip("the device has no 64-bit atomics: both programs would be the one tested")
+    assert have["mode"] == ["scalar"] * 3 + ["wave"], have["mode"]
+    assert have["queued"] == [["wave", "wave"]] * 4 and not any(have["refused"]), have
+    lack = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="0")
+    assert "engine" not in lack, lack["engine"]
+    for calls in ("apply", "checks", "probes", "vivify"):
+        assert lack[calls] == have[calls], calls
+    assert lack["mode"] == ["scalar"] * 4 and lack["queued"] == [[None, None]] * 4, lack
+    wave, vivify = lack["refused"][0::2], lack["refused"][1::2]
+    assert all("cl_khr_int64_base_atomics" in w and "GPAP_KERNEL=scalar" in w for w in wave), wave
+    assert all("GPAP_KERNEL=scalar" in v for v in vivify), vivify
+    bad = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="no")
+    assert "GPAP_OPENCL_INT64_ATOMICS" in bad.get("engine", ""), bad

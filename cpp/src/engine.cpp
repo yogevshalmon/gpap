@@ -1044,8 +1044,13 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         return GPAP_OK;
     }
     if (!e->gpu->has_kernel(queue_key(*e->fs, wave, false).c_str())) {
+        /* A device with no WAVE kernel for the formula (no WAVE group, or the int64 word
+         * without 64-bit atomics) has the scalar one: a call with no chunk loop (vivify) runs
+         * only with it pinned, which the message says. */
+        const bool scalar = wave && e->gpu->has_kernel(queue_key(*e->fs, 0, false).c_str());
         declined_ = std::string("the ") + e->gpu->backend() + " backend has no queued " +
-                    (wave ? "WAVE" : "scalar") + " kernel for this formula";
+                    (wave ? "WAVE" : "scalar") + " kernel for this formula" +
+                    (scalar ? "; pin the scalar kernel (GPAP_KERNEL=scalar)" : "");
         e->bound = chunk_bound;
         e->refit_next = chunk_refit;
         return GPAP_OK;
