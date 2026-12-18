@@ -8,6 +8,9 @@ Conventions shared with cpp/kernels/bcp.py:
   * assignment bitmap: bit l of (K, NW) int32 words = literal l TRUE; l and l^1 share a word.
   * packed clause word: low SHIFT bits = sat_count, high bits = modular literal sum.
   * one program owns one row wherever a row is the unit of work.
+  * a kernel tiled along its columns (grid axis 1) strides over its column blocks by the
+    programs launched along that axis, so it covers every column whatever their number: CUDA
+    launches at most 65,535 there (gpu_cuda.cpp), fewer than the blocks of a wide formula.
 
 Do not use a scalar atomic here: Triton executes scalar code redundantly on every thread of the
 program, which is benign for a store of a uniform value but multiplies an atomic counter by the
@@ -19,13 +22,17 @@ import triton.language as tl
 
 @triton.jit
 def bcast_rows(dst_ptr, src_ptr, n_cols, BLOCK: tl.constexpr):
-    """dst (K, n_cols) int32 <- src (n_cols,) int32 broadcast over rows. grid = (K, ceil(n_cols/BLOCK)).
-    This is `reset(K)`: the post-units-flush row restored into every row of the chunk."""
+    """dst (K, n_cols) int32 <- src (n_cols,) int32 broadcast over rows. grid = (K, up to
+    ceil(n_cols/BLOCK)), the column blocks strided (above). This is `reset(K)`: the
+    post-units-flush row restored into every row of the chunk. The rows of a column block are
+    neighbours in launch order, so a wide src is read once and served from cache: a refactor
+    that walks a row's blocks together reads it once a row."""
     r = tl.program_id(0).to(tl.int64)
-    offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
-    m = offs < n_cols
-    v = tl.load(src_ptr + offs, mask=m, other=0)
-    tl.store(dst_ptr + r * n_cols + offs, v, mask=m)
+    for cb in range(tl.program_id(1), tl.cdiv(n_cols, BLOCK), tl.num_programs(1)):
+        offs = cb * BLOCK + tl.arange(0, BLOCK)
+        m = offs < n_cols
+        v = tl.load(src_ptr + offs, mask=m, other=0)
+        tl.store(dst_ptr + r * n_cols + offs, v, mask=m)
 
 
 @triton.jit
@@ -106,27 +113,30 @@ def sound_rows(st_ptr, ab_ptr, rows_ptr, M, NW, pairs_ptr, n_pairs, bad_ptr,
 @triton.jit
 def var_bits(ab_ptr, rows_ptr, cols_ptr, out_ptr, n_cols, NW, BLOCK: tl.constexpr):
     """out (n_rows, n_cols) int8 = 1 iff variable cols[j] is TRUE in row rows[i].
-    grid = (n_rows, ceil(n_cols/BLOCK)). Direct bit gather — no (K, N) materialization."""
+    grid = (n_rows, up to ceil(n_cols/BLOCK)), the column blocks strided (above). Direct bit
+    gather — no (K, N) materialization."""
     i = tl.program_id(0).to(tl.int64)
     r = tl.load(rows_ptr + i).to(tl.int64)
-    offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
-    m = offs < n_cols
-    c = tl.load(cols_ptr + offs, mask=m, other=0)
-    w = tl.load(ab_ptr + r * NW + (c >> 4), mask=m, other=0)
-    tl.store(out_ptr + i * n_cols + offs, (((w >> ((c & 15) * 2)) & 1)).to(tl.int8), mask=m)
+    for cb in range(tl.program_id(1), tl.cdiv(n_cols, BLOCK), tl.num_programs(1)):
+        offs = cb * BLOCK + tl.arange(0, BLOCK)
+        m = offs < n_cols
+        c = tl.load(cols_ptr + offs, mask=m, other=0)
+        w = tl.load(ab_ptr + r * NW + (c >> 4), mask=m, other=0)
+        tl.store(out_ptr + i * n_cols + offs, (((w >> ((c & 15) * 2)) & 1)).to(tl.int8), mask=m)
 
 
 @triton.jit
 def unpack_rows(ab_ptr, rows_ptr, out_ptr, two_n, NW, BLOCK: tl.constexpr):
     """out (n_rows, 2N) int8 = the historical byte-per-literal assignment for selected rows.
-    grid = (n_rows, ceil(2N/BLOCK)). Contiguous writes (the strided variant measured 16x
-    sector RMW amplification)."""
+    grid = (n_rows, up to ceil(2N/BLOCK)), the column blocks strided (above). Contiguous writes
+    (the strided variant measured 16x sector RMW amplification)."""
     i = tl.program_id(0).to(tl.int64)
     r = tl.load(rows_ptr + i).to(tl.int64)
-    offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
-    m = offs < two_n
-    w = tl.load(ab_ptr + r * NW + (offs >> 5), mask=m, other=0)
-    tl.store(out_ptr + i * two_n + offs, ((w >> (offs & 31)) & 1).to(tl.int8), mask=m)
+    for cb in range(tl.program_id(1), tl.cdiv(two_n, BLOCK), tl.num_programs(1)):
+        offs = cb * BLOCK + tl.arange(0, BLOCK)
+        m = offs < two_n
+        w = tl.load(ab_ptr + r * NW + (offs >> 5), mask=m, other=0)
+        tl.store(out_ptr + i * two_n + offs, ((w >> (offs & 31)) & 1).to(tl.int8), mask=m)
 
 
 @triton.jit

@@ -71,7 +71,7 @@ markers = [
     "core: requires a built libgpap but no GPU (the parser, the formula build, sizing)",
     "opencl: requires a built libgpap and an OpenCL device, GPU or CPU (the OpenCL backend)",
     "cuda_only: needs what only the CUDA backend has (the device's resident-warp count, device pointers)",
-    "slow: slow deep-unroll case (c25)",
+    "slow: long or memory-heavy cases (deep unrolls, big readouts, formulas wider than a launch)",
 ]
 
 [tool.ruff]
