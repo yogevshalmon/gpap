@@ -8,9 +8,9 @@ assignment (`unpack_rows`, 1,024) and the reset's broadcast of the baseline row 
 formula just past one of those widths, propagate rows whose implications land past it with
 both propagate kernels, and read them back: a launch the driver refuses fails a test, and so do
 columns past the cap left unwritten, as a kernel that did not stride would leave them. The
-OpenCL plug launches on one axis and must give the same answers. The last takes the largest
-formula the builder takes, where 2N comes within a block of INT32_MAX. Slow: tens of millions of
-variables or clauses, up to a billion.
+OpenCL plug launches on one axis and must give the same answers. The rest take the largest
+formula the builder takes, where 2N comes within a block of INT32_MAX, and tuples wider than a
+queued launch's job matrix. Slow: tens of millions of variables or clauses, up to a billion.
 """
 from ctypes import POINTER, byref, c_int32, c_void_p
 
@@ -148,3 +148,20 @@ def test_the_top_of_the_variable_range_reads_back():
     assert asg.shape == (2, 2 * TOP)
     for row in (0, 1):
         assert np.flatnonzero(asg[row]).tolist() == sorted(2 * (v - 1) for v in want[row]), row
+
+
+def test_tuples_wider_than_a_queued_launch_are_probed():
+    """Two tuples of 2^24 + 1 literals, past the 2^24 a queued launch's job matrix takes
+    (kQueueMaxLits), on a one-row queue: each takes a launch of its own, as a set that wide does
+    in a check. With no tuple a block the sweep would end at once, reporting itself complete
+    with nothing probed. The tuple that holds both variables of the clause (-1 -2) true
+    conflicts; the other does not."""
+    k = (1 << 24) + 1
+    rest = np.arange(2, k + 1, dtype=np.int32)                 # variables 2..k
+    tuples = np.stack([np.concatenate([[1], rest]), np.concatenate([[-1], rest])])
+    eng = _core.Engine(_core.Formula.from_clauses(k + 1, [[-1, -2]]))
+    with eng.probe_tuples(tuples, batch=1) as sweep:
+        assert (sweep.stats.probed, sweep.stats.conflicts) == (2, 1)
+        got = sweep.conflicts()
+    assert eng.queue_mode() is not None, "the sweep ran on the queue"
+    assert got.shape == (1, k) and np.array_equal(np.sort(got[0]), np.sort(tuples[0]))
