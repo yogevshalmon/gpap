@@ -901,7 +901,9 @@ import json, random
 import numpy as np
 from gpap.engine import _core
 from tests.support import decision_matrix, random_assumptions, random_cnf
-out = {k: [] for k in ("mode", "apply", "checks", "probes", "vivify", "queued", "refused")}
+out = {k: [] for k in ("mode", "apply", "checks", "probes", "vivify", "queued", "refused",
+                       "scalar_checks", "scalar_probes", "scalar_queued", "walk", "prefix",
+                       "unsound", "fixpoint")}
 rng = random.Random(125)
 try:
     for nv, nc in ((14, 40), (20, 70), (26, 90), (400, 2400)):   # the last past WAVE's 2,048
@@ -928,7 +930,22 @@ try:
         vl = np.array([x for cl in long for x in cl], np.int32)
         vo = np.cumsum([0] + [len(cl) for cl in long]).astype(np.int64)
         scalar = _core.Engine(f, force_shift=32, mode="scalar")
+        out["clock_hz"] = scalar.clock_hz
         out["vivify"].append(scalar.vivify(vl, vo)[0].astype(int).tolist())
+        # Pinned, the queue runs its scalar kernel: every queued build of the word.
+        c, p, _, _ = scalar.check_sets(lits, off, chunk=8)
+        out["scalar_checks"].append([c.astype(int).tolist(), np.where(c, -1, p).tolist()])
+        with scalar.probe_combinations(None, 1, batch=8) as s:
+            out["scalar_probes"].append(sorted(s.conflicts().reshape(-1).tolist()))
+        out["scalar_queued"].append(scalar.queue_mode())
+        out["walk"].append(scalar.vivify(vl, vo, window=1)[0].astype(int).tolist())
+        out["prefix"].append(scalar.vivify(vl, vo, prefix=True)[0].astype(int).tolist())
+        scalar.reset(len(sets))
+        scalar.apply(decision_matrix(sets))
+        scalar.selection_set(0, list(range(len(sets))))
+        out["unsound"].append(scalar.check_sound(0))
+        with scalar.probe_fixpoint(batch=8) as s:           # its probe kernel, and the rebase
+            out["fixpoint"].append(sorted(s.conflicts().reshape(-1).tolist()))
         def wave():
             w = _core.Engine(f, force_shift=32, mode="wave")
             w.reset(len(sets))
@@ -955,7 +972,8 @@ def _word64_calls(**env) -> dict:
         pytest.skip("a child process under Oclgrind would erase the parent's report")
     base = dict(os.environ, GPAP_BACKEND="opencl", PYTHONPATH=str(REPO_ROOT))
     for switch in ("GPAP_KERNEL", "GPAP_QUEUE", "GPAP_CLEAN", "GPAP_SHIFT", "GPAP_MEM_LIMIT",
-                   "GPAP_OPENCL_MAX_BUFFER", "GPAP_OPENCL_INT64_ATOMICS"):
+                   "GPAP_OPENCL_MAX_BUFFER", "GPAP_OPENCL_INT64_ATOMICS", "GPAP_QUEUE_CLOCK",
+                   "GPAP_QUEUE_WATCHDOG", "GPAP_QUEUE_SLICE"):
         base.pop(switch, None)
     p = subprocess.run([sys.executable, "-c", _WORD64_CALLS], cwd=REPO_ROOT,
                        env={**base, **env}, capture_output=True, text=True, timeout=600)
@@ -967,12 +985,14 @@ def _word64_calls(**env) -> dict:
 def test_the_int64_word_without_64_bit_atomics_answers_alike():
     """$GPAP_OPENCL_INT64_ATOMICS=0 builds the int64 word's program as a device without
     cl_khr_int64_base_atomics has it, which no device the suite runs on lacks: only the scalar
-    kernels. Propagation, checks, probes and the scalar vivify then give the answers of the
-    program with the atomics; the core dispatches scalar where it would pick WAVE; checks and
-    probes run in chunks, the queue having no WAVE kernel for them; and a pinned WAVE kernel and
+    kernels. Each of them then gives the answers of the program with the atomics: propagation,
+    checks and probes in chunks (the queue having no WAVE kernel for them, the core dispatches
+    scalar where it would pick WAVE), and with the scalar kernel pinned the queued check, probe
+    sweep, the three vivify rules, the soundness check and the fixpoint's probes and folds, and
+    on a device with a clock their builds that stop (one set a launch). A pinned WAVE kernel and
     a vivify left to the queue's choice are refused, by name and with the pin to use. 1 keeps
     the atomics, as the switch unset does, and any other value refuses the device. Fails if that
-    program does not compile, or answers otherwise."""
+    program does not compile, lacks a kernel, or answers otherwise."""
     have = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="1")
     assert "engine" not in have, have["engine"]
     if "cl_khr_int64_base_atomics" in have["refused"][0]:
@@ -981,9 +1001,19 @@ def test_the_int64_word_without_64_bit_atomics_answers_alike():
     assert have["queued"] == [["wave", "wave"]] * 4 and not any(have["refused"]), have
     lack = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="0")
     assert "engine" not in lack, lack["engine"]
-    for calls in ("apply", "checks", "probes", "vivify"):
+    answers = ("apply", "checks", "probes", "vivify", "scalar_checks", "scalar_probes", "walk",
+               "prefix", "unsound", "fixpoint")
+    for calls in answers:
         assert lack[calls] == have[calls], calls
     assert lack["mode"] == ["scalar"] * 4 and lack["queued"] == [[None, None]] * 4, lack
+    assert lack["scalar_queued"] == have["scalar_queued"] == ["scalar"] * 4
+    assert any(have["fixpoint"]), "a fixpoint folds: the rebase runs"
+    if have["clock_hz"] > 0:                         # the builds that stop, one set a launch
+        stop = dict(GPAP_QUEUE_CLOCK="1", GPAP_QUEUE_WATCHDOG="1", GPAP_QUEUE_SLICE="0")
+        have_stop = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="1", **stop)
+        lack_stop = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="0", **stop)
+        for calls in answers:
+            assert lack_stop[calls] == have_stop[calls] == have[calls], calls
     wave, vivify = lack["refused"][0::2], lack["refused"][1::2]
     assert all("cl_khr_int64_base_atomics" in w and "GPAP_KERNEL=scalar" in w for w in wave), wave
     assert all("GPAP_KERNEL=scalar" in v for v in vivify), vivify
