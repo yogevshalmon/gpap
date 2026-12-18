@@ -316,8 +316,8 @@ def _vivify_workload(mode: str, shift: int) -> dict:
     return out
 
 
-def _child(args: list, limit: "int | str | None", tmp_path,
-           name: str) -> subprocess.CompletedProcess:
+def _child(args: list, limit: "int | str | None", tmp_path, name: str,
+           extra: "dict | None" = None) -> subprocess.CompletedProcess:
     """Run `args` in a process of its own on the OpenCL backend, under `limit` if given, with
     none of the switches that pick a path (the kernel, the queue, CLEAN mode, a memory limit) and
     full queued launches whatever the device says of its watchdog, so both sides of a comparison
@@ -327,11 +327,13 @@ def _child(args: list, limit: "int | str | None", tmp_path,
     it found, and its own findings with the next child's."""
     env = dict(os.environ, GPAP_BACKEND="opencl", PYTHONPATH=str(REPO_ROOT),
                GPAP_QUEUE_WATCHDOG="0")
-    for switch in ("GPAP_KERNEL", "GPAP_QUEUE", "GPAP_CLEAN", "GPAP_MEM_LIMIT",
-                   "GPAP_OPENCL_MAX_BUFFER"):
+    for switch in ("GPAP_KERNEL", "GPAP_QUEUE", "GPAP_CLEAN", "GPAP_MEM_LIMIT", "GPAP_SHIFT",
+                   "GPAP_OPENCL_MAX_BUFFER", "GPAP_OPENCL_INT64_ATOMICS", "GPAP_QUEUE_CLOCK",
+                   "GPAP_QUEUE_SLICE"):
         env.pop(switch, None)
     if limit:
         env["GPAP_OPENCL_MAX_BUFFER"] = str(limit)
+    env.update(extra or {})
     report = None
     if env.get("OCLGRIND_LOG"):
         report = tmp_path / f"oclgrind-{name}.log"
@@ -345,9 +347,11 @@ def _child(args: list, limit: "int | str | None", tmp_path,
     return p
 
 
-def _run(workload: str, mode: str, shift: int, limit: "int | None", tmp_path) -> dict:
-    name = f"{workload}-{mode}-{shift}-{limit or 0}"
-    p = _child([__file__, workload, mode, str(shift)], limit, tmp_path, name)
+def _run(workload: str, mode: str, shift: int, limit: "int | None", tmp_path,
+         extra: "dict | None" = None) -> dict:
+    tag = "-".join(f"{k}={v}" for k, v in sorted((extra or {}).items()))
+    name = f"{workload}-{mode}-{shift}-{limit or 0}{'-' + tag if tag else ''}"
+    p = _child([__file__, workload, mode, str(shift)], limit, tmp_path, name, extra)
     assert p.returncode == 0, p.stderr[-3000:]
     return json.loads(p.stdout.strip().splitlines()[-1])
 
@@ -481,6 +485,81 @@ def test_vivify_keeps_in_pieces_what_it_keeps_in_one_buffer(mode, shift, tmp_pat
         assert split[rule] == whole[rule], rule
         assert 0 < whole[rule].count(0) < len(whole[rule]), rule
     assert whole["walk"] == whole["window"]
+
+
+# Queued launches that stop themselves, each after one set (a watchdog's slice of 0), the next
+# resuming it: these run the builds that stop, which only a launch with a deadline or a slice
+# reaches. They need a device clock (NVIDIA's; PoCL's CPU device has none gpap uses).
+STOP = {"GPAP_QUEUE_CLOCK": "1", "GPAP_QUEUE_WATCHDOG": "1", "GPAP_QUEUE_SLICE": "0"}
+NO_ATOMICS = {"GPAP_OPENCL_INT64_ATOMICS": "0"}
+
+
+def _has_clock(tmp_path) -> bool:
+    code = ("from gpap.engine import _core\n"
+            "print(_core.Engine(_core.Formula.from_clauses(2, [[1, 2]])).clock_hz)\n")
+    p = _child(["-c", code], None, tmp_path, "clock")
+    assert p.returncode == 0, p.stderr[-2000:]
+    return float(p.stdout.strip().splitlines()[-1]) > 0
+
+
+def _assert_same_answers(workload: str, split: dict, whole: dict) -> None:
+    """What each workload's test compares, without the path, which differs with the batch: in
+    one buffer the check's batch holds every set and runs in chunks, under the limit on the
+    queue."""
+    if workload == "queue":
+        assert split["check"] == whole["check"]
+    elif workload == "fixpoint":
+        for which in ("chain", "deep"):
+            for key in whole[which]:
+                if key not in ("queued", "marked"):
+                    assert split[which][key] == whole[which][key], (which, key)
+    elif workload == "vivify":
+        for rule in ("walk", "window", "prefix"):
+            assert split[rule] == whole[rule], rule
+            assert split[rule + "_kernel"] == whole[rule + "_kernel"], rule
+    else:
+        for key in whole:
+            if key not in ("auto_batch", "check_queued_launches", "probe2_launches"):
+                assert split[key] == whole[key], key
+
+
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+@pytest.mark.parametrize("shift", [16, 32])
+def test_the_builds_that_stop_answer_in_pieces_as_in_one_buffer(mode, shift, tmp_path):
+    """Queued launches that stop themselves, one set a launch, run the builds that stop: the
+    check's queue kernel, the fixpoint's probe kernel and the three vivify kernels. On rows in
+    pieces they answer as in one buffer, and both as the plain builds do, on an int32 split and
+    on the int64 word, each built apart. Skipped on a device without a clock, which has no such
+    builds."""
+    if not _has_clock(tmp_path):
+        pytest.skip("the device has no clock: no build that stops")
+    for workload in ("queue", "fixpoint", "vivify"):
+        split = _run(workload, mode, shift, _limit(shift), tmp_path, STOP)
+        whole = _run(workload, mode, shift, None, tmp_path, STOP)
+        plain = _run(workload, mode, shift, None, tmp_path)
+        _assert_same_answers(workload, split, whole)
+        _assert_same_answers(workload, whole, plain)
+        if workload == "queue":
+            assert split["queue_mode"] == mode, split["queue_mode"]
+            assert split["launches"][0] == split["launches"][1] > 1, "one set a launch"
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_the_int64_word_without_atomics_answers_in_pieces(stop, tmp_path):
+    """$GPAP_OPENCL_INT64_ATOMICS=0: the int64 program a device without 64-bit atomics runs,
+    built for row buffers in pieces, gives on rows in pieces the answers it gives in one buffer,
+    and both those of the program with the atomics, with the scalar kernels: every call of the
+    main workload, the fixpoint's folds and vivify's three rules, and with `stop` their builds
+    that stop (on a device with a clock)."""
+    if stop and not _has_clock(tmp_path):
+        pytest.skip("the device has no clock: no build that stops")
+    extra = dict(NO_ATOMICS, **(STOP if stop else {}))
+    for workload in ("main", "fixpoint", "vivify"):
+        split = _run(workload, "scalar", 32, _limit(32), tmp_path, extra)
+        whole = _run(workload, "scalar", 32, None, tmp_path, extra)
+        atomics = _run(workload, "scalar", 32, None, tmp_path)
+        _assert_same_answers(workload, split, whole)
+        _assert_same_answers(workload, whole, atomics)
 
 
 def test_a_buffer_past_the_limit_is_refused_as_memory_with_the_limit_named(tmp_path):
