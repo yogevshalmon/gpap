@@ -538,7 +538,8 @@ def sample_clauses(nv, clauses, support, device, *, simplify=True, els=True, n_t
     # captured after any post-mining rebuild and before the coverage pass lowers K.
     engine_info = {"kernel": "triton-packed-sum", "mode": smp.engine.mode,
                    "shift": smp.engine.shift,
-                   "split": f"{smp.engine.shift}|{32 - smp.engine.shift}",
+                   # count|sum bits of the packed word: 32|32 is the int64 one
+                   "split": f"{smp.engine.shift}|{(64 if smp.engine.shift == 32 else 32) - smp.engine.shift}",
                    # k_cap is the resolved ceiling; `batch` and `K` are both the batch the
                    # timed run ran: its own sizing, or the pin.
                    "batch": smp.batch_size,

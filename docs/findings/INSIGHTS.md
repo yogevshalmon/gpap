@@ -16,6 +16,7 @@ again before relying on it, or before calling the direction closed.
 
 | topic | file |
 |---|---|
+| the packed word's layout: a split passed at launch, and an int64 word (2026-12-14) | [PACKED_WORD_FINDINGS.md](PACKED_WORD_FINDINGS.md) |
 | vivification on the GPU: where its time goes, which rule and formula to choose, its speed against one core and CaDiCaL, on OpenCL (2026-12-08) | [VIVIFY_FINDINGS.md](VIVIFY_FINDINGS.md) |
 | the width-1 failed-literal fixpoint in the core: folds, the chase, marks and kept states (2026-11-27) | [FIXPOINT_FINDINGS.md](FIXPOINT_FINDINGS.md) |
 | the WAVE kernel's relaxed atomics, and the dispatch threshold re-measured (2026-11-26) | [KERNEL_AB_FINDINGS.md](KERNEL_AB_FINDINGS.md) |
@@ -44,6 +45,15 @@ again before relying on it, or before calling the direction closed.
 
 ## Engine & memory model
 
+- **The packed word's split is a kernel argument, and an int64 word takes what no split holds
+  (2026-12-14).** Passing the split at launch costs nothing against compiling it in, so one
+  binary serves every split and the sum field is as wide as the variable count needs. An int64
+  word loses about a fifth of the rate, and rows where memory sets the batch, so only a formula
+  with a clause too long for the int32 count field takes it; only a plug without the int64
+  kernels refuses one. Compiling the split into the OpenCL program recovered nothing
+  (2026-12-16): some OpenCL processes of the branch run width-1 probes of the fastest formulas
+  10–16% slow either way, for a reason not yet known (issue 125).
+  [PACKED_WORD](PACKED_WORD_FINDINGS.md)
 - **A queued call with no time budget launches full blocks (2026-12-01).** A launch waits once
   for its slowest set, so without a budget or a kernel watchdog every launch takes the cap
   (`kQueueMaxJobs`) and the clock decides nothing: 1.06–1.41× main on an A100 by group, up to
@@ -159,7 +169,8 @@ again before relying on it, or before calling the direction closed.
 - **The SUM-packed clause word (2026-07-13):** one `atomic_add` is the whole clause update, and
   its return value detects unit and conflict race-free.
 - **The engine is packed-kernel-only (2026-07-13).** The PyTorch path is deleted; the oracle is
-  `tests/reference/bcp.py`. The WIDE 8|24 word covers N ≤ 8.4M.
+  `tests/reference/bcp.py`. The WIDE 8|24 word covers N ≤ 8.4M (2026-12-14: the split is
+  derived per formula, above).
 - **The batch comes from the memory model, never a runtime probe (2026-07-01).** Allocator
   fragmentation, not tensor size, had set the old small K.
 - **This WSL2 box spills to host RAM instead of failing (2026-05-31).** An oversized K collapses

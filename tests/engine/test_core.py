@@ -39,18 +39,22 @@ def test_unsat_units_conflict_every_row():
 
 # ---------------------------------------------------------------- the trajectory kernel
 
+@pytest.mark.parametrize("shift", [0, 32])
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-def test_check_sound_agrees_with_an_independent_recount(mode):
+def test_check_sound_agrees_with_an_independent_recount(monkeypatch, mode, shift):
     """`check_sound` counts the same unsound rows as a host recount from `sat_rows`, over a mix
-    of conflicted and surviving rows.
+    of conflicted and surviving rows, on the formula's own split and on the int64 word.
 
     Expecting every conflicted row to be unsound would be wrong: a row can conflict by forcing
     both polarities of a literal without emptying any clause, which is how most conflicts show
-    up on the scalar kernel."""
+    up on the scalar kernel. Under WAVE a long clause can be emptied, its word 0, and the fixture
+    must hold such a row there: a check that read the words at the wrong width or stride would
+    then miscount."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(11)
     nv, nc, K = 40, 90, 256
     clauses = random_cnf(rng, nv, nc, kmin=2)          # kmin=2 -> exercise the binary pair path
-    core = _core.Engine(_core.Formula.from_clauses(nv, clauses), mode=mode)
+    core = _core.Engine(_core.Formula.from_clauses(nv, clauses), mode=mode, force_shift=shift)
     core.reset(K)
     # Wide random assumptions: plenty of rows conflict, a few survive.
     dec = np.array([[2 * v + rng.randint(0, 1) for v in rng.sample(range(nv), 12)]
@@ -63,6 +67,9 @@ def test_check_sound_agrees_with_an_independent_recount(mode):
     core.selection_set(core.SCRATCH_SLOT, rows)
     assert core.check_sound(core.SCRATCH_SLOT) == want
     assert want > 0, "this fixture must actually contain unsound rows, or it proves nothing"
+    if mode == "wave":
+        counts = core.packed_rows(rows) & ((1 << core.shift) - 1)
+        assert (counts == 0).any(), "no row emptied a long clause: the packed half is untested"
 
 
 @pytest.mark.gpu
@@ -263,29 +270,85 @@ def test_empty_decision_order_is_a_noop():
     np.testing.assert_array_equal(core.flags()[0], before)
 
 
-def test_out_of_envelope_formula_builds_but_engine_rejects():
-    """The packed split is the engine's choice: shape queries work on a formula no split fits,
-    and the engine raises ValueError (suite drivers skip on it)."""
-    cf = _core.Formula.from_clauses(40_000, [list(range(1, 300))])   # 2N>65535 and len>255
-    assert cf.info.shift == 0 and cf.info.num_vars == 40_000
-    with pytest.raises(ValueError):
-        _core.Engine(cf)
+def test_a_formula_no_int32_split_holds_runs_on_the_int64_word(monkeypatch):
+    """70,000 variables leave an int32 word a 14-bit count field (gpap_packed_shift), and a
+    clause of 69,999 literals does not fit it: the engine was refused such a formula, and now
+    takes the int64 word by itself. The long clause is exact there: with all its literals but
+    one false it forces the last, and with all false the row conflicts. Its count passes 2^16
+    and the sum of its literal indices passes 2^32 (69,999 * 69,998), so the test fails if the
+    count field is narrower than 17 bits, if the sum does not wrap as a 32-bit field does, or
+    if the rule keeps the int32 word."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
+    nv = 70_000
+    cf = _core.Formula.from_clauses(nv, [list(range(1, nv))])
+    assert (cf.info.shift, cf.info.max_clause_len) == (32, nv - 1)
+    for mode in ("scalar", "wave"):
+        core = _core.Engine(cf, mode=mode)
+        assert core.shift == 32
+        dec = np.full((2, nv - 1), -1, dtype=np.int32)
+        dec[0, :nv - 2] = [2 * v + 1 for v in range(nv - 2)]      # ~x1 .. ~x(nv-2)
+        dec[1] = [2 * v + 1 for v in range(nv - 1)]               # every literal false
+        core.reset(2)
+        core.apply(dec)
+        _, conflict = core.flags()
+        assert conflict.tolist() == [0, 1], mode
+        assert core.rows_assignment([0])[0][2 * (nv - 2)] == 1, f"{mode}: x{nv - 1} not forced"
 
 
-def test_small_formulas_take_the_16_bit_split():
+def test_the_count_field_takes_what_the_sum_field_leaves(monkeypatch):
+    """Four variables: literal indices need 4 bits (the value 2N = 8), so the count field is
+    the other 28. The split is the variable count's alone (gpap_packed_shift)."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     core = _core.Engine(_core.Formula.from_clauses(4, [[1, 2], [-1, 2], [1, -2], [3, 4]]))
-    assert core.shift == 16
+    assert core.shift == 28
+
+
+def test_a_pinned_split_that_cannot_hold_the_formula_is_refused():
+    """force_shift pins an int32 split only where both its fields hold the formula: the sum
+    field the value 2N, the count field the longest clause. Otherwise the engine is refused
+    (GPAP_ERR_ENVELOPE) with the split named, never built on a word that would overflow. The
+    next split that does hold it is taken, and so is the int64 word."""
+    many = _core.Formula.from_clauses(40_000, [[1, 2, 3]])
+    with pytest.raises(_core.EnvelopeError, match="of 16 does not hold"):
+        _core.Engine(many, force_shift=16)             # 16 bits of sum, 17 needed
+    assert _core.Engine(many, force_shift=15).shift == 15
+    long = _core.Formula.from_clauses(400, [list(range(1, 301))])
+    with pytest.raises(_core.EnvelopeError, match="of 8 does not hold"):
+        _core.Engine(long, force_shift=8)              # counts 255 literals, 300 needed
+    assert _core.Engine(long, force_shift=9).shift == 9
+    assert _core.Engine(long, force_shift=32).shift == 32
+    for pin in (-1, 31, 33, 64):                       # no layout at all: a bad argument
+        with pytest.raises(_core.GpapError, match=f"layout of {pin} was pinned") as e:
+            _core.Engine(many, force_shift=pin)
+        assert not isinstance(e.value, _core.EnvelopeError)
+
+
+def test_gpap_shift_pins_the_layout_where_the_options_do_not(monkeypatch):
+    """$GPAP_SHIFT is force_shift for every engine of the process, read in the core so an A/B
+    reaches every consumer, as $GPAP_KERNEL does. An option's pin wins over it, and a value
+    that is no layout is an error, never a silent default."""
+    f = _core.Formula.from_clauses(8, [[1, 2, 3], [-1, 4, 5]])
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
+    assert _core.Engine(f).shift == 27                 # 2N = 16: 5 bits of sum
+    monkeypatch.setenv("GPAP_SHIFT", "32")
+    assert _core.Engine(f).shift == 32
+    assert _core.Engine(f, force_shift=12).shift == 12
+    for junk in ("wide", "0", "33", "8x"):
+        monkeypatch.setenv("GPAP_SHIFT", junk)
+        with pytest.raises(_core.GpapError, match="GPAP_SHIFT"):
+            _core.Engine(f)
 
 
 @pytest.mark.gpu
 @pytest.mark.cuda_only       # hands the engine a CUDA device pointer (trajectory_dev)
-def test_wide_split_is_selected_and_sound():
-    """8|24 'wide' split: 2N > 65535 forces the second envelope, and it must still be sound."""
+def test_wide_split_is_selected_and_sound(monkeypatch):
+    """40,000 variables: a 17-bit sum field, so a 15|17 split, and it must still be sound."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(31)
     nv = 40000
     clauses = random_cnf(rng, nv, 60000, kmax=4, kmin=3)
     core = _core.Engine(_core.Formula.from_clauses(nv, clauses))
-    assert core.shift == 8
+    assert core.shift == 15
     order = np.random.default_rng(2).permutation(nv)
     core.reset(64)
     with on_cuda(order) as ptr:
@@ -335,8 +398,8 @@ def test_an_order_entry_past_num_vars_is_refused_on_the_host_face():
 def test_readout_slicing_matches_an_unsliced_read():
     """`var_bits` and `assignment_rows` read in slices so the host buffer stays under
     `kReadoutSliceBytes` (256 MB, cpp/src/engine.cpp). Slicing only engages when
-    rows > 256MB/cols, so this uses a wide, nearly free formula (which also takes the 8|24
-    split)."""
+    rows > 256MB/cols, so this uses a wide, nearly free formula (which also takes a 14-bit
+    count field)."""
     nv = 100_000                                  # 2N = 200,000 -> wide split, small slice step
     clauses = [[v, -(v + 1)] for v in range(1, 400)]
     core = _core.Engine(_core.Formula.from_clauses(nv, clauses))
@@ -375,7 +438,7 @@ def test_readout_slicing_matches_an_unsliced_read():
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_a_row_never_writes_outside_itself(mode, shift):
     """A device-side check for cross-row writes, since compute-sanitizer (CUDA toolkit) is not
     a dependency and the kernels do raw per-row pointer arithmetic.
@@ -490,11 +553,15 @@ def test_a_slot_with_no_selection_yields_nothing_not_the_uninitialized_mask():
     assert core.select_complete(mask, 0) == 0     # and the real answer is 0 before a trajectory
 
 
+@pytest.mark.parametrize("shift", [0, 32])
 @pytest.mark.parametrize("B", [1, 8, 64])
-def test_the_warp_wide_decision_scan_picks_identically(B):
+def test_the_warp_wide_decision_scan_picks_identically(monkeypatch, B, shift):
     """The warp-wide decision scan (VSCAN, on by default in the wave kernel) picks the same
     variables and polarities as the scalar scan, so wave with and without it and the scalar
-    kernel draw the same models. Compare the model sets, not counts."""
+    kernel draw the same models, on the formula's own split and on the int64 word, where the
+    wave kernel without the scan (`vscan=-1`) is a build of its own. Compare the model sets, not
+    counts."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(808)
     compared = models_seen = 0
     for trial in range(4):
@@ -510,7 +577,7 @@ def test_the_warp_wide_decision_scan_picks_identically(B):
         order = np.random.default_rng(trial).permutation(nv).astype(np.int32)
 
         def run(mode, vscan, seed):
-            core = _core.Engine(f, mode=mode, vscan=vscan)
+            core = _core.Engine(f, mode=mode, vscan=vscan, force_shift=shift)
             core.reset(512)
             core.trajectory(order, nv, B, seed)
             n = core.select_complete(core.pair_mask(None), 0)
@@ -534,10 +601,10 @@ def test_the_warp_wide_decision_scan_picks_identically(B):
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("soft", [False, True])
-def test_both_packed_splits_draw_identical_trajectories(mode, soft):
-    """The 8|24 and 16|16 splits differ only in how the packed word is divided, so at one seed
-    they complete the same rows with the same bits. The formulas are loose so each yields
-    models; two empty sets would compare equal."""
+def test_every_packed_layout_draws_identical_trajectories(mode, soft):
+    """Two int32 splits (one binary, the split an argument) and the int64 word differ only in
+    how the packed word is laid out, so at one seed they complete the same rows with the same
+    bits. The formulas are loose so each yields models; two empty sets would compare equal."""
     rng = random.Random(3)
     formulas = [(6, [[3], [1, 2, -3], [-1, 4], [-2, -4], [3, -4, 5], [-5, 1], [2, 5, 6],
                      [-6, -2]])]
@@ -548,7 +615,7 @@ def test_both_packed_splits_draw_identical_trajectories(mode, soft):
         f = _core.Formula.from_clauses(nv, clauses)
         order = np.arange(nv, dtype=np.int32)
         got = {}
-        for shift in (16, 8):
+        for shift in (16, 8, 32):
             core = _core.Engine(f, mode=mode, force_shift=shift)
             assert core.shift == shift
             core.reset(128)
@@ -558,7 +625,8 @@ def test_both_packed_splits_draw_identical_trajectories(mode, soft):
             assert core.check_sound(0) == 0
             got[shift] = (core.selection_rows(0, n).tobytes(),
                           core.var_bits(0, np.arange(nv, dtype=np.int32), n).tobytes())
-        assert got[16] == got[8], f"the splits diverged on nv={nv} (mode={mode}, soft={soft})"
+        assert got[16] == got[8] == got[32], \
+            f"the layouts diverged on nv={nv} (mode={mode}, soft={soft})"
 
 
 @pytest.mark.core

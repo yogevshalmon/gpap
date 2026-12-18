@@ -30,8 +30,8 @@ PRIVATE gpap::gpap)`; or inside the host's own build (`add_subdirectory`, or `Fe
 `GPAP_BUILD_EXAMPLES` is on only where GPAP is the top-level project.
 
 `build_kernels.py` targets the local GPU; `--arch 89` cross-compiles (no GPU needed). Rerun it
-whenever a kernel changes — the only step that regenerates GPU code. The library is 0.5.0 /
-SOVERSION 2: an ABI break or any change to the GPU socket moves the soname, an additive change to
+whenever a kernel changes — the only step that regenerates GPU code. The library is 0.6.0 /
+SOVERSION 3: an ABI break or any change to the GPU socket moves the soname, an additive change to
 the C ABI does not (the head of `cpp/CMakeLists.txt` says what each version changed).
 
 ## Backends
@@ -140,7 +140,7 @@ that split, decisions go to variables propagation would have determined and succ
 b03-c25, 9% against 0%.
 
 From plain C the same sequence is [`examples/c_api.c`](examples/c_api.c); `gpap_engine_create(f,
-NULL, &e)` with NULL opts means every default: device 0, AUTO kernel, split from the formula.
+NULL, &e)` with NULL opts means every default: device 0, AUTO kernel, the formula's layout.
 
 Batched checking also takes its sets flat, in DIMACS, as the C ABI and Python's `check_sets` do:
 tier 1's `check` runs on it, and a caller that already holds flat buffers skips the copy.
@@ -244,7 +244,7 @@ then `<repo>/build/`, then `<repo>/cpp/build/`, then the copy installed beside t
 The core's contract is gated by [`tests/engine/test_core.py`](../tests/engine/test_core.py) against two
 independent pure-Python oracles ([`tests/reference/formula.py`](../tests/reference/formula.py),
 [`tests/reference/bcp.py`](../tests/reference/bcp.py)) plus clause-satisfaction checks on every
-emitted model, in both kernel modes and both packed splits — not `gpap/engine/formula.py`, a
+emitted model, in both kernel modes and every packed layout — not `gpap/engine/formula.py`, a
 facade over `src/formula.cpp`.
 
 ### Sanitizers

@@ -27,19 +27,52 @@ static inline int32_t lit_index(int32_t ext, int32_t nv) {
     return (int32_t)gpap::lit_index_from_dimacs(ext, nv);
 }
 
-extern "C" gpap_status gpap_packed_envelope(int32_t num_vars, int32_t max_clause_len,
-                                            int32_t *shift_out) {
+/* Bits of a sum field that holds the value 2N: one value past the largest literal index, the
+ * margin the packed word has always kept. Two at least, so a count field never reaches an
+ * int32 word's sign bit. */
+static int32_t sum_bits(int64_t two_n) {
+    int32_t bits = 2;
+    while ((1ll << bits) <= two_n) ++bits;
+    return bits;
+}
+
+gpap_status gpap::packed_shift(int32_t num_vars, int32_t max_clause_len, int32_t pin,
+                               int32_t *out) {
     const int64_t two_n = 2ll * num_vars;
-    for (const auto &s : gpap::kPackedSplits) {
-        if (two_n <= s.max_two_n && max_clause_len <= s.max_len) {
-            if (shift_out) *shift_out = s.shift;
-            return GPAP_OK;
-        }
+    const int32_t sum = sum_bits(two_n);
+    const auto holds = [&](int32_t shift) {
+        return shift >= 1 && shift <= 31 && sum <= 32 - shift &&
+               max_clause_len <= packed_max_len(shift);
+    };
+    int32_t shift = kWideShift;            /* the int64 word holds every formula the builder takes */
+    if (pin < 0 || pin == 31 || pin > kWideShift) {
+        set_error("a packed layout of %d was pinned (force_shift, or GPAP_SHIFT): 1..30 is an "
+                  "int32 word's count field, %d the int64 word, 0 the formula's own", pin,
+                  kWideShift);
+        return GPAP_ERR_ARG;
     }
-    set_error("formula outside the packed envelopes: 2N=%lld, max clause len=%d "
-              "(16|16 needs 2N<=65535 and len<=65535; 8|24 needs 2N<=16777215 and len<=255)",
-              (long long)two_n, max_clause_len);
-    return GPAP_ERR_ENVELOPE;
+    if (pin != 0 && pin != kWideShift) {
+        if (!holds(pin)) {
+            set_error("the pinned packed layout (force_shift, or GPAP_SHIFT) of %d does not hold "
+                      "this formula (2N=%lld, longest clause %d): an int32 word split %d|%d "
+                      "counts at most %d literals a clause and needs 2N below %lld. 0 picks a "
+                      "layout that holds it, %d the int64 word",
+                      pin, (long long)two_n, max_clause_len, pin, 32 - pin, packed_max_len(pin),
+                      1ll << (32 - pin), kWideShift);
+            return GPAP_ERR_ENVELOPE;
+        }
+        shift = pin;
+    } else if (pin == 0 && holds(32 - sum)) {
+        shift = 32 - sum;
+    }
+    *out = shift;
+    return GPAP_OK;
+}
+
+extern "C" int32_t gpap_packed_shift(int32_t num_vars, int32_t max_clause_len) {
+    int32_t shift = 0;
+    gpap::packed_shift(num_vars, max_clause_len, 0, &shift);
+    return shift;
 }
 
 static gpap_status build(int32_t num_vars, const int32_t *flat, const int32_t *lens, int32_t m,
@@ -49,6 +82,13 @@ static gpap_status build(int32_t num_vars, const int32_t *flat, const int32_t *l
     if (num_vars < 0 || m < 0 || (m > 0 && (!flat || !lens))) {
         set_error("gpap_formula_from_clauses: bad arguments (num_vars=%d, num_clauses=%d)",
                   num_vars, m);
+        return GPAP_ERR_ARG;
+    }
+    /* A literal index, and the bitmap's word count, are int32 everywhere. No packed layout
+     * bounds the variable count any more, so this is the bound. */
+    if (num_vars > gpap::kMaxVars) {
+        set_error("formula too large: %d variables exceeds the %d a literal index holds",
+                  num_vars, gpap::kMaxVars);
         return GPAP_ERR_ARG;
     }
     /* Owned for the whole build: every vector operation below can throw. */
@@ -126,9 +166,8 @@ static gpap_status build(int32_t num_vars, const int32_t *flat, const int32_t *l
         return GPAP_ERR_ARG;
     }
 
-    /* The packed split is the engine's choice, so an out-of-envelope formula still builds with
-     * shift == 0; engine_create is what rejects it. */
-    if (gpap_packed_envelope(num_vars, f->max_clause_len, &f->shift) != GPAP_OK) f->shift = 0;
+    /* The packed word's layout for this shape; an engine may pin another (force_shift). */
+    gpap::packed_shift(num_vars, f->max_clause_len, 0, &f->shift);
 
     const int32_t M = f->num_clauses;
     f->clause_sizes.resize(M);
@@ -172,8 +211,8 @@ static gpap_status build(int32_t num_vars, const int32_t *flat, const int32_t *l
         if (n == 1) {
             f->unit_lits.push_back(lit_index(lits[0], num_vars));
         } else if (n == 2) {
-            /* Binary payloads carry GPAP_OCC_BIN_TAG (the sign bit): a literal index needs 24
-             * bits and a long payload is below num_long <= INT32_MAX, so the bit is free for
+            /* Binary payloads carry GPAP_OCC_BIN_TAG (the sign bit): a literal index is below
+             * 2^31 (kMaxVars) and a long payload below num_long <= INT32_MAX, so the bit is free for
              * both and the WAVE kernel classifies an entry from the value it already loaded.
              * occ_mid still bounds the scalar split, the CLEAN restore and SOFT. */
             const int32_t a = lit_index(lits[0], num_vars), b = lit_index(lits[1], num_vars);

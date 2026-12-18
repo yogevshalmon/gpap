@@ -11,9 +11,10 @@ clauses are IMPLICATION EDGES in the binary prefix of each occ segment (payload 
 literal) propagated by one bitmap push, and units live in the flush cache.
 
 Both row states are single words updated by ONE op whose old value IS the detection logic:
-  * PACKED clause word, one int32 per (row, clause): low SHIFT bits = sat_count, high 32-SHIFT
-    bits = SUM of the non-falsified literal indices mod 2^(32-SHIFT) (SHIFT=16 for 2N <= 65535,
-    SHIFT=8 for 2N <= 0xFFFFFF with clause length <= 255; anything else is rejected). Every
+  * PACKED clause word, one per (row, clause): low SHIFT bits = sat_count, the bits above =
+    SUM of the non-falsified literal indices modulo their width. An int32 word takes its split
+    as the SHIFT argument and an int64 word is split 32|32 (_fields; the engine picks the
+    layout, gpap_packed_shift). Every
     removal is exact mod 2^F, so at sat_count==1 the sum field IS the last literal, and one
     falsified literal costs one subtraction st -= 1 + (neg << SHIFT) — the count never borrows,
     the sum wraps off the top. In WAVE that subtraction is a tl.atomic_add whose RETURN gives
@@ -61,16 +62,33 @@ import triton
 import triton.language as tl
 
 @triton.jit
+def _fields(st_row, SHIFT):
+    """The packed word's split, in the word's own type (read off the pointer): the shift, the
+    count mask and the sum mask. An int32 word takes its split from SHIFT, an argument read at
+    run time, so one binary serves every split. An int64 word is split 32|32 and its build never
+    reads SHIFT: these three fold to constants there, and the argument stays so that both
+    layouts' kernels take the same list (cpp/tools/build_kernels.py). Marking SHIFT constexpr
+    again would need a binary per split."""
+    WT = st_row.dtype.element_ty
+    BITS: tl.constexpr = WT.primitive_bitwidth
+    if BITS == 64:
+        sh = tl.cast(32, WT)
+    else:
+        sh = tl.cast(SHIFT, WT)
+    one = tl.cast(1, WT)
+    return sh, (one << sh) - 1, (one << (BITS - sh)) - 1
+
+
+@triton.jit
 def _propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-               head, tail, conflict, nops, TRAIL_CAP, SHIFT: tl.constexpr):
+               head, tail, conflict, nops, TRAIL_CAP, SHIFT):
     """Pop literals off the trail and BCP to fixpoint (or conflict) on the packed row. Inlined by
     both kernels; returns the updated (head, tail, conflict, nops). Each occ[lit] segment is
     [BINARY | LONG], split at occ_mid[lit], and a binary entry's payload IS the forced literal —
     the clause (~lit | payload) just lost ~lit — so its whole update is the bitmap push, with no
     clause word. Binaries run first for cheap fail-fast; confluence makes the order
     unobservable on surviving rows."""
-    SAT_MASK: tl.constexpr = (1 << SHIFT) - 1
-    SUM_MASK: tl.constexpr = (1 << (32 - SHIFT)) - 1
+    sh, SAT_MASK, SUM_MASK = _fields(st_row, SHIFT)
     while (head < tail) & (conflict == 0):
         lit = tl.load(trail_row + head)
         head += 1
@@ -97,13 +115,13 @@ def _propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
         o = mid
         while (o < end) & (conflict == 0):          # long suffix: packed clause words
             c = tl.load(occ_cls_ptr + o).to(tl.int64)
-            st = tl.load(st_row + c) - 1 - (neg << SHIFT)
+            st = tl.load(st_row + c) - 1 - (neg.to(sh.dtype) << sh)
             tl.store(st_row + c, st)
             sat = st & SAT_MASK
             if sat == 0:
                 conflict = 1
             elif sat == 1:                          # unit: remaining literal IS the sum field
-                forced = (st >> SHIFT) & SUM_MASK
+                forced = ((st >> sh) & SUM_MASK).to(tl.int32)
                 w = tl.load(ab_row + (forced >> 5))
                 bit = 1 << (forced & 31)
                 if (w & bit) == 0:
@@ -142,7 +160,7 @@ def _seg_lookup(cum_v, adj_v, t_v, lanes, W: tl.constexpr):
 @triton.jit
 def _wave_propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
                     head, tail, conflict, nops, TRAIL_CAP,
-                    SHIFT: tl.constexpr, W: tl.constexpr):
+                    SHIFT, W: tl.constexpr):
     """Warp-wide wavefront BCP (WAVE=1): pop up to W trail literals at once, flatten the union of
     their occ segments, and process W clause updates per step with masked vector ops — one
     warp-wide gather instead of a serial dependent chain. Both state updates are one atomic whose
@@ -158,8 +176,7 @@ def _wave_propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls
     `occ_mid_ptr` is unused (the split is read from the payload tag) but stays in the signature so
     both variants take the same arguments. Order differs from the scalar kernel, but fixpoints
     are confluent, so non-conflicted rows reach the identical one."""
-    SAT_MASK: tl.constexpr = (1 << SHIFT) - 1
-    SUM_MASK: tl.constexpr = (1 << (32 - SHIFT)) - 1
+    sh, SAT_MASK, SUM_MASK = _fields(st_row, SHIFT)
     lanes = tl.arange(0, W)
     while (head < tail) & (conflict == 0):
         tl.debug_barrier()          # what other threads wrote: seeds, decisions, trail slots
@@ -188,7 +205,8 @@ def _wave_propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls
             binm = act & (pay_v < 0)
             lngm = act & (pay_v >= 0)
             c_v = pay_v.to(tl.int64)
-            old_v = tl.atomic_add(st_row + c_v, -(1 + (mneg_v << SHIFT)), mask=lngm,
+            mnegw_v = mneg_v.to(sh.dtype)
+            old_v = tl.atomic_add(st_row + c_v, -(1 + (mnegw_v << sh)), mask=lngm,
                                   sem="relaxed")
             oldsat_v = old_v & SAT_MASK
             # ---- forced pushes: ONE atomic_or per literal; old word = dedup + contradiction,
@@ -196,7 +214,7 @@ def _wave_propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls
             fm = binm | (lngm & (oldsat_v == 2))
             forced_v = tl.where(
                 fm, tl.where(binm, pay_v & 0x7FFFFFFF,
-                             ((old_v >> SHIFT) - mneg_v) & SUM_MASK), 0)
+                             (((old_v >> sh) - mnegw_v) & SUM_MASK).to(tl.int32)), 0)
             bit_v = 1 << (forced_v & 31)
             oldw_v = tl.atomic_or(ab_row + (forced_v >> 5), bit_v, mask=fm, sem="relaxed")
             contra_v = fm & ((oldw_v & (1 << ((forced_v ^ 1) & 31))) != 0)
@@ -214,7 +232,7 @@ def _wave_propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls
 @triton.jit
 def _propagate_any(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
                    head, tail, conflict, nops, TRAIL_CAP,
-                   SHIFT: tl.constexpr, WAVE: tl.constexpr, W: tl.constexpr):
+                   SHIFT, WAVE: tl.constexpr, W: tl.constexpr):
     """The kernel's own propagate, wave or scalar: every kernel propagates through one call
     of this, so a WAVE kernel holds _wave_propagate's two barriers once, which
     tests/engine/test_kernel_table.py counts against the scalar twin."""
@@ -255,7 +273,7 @@ def _seed_and_propagate(st_row, ab_row, trail_row, dec_ptr, k,
                         occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
                         active_ptr, conflict_ptr, nprops_ptr, nops_ptr, ndecs_ptr,
                         B, TRAIL_CAP,
-                        SHIFT: tl.constexpr, WAVE: tl.constexpr, W: tl.constexpr):
+                        SHIFT, WAVE: tl.constexpr, W: tl.constexpr):
     """The body of entry point 1: seed row k's decisions, propagate to fixpoint, write the row's
     flags and its three counters. Returns `tail`, the trail depth the CLEAN tail needs. Shared by
     _bcp_fixpoint_kernel and _bcp_fixpoint_clean_kernel, which must agree EXACTLY: CLEAN mode's
@@ -281,7 +299,7 @@ def _seed_and_propagate(st_row, ab_row, trail_row, dec_ptr, k,
 
 @triton.jit
 def _bcp_fixpoint_kernel(
-    st_ptr,        # (K, M)  int32 packed clause state (row-private per program)
+    st_ptr,        # (K, M)  packed clause state (row-private per program)
     ab_ptr,        # (K, NW) int32 assignment BITMAP (bit l = literal l TRUE)
     active_ptr,    # (K,) int8 flags
     conflict_ptr,
@@ -294,7 +312,7 @@ def _bcp_fixpoint_kernel(
     nops_ptr,      #   and DECISION literals; implications = nprops - ndecs
     ndecs_ptr,
     M, NW, B, TRAIL_CAP,
-    SHIFT: tl.constexpr,
+    SHIFT,
     WAVE: tl.constexpr,                   # 1 = warp-wide wavefront propagate, W lanes wide
     W: tl.constexpr,
 ):
@@ -306,13 +324,13 @@ def _bcp_fixpoint_kernel(
                             B, TRAIL_CAP, SHIFT, WAVE, W)
 
 @triton.jit
-def _risk(st_row, ab_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr, lit, SHIFT: tl.constexpr):
+def _risk(st_row, ab_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr, lit, SHIFT):
     """SOFT conflict-avoidance risk of setting `lit` TRUE: the weighted cost of the clauses it
     falsifies, over occ[lit]. One definition of the weights, called once per polarity. Binary
     entries are scored exactly from the bitmap (other literal true => satisfied, 0; false =>
     would empty the clause, 1e6; free => would force it, 4), sharper than a sat_count read since
     a count cannot see satisfaction. Long entries use the packed-word weights."""
-    SAT_MASK: tl.constexpr = (1 << SHIFT) - 1
+    sh, SAT_MASK, SUM_MASK = _fields(st_row, SHIFT)
     r = lit * 0
     o = tl.load(occ_off_ptr + lit)
     mid = tl.load(occ_mid_ptr + lit)
@@ -340,7 +358,7 @@ def _bcp_trajectory_kernel(
     trail_ptr, nrounds_ptr, nops_ptr, nprops_ptr, ndecs_ptr,   # (K,) workspace and outputs
     M, NW, P, NSUP, B, TRAIL_CAP, MAX_ROUNDS, seed,
     SOFT: tl.constexpr,                   # 1 = in-kernel soft risk-polarity (see below)
-    SHIFT: tl.constexpr,
+    SHIFT,
     WAVE: tl.constexpr,                   # 1 = warp-wide wavefront propagate; W = its lane
     W: tl.constexpr,                      #     width (a power of two)
     VSCAN: tl.constexpr,                  # 1 = warp-wide decision scan; read only under WAVE
@@ -497,10 +515,10 @@ def _clean_packed(st_row, init_ptr, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls
 @triton.jit
 def _bcp_fixpoint_clean_kernel(
     st_ptr, ab_ptr, active_ptr, conflict_ptr, dec_ptr, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-    init_ptr,      # (M,) int32 packed_flushed: the baseline the clean tail restores
+    init_ptr,      # (M,) packed_flushed: the baseline the clean tail restores
     trail_ptr, nprops_ptr, nops_ptr, ndecs_ptr,
     M, NW, B, TRAIL_CAP,
-    SHIFT: tl.constexpr,
+    SHIFT,
     WAVE: tl.constexpr,
     W: tl.constexpr,
 ):
@@ -620,11 +638,11 @@ def _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP: tl.constexpr):
 
 @triton.jit
 def _bcp_queue_kernel(
-    st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
+    st_ptr,        # (R, M)  packed clause state: every row at the baseline, in and out
     ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
     dec_ptr,       # (N_JOBS, B) int32 literal indices, -1 = padding: one row per job
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-    init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the baseline the
+    init_ptr,      # (M,)  packed_flushed and (NW,) int32 abits_flushed: the baseline the
     ab_init_ptr,   #   two restores read
     trail_ptr,     # (R, TRAIL_CAP) int32 workspace
     next_ptr,      # (4,) int32 the launch's header (_claim): the next job, the first job, and
@@ -633,7 +651,7 @@ def _bcp_queue_kernel(
     impl_ptr,      # (N_JOBS,) int32 out: literals BCP implied beyond the job's own
     rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, decisions
     M, NW, B, TRAIL_CAP, N_JOBS,
-    SHIFT: tl.constexpr,
+    SHIFT,
     WAVE: tl.constexpr,
     W: tl.constexpr,
     STOP: tl.constexpr,  # built to stop at the header's deadline (_claim); 0 for no deadline
@@ -684,11 +702,11 @@ def _bcp_queue_kernel(
 
 @triton.jit
 def _bcp_probe_kernel(
-    st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
+    st_ptr,        # (R, M)  packed clause state: every row at the baseline, in and out
     ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
     lit_ptr,       # (N_JOBS,) int32 literal indices: one probe per job, each free at the baseline
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-    init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the baseline the
+    init_ptr,      # (M,)  packed_flushed and (NW,) int32 abits_flushed: the baseline the
     ab_init_ptr,   #   two restores read
     trail_ptr,     # (R, TRAIL_CAP) int32 workspace
     next_ptr,      # (4,) int32 the launch's header, as the queue kernel's (_claim)
@@ -702,7 +720,7 @@ def _bcp_probe_kernel(
     VER,           # the baseline's version: marks of an older one read as no mark
     KEEP_FROM,     # rows from this one on may keep their state; the rows before it start every
                    #   probe from the baseline (0 = every row keeps, R = none does)
-    SHIFT: tl.constexpr,
+    SHIFT,
     WAVE: tl.constexpr,
     W: tl.constexpr,
     STOP: tl.constexpr,  # built to stop at the header's deadline (_claim); 0 for no deadline
@@ -850,12 +868,12 @@ def _bcp_probe_kernel(
 
 @triton.jit
 def _bcp_rebase_kernel(
-    st_ptr,        # (R, M)  int32 packed rows: at the OLD baseline in, at the new one out
+    st_ptr,        # (R, M)  packed rows: at the OLD baseline in, at the new one out
     ab_ptr,        # (R, NW) int32 bitmap rows: likewise
     trail_ptr,     # (tail,) int32 the fold's trail: the literals it set true, popped to the end
     tail_ptr,      # (1,) int32 its length (the fold's nprops[0]), read here: no host round trip
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-    init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the NEW baseline
+    init_ptr,      # (M,)  packed_flushed and (NW,) int32 abits_flushed: the NEW baseline
     ab_init_ptr,
     M, NW,
     W: tl.constexpr,
@@ -887,12 +905,12 @@ def _bcp_clock_kernel(next_ptr, W: tl.constexpr):
 
 @triton.jit
 def _bcp_vivify_kernel(
-    st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
+    st_ptr,        # (R, M)  packed clause state: every row at the baseline, in and out
     ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
     dec_ptr,       # (N_JOBS, B) int32 literal indices, -1 = padding: one clause per job, each
                    #   implied by the formula
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-    init_ptr,      # (M,)  int32 packed_flushed and (NW,) int32 abits_flushed: the baseline the
+    init_ptr,      # (M,)  packed_flushed and (NW,) int32 abits_flushed: the baseline the
     ab_init_ptr,   #   two restores read
     trail_ptr,     # (R, TRAIL_CAP) int32 workspace
     next_ptr,      # (4,) int32 the launch's header (_claim)
@@ -900,7 +918,7 @@ def _bcp_vivify_kernel(
                    #   padding)
     rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, tests run
     M, NW, B, TRAIL_CAP, N_JOBS,
-    SHIFT: tl.constexpr,
+    SHIFT,
     WAVE: tl.constexpr,
     W: tl.constexpr,
     STOP: tl.constexpr,  # built to stop at the header's deadline (_claim); 0 for no deadline
@@ -1021,7 +1039,7 @@ def _kept_in(row_dec, row_keep, lo, hi, B):
 
 @triton.jit
 def _bcp_vivify_win_kernel(
-    st_ptr,        # (2R, M)  int32 packed clause state: rows 2k (work) and 2k+1 (base) are
+    st_ptr,        # (2R, M)  packed clause state: rows 2k (work) and 2k+1 (base) are
     ab_ptr,        # (2R, NW) int32 bitmap             program k's; every row at the baseline
     dec_ptr,       # (N_JOBS, B) int32 literal indices, -1 = padding: one implied clause per job
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
@@ -1031,7 +1049,7 @@ def _bcp_vivify_win_kernel(
     keep_ptr,      # (N_JOBS, B) int8 out: 1 = the literal stays in its clause
     rowsum_ptr,    # (R, 3) int64 out: the program's occ entries walked, literals set, tests run
     M, NW, B, TRAIL_CAP, N_JOBS, WIN,
-    SHIFT: tl.constexpr,
+    SHIFT,
     WAVE: tl.constexpr,
     W: tl.constexpr,
     STOP: tl.constexpr,  # built to stop at the header's deadline (_claim); 0 for no deadline
@@ -1155,7 +1173,7 @@ def _bcp_vivify_win_kernel(
 
 @triton.jit
 def _bcp_vivify_prefix_kernel(
-    st_ptr,        # (R, M)  int32 packed clause state: every row at the baseline, in and out
+    st_ptr,        # (R, M)  packed clause state: every row at the baseline, in and out
     ab_ptr,        # (R, NW) int32 assignment bitmap: likewise
     dec_ptr,       # (N_JOBS, B) int32 literal indices, -1 = padding: one implied clause per job
     occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
@@ -1165,7 +1183,7 @@ def _bcp_vivify_prefix_kernel(
     keep_ptr,      # (N_JOBS, B) int8 out: 1 = the literal stays in its clause
     rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, propagations
     M, NW, B, TRAIL_CAP, N_JOBS,
-    SHIFT: tl.constexpr,
+    SHIFT,
     WAVE: tl.constexpr,
     W: tl.constexpr,
     STOP: tl.constexpr,  # built to stop at the header's deadline (_claim); 0 for no deadline

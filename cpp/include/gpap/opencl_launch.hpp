@@ -3,7 +3,8 @@
  * its own GPU layer (gpu_api.hpp). Header-only, and no OpenCL dependency.
  *
  * To run a kernel KEY over a work extent (n0, n1) with Gpu::run's argument list, a plug:
- *   1. calls the kernel function function_name(key): "gpap_" + key with '.' as '_';
+ *   1. calls the kernel function function_name(key): "gpap_" + key with '.' as '_', in the
+ *      program that defines it (Spec::word: a .p64 key in the one compiled with GPAP_WORD64);
  *   2. passes as argument 0 a read-only buffer holding param_block(spec, n0, n1, args): the
  *      extent, the spec's chunk, the rows per piece of each row-buffer argument, then every
  *      scalar argument in order, all as int64 (the layout at the top of bcp.cl);
@@ -14,10 +15,11 @@
  *   4. enqueues a one-dimensional range of launch(spec, n0, n1, max_group).global work items in
  *      groups of .local, where max_group is the device's largest work group.
  *
- * A HOST PLUG can keep it simple: compile bcp.cl as it is (it defaults to one piece and no
- * clock), keep Gpu::alloc_rows' default (every row buffer one buffer), state no clock, and
- * answer has_kernel by kernel_available. Then every row buffer is one argument, and
- * param_block's short form fills its slots. A host plug compiles all of this in, so any change
+ * A HOST PLUG can keep it simple: compile bcp.cl as it is (it defaults to one piece, no clock
+ * and the int32 packed word), keep Gpu::alloc_rows' default (every row buffer one buffer),
+ * state no clock, and answer has_kernel by kernel_available. Then every row buffer is one
+ * argument, param_block's short form fills its slots, and a formula that needs the int64 word
+ * is refused when its engine is created. A host plug compiles all of this in, so any change
  * here moves the soname (cpp/CMakeLists.txt). */
 #ifndef GPAP_OPENCL_LAUNCH_HPP
 #define GPAP_OPENCL_LAUNCH_HPP
@@ -45,12 +47,24 @@ enum Shape {
     LANES    /* a work group of `chunk` items per element of axis 0, numbered row * chunk + lane */
 };
 
+/* Which of bcp.cl's programs defines a kernel (bcp.cl, "the packed word"). A kernel that
+ * reads a packed word exists once per word type, under the two tags of its key: .p32 in the
+ * program compiled as the file is, .p64 in the one compiled with -D GPAP_WORD64. Every other
+ * kernel is the first program's alone. An int64 WAVE kernel updates its word with a 64-bit
+ * atomic, an extension: it exists where the program was also given -D GPAP_WORD64_ATOMICS. */
+enum Word { W32, W64, W64_ATOMIC };
+
+/* What a device has of the int64 program: none (a plug that compiles bcp.cl once, as it is),
+ * the program, or the program with its WAVE kernels. */
+enum Word64 { NO_WORD64 = 0, WORD64 = 1, WORD64_ATOMICS = 2 };
+
 struct Spec {
     const char *key;
     Shape shape;
     int chunk;
     uint32_t rows;                       /* its row-buffer arguments (rows_at) */
     bool clocked = false;                /* compiled only with a clock (bcp.cl, GPAP_HAS_CLOCK) */
+    Word word = W32;                     /* the program that defines it */
 };
 
 struct Launch {
@@ -97,68 +111,71 @@ inline constexpr int kOtherArgs = 11;
 inline constexpr int64_t kOnePiece = (int64_t)1 << 62;
 
 /* THE list of kernels bcp.cl defines, as `gpap_<key with . as _>`. A key missing here is a
- * kernel the OpenCL backend does not have: the trajectory.
+ * kernel the OpenCL backend does not have: the trajectory. A key's second part names the packed
+ * word's layout (Word, above); a .p32 kernel takes the word's split as its last scalar, and a
+ * .p64 kernel is passed it and does not read it.
  * A scalar kernel (.w0) runs a row on one work item, a WAVE one (.w1) on a work group of
  * kWaveW. A row per work item, not per warp, because the scalar kernel is dispatched on
  * small formulas, where a warp per row loses (docs/findings/OPENCL_FINDINGS.md §9). The fold's
  * rebase runs a row on a work group of kWaveW whatever the queue's kernel, as Triton runs it.
  * bcast_rows copies 4 columns per work item (measured: §8). */
 inline constexpr Spec kSpecs[] = {
-    {"fixpoint.s16.w0", ROWS, 1, kFixRows},
-    {"fixpoint.s8.w0", ROWS, 1, kFixRows},
-    {"fixpoint_clean.s16.w0", ROWS, 1, kCleanRows},
-    {"fixpoint_clean.s8.w0", ROWS, 1, kCleanRows},
-    {"fixpoint.s16.w1", LANES, kWaveW, kFixRows},
-    {"fixpoint.s8.w1", LANES, kWaveW, kFixRows},
-    {"fixpoint_clean.s16.w1", LANES, kWaveW, kCleanRows},
-    {"fixpoint_clean.s8.w1", LANES, kWaveW, kCleanRows},
-    {"queue.s16.w0", ROWS, 1, kQueueRows},
-    {"queue.s8.w0", ROWS, 1, kQueueRows},
-    {"queue.s16.w1", LANES, kWaveW, kQueueRows},
-    {"queue.s8.w1", LANES, kWaveW, kQueueRows},
-    {"probe.s16.w0", ROWS, 1, kQueueRows},
-    {"probe.s8.w0", ROWS, 1, kQueueRows},
-    {"probe.s16.w1", LANES, kWaveW, kQueueRows},
-    {"probe.s8.w1", LANES, kWaveW, kQueueRows},
-    {"queue_stop.s16.w0", ROWS, 1, kQueueRows, true},
-    {"queue_stop.s8.w0", ROWS, 1, kQueueRows, true},
-    {"queue_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
-    {"queue_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
-    {"probe_stop.s16.w0", ROWS, 1, kQueueRows, true},
-    {"probe_stop.s8.w0", ROWS, 1, kQueueRows, true},
-    {"probe_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
-    {"probe_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify.s16.w0", ROWS, 1, kQueueRows},
-    {"vivify.s8.w0", ROWS, 1, kQueueRows},
-    {"vivify.s16.w1", LANES, kWaveW, kQueueRows},
-    {"vivify.s8.w1", LANES, kWaveW, kQueueRows},
-    {"vivify_win.s16.w0", ROWS, 1, kQueueRows},
-    {"vivify_win.s8.w0", ROWS, 1, kQueueRows},
-    {"vivify_win.s16.w1", LANES, kWaveW, kQueueRows},
-    {"vivify_win.s8.w1", LANES, kWaveW, kQueueRows},
-    {"vivify_prefix.s16.w0", ROWS, 1, kQueueRows},
-    {"vivify_prefix.s8.w0", ROWS, 1, kQueueRows},
-    {"vivify_prefix.s16.w1", LANES, kWaveW, kQueueRows},
-    {"vivify_prefix.s8.w1", LANES, kWaveW, kQueueRows},
-    {"vivify_stop.s16.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_stop.s8.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify_win_stop.s16.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_win_stop.s8.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_win_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify_win_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify_prefix_stop.s16.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_prefix_stop.s8.w0", ROWS, 1, kQueueRows, true},
-    {"vivify_prefix_stop.s16.w1", LANES, kWaveW, kQueueRows, true},
-    {"vivify_prefix_stop.s8.w1", LANES, kWaveW, kQueueRows, true},
-    {"rebase", LANES, kWaveW, kRebaseRows},
+    {"fixpoint.p32.w0", ROWS, 1, kFixRows},
+    {"fixpoint.p32.w1", LANES, kWaveW, kFixRows},
+    {"fixpoint_clean.p32.w0", ROWS, 1, kCleanRows},
+    {"fixpoint_clean.p32.w1", LANES, kWaveW, kCleanRows},
+    {"queue.p32.w0", ROWS, 1, kQueueRows},
+    {"queue.p32.w1", LANES, kWaveW, kQueueRows},
+    {"probe.p32.w0", ROWS, 1, kQueueRows},
+    {"probe.p32.w1", LANES, kWaveW, kQueueRows},
+    {"queue_stop.p32.w0", ROWS, 1, kQueueRows, true},
+    {"queue_stop.p32.w1", LANES, kWaveW, kQueueRows, true},
+    {"probe_stop.p32.w0", ROWS, 1, kQueueRows, true},
+    {"probe_stop.p32.w1", LANES, kWaveW, kQueueRows, true},
+    {"vivify.p32.w0", ROWS, 1, kQueueRows},
+    {"vivify.p32.w1", LANES, kWaveW, kQueueRows},
+    {"vivify_win.p32.w0", ROWS, 1, kQueueRows},
+    {"vivify_win.p32.w1", LANES, kWaveW, kQueueRows},
+    {"vivify_prefix.p32.w0", ROWS, 1, kQueueRows},
+    {"vivify_prefix.p32.w1", LANES, kWaveW, kQueueRows},
+    {"vivify_stop.p32.w0", ROWS, 1, kQueueRows, true},
+    {"vivify_stop.p32.w1", LANES, kWaveW, kQueueRows, true},
+    {"vivify_win_stop.p32.w0", ROWS, 1, kQueueRows, true},
+    {"vivify_win_stop.p32.w1", LANES, kWaveW, kQueueRows, true},
+    {"vivify_prefix_stop.p32.w0", ROWS, 1, kQueueRows, true},
+    {"vivify_prefix_stop.p32.w1", LANES, kWaveW, kQueueRows, true},
+    {"rebase.p32", LANES, kWaveW, kRebaseRows},
+    {"sound_rows.p32", ROWS, 1, kSoundRows},
+    {"fixpoint.p64.w0", ROWS, 1, kFixRows, false, W64},
+    {"fixpoint.p64.w1", LANES, kWaveW, kFixRows, false, W64_ATOMIC},
+    {"fixpoint_clean.p64.w0", ROWS, 1, kCleanRows, false, W64},
+    {"fixpoint_clean.p64.w1", LANES, kWaveW, kCleanRows, false, W64_ATOMIC},
+    {"queue.p64.w0", ROWS, 1, kQueueRows, false, W64},
+    {"queue.p64.w1", LANES, kWaveW, kQueueRows, false, W64_ATOMIC},
+    {"probe.p64.w0", ROWS, 1, kQueueRows, false, W64},
+    {"probe.p64.w1", LANES, kWaveW, kQueueRows, false, W64_ATOMIC},
+    {"queue_stop.p64.w0", ROWS, 1, kQueueRows, true, W64},
+    {"queue_stop.p64.w1", LANES, kWaveW, kQueueRows, true, W64_ATOMIC},
+    {"probe_stop.p64.w0", ROWS, 1, kQueueRows, true, W64},
+    {"probe_stop.p64.w1", LANES, kWaveW, kQueueRows, true, W64_ATOMIC},
+    {"vivify.p64.w0", ROWS, 1, kQueueRows, false, W64},
+    {"vivify.p64.w1", LANES, kWaveW, kQueueRows, false, W64_ATOMIC},
+    {"vivify_win.p64.w0", ROWS, 1, kQueueRows, false, W64},
+    {"vivify_win.p64.w1", LANES, kWaveW, kQueueRows, false, W64_ATOMIC},
+    {"vivify_prefix.p64.w0", ROWS, 1, kQueueRows, false, W64},
+    {"vivify_prefix.p64.w1", LANES, kWaveW, kQueueRows, false, W64_ATOMIC},
+    {"vivify_stop.p64.w0", ROWS, 1, kQueueRows, true, W64},
+    {"vivify_stop.p64.w1", LANES, kWaveW, kQueueRows, true, W64_ATOMIC},
+    {"vivify_win_stop.p64.w0", ROWS, 1, kQueueRows, true, W64},
+    {"vivify_win_stop.p64.w1", LANES, kWaveW, kQueueRows, true, W64_ATOMIC},
+    {"vivify_prefix_stop.p64.w0", ROWS, 1, kQueueRows, true, W64},
+    {"vivify_prefix_stop.p64.w1", LANES, kWaveW, kQueueRows, true, W64_ATOMIC},
+    {"rebase.p64", LANES, kWaveW, kRebaseRows, false, W64},
+    {"sound_rows.p64", ROWS, 1, kSoundRows, false, W64},
     {"clock", ROWS, 1, kNoRows, true},
     {"bcast_rows", GRID, 4, kFirstRows},
     {"fill_i8", ROWS, 1, kNoRows},
     {"complete_mask", ROWS, 1, kFirstRows},
-    {"sound_rows.s16", ROWS, 1, kSoundRows},
-    {"sound_rows.s8", ROWS, 1, kSoundRows},
     {"var_bits", GRID, 64, kFirstRows},
     {"unpack_rows", GRID, 64, kFirstRows},
     {"sum_i8_to", GROUP, 1, kNoRows},
@@ -192,16 +209,23 @@ inline const Spec *find_spec(const char *key) {
 /* Can a device whose largest work group is `max_group`, and which has a clock bcp.cl reads or
  * not, run the kernel? A WAVE kernel needs a work group of kWaveW items (a device that cannot
  * form one dispatches scalar instead); the clock stamp and the queued kernels built to stop
- * exist only where bcp.cl was compiled with a clock. */
-inline bool fits(const Spec &s, size_t max_group, bool has_clock = false) {
+ * exist only where bcp.cl was compiled with a clock; and a .p64 kernel exists where the plug
+ * compiled the int64 program (`word64`), its WAVE kernels where that had its atomics. An
+ * engine whose formula needs the int64 word is refused on a device without the program; on one
+ * without the atomics it runs as on a device that cannot form a WAVE group. */
+inline bool fits(const Spec &s, size_t max_group, bool has_clock = false,
+                 Word64 word64 = NO_WORD64) {
     if (s.clocked && !has_clock) return false;
+    if (s.word == W64 && word64 < WORD64) return false;
+    if (s.word == W64_ATOMIC && word64 < WORD64_ATOMICS) return false;
     return !(s.shape == LANES && (size_t)s.chunk > max_group);
 }
 
 /* Gpu::has_kernel for a plug that runs bcp.cl: a key it defines, and fits. */
-inline bool kernel_available(const char *key, size_t max_group, bool has_clock = false) {
+inline bool kernel_available(const char *key, size_t max_group, bool has_clock = false,
+                             Word64 word64 = NO_WORD64) {
     const Spec *s = find_spec(key);
-    return s && fits(*s, max_group, has_clock);
+    return s && fits(*s, max_group, has_clock, word64);
 }
 
 /* The kernel function bcp.cl defines for `key`. */

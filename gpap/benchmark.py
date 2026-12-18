@@ -300,11 +300,11 @@ def _build_argparser():
                     help="re-check on the GPU that every emitted model satisfies every clause")
     ap.add_argument("--max-clauses", type=_POS_INT, default=None,
                     help="skip any instance whose CNF exceeds this many clauses (recorded as a "
-                         "skipped row with the size). The engine itself only rejects formulas "
-                         "outside the packed envelope — this is the WALL-TIME guard for a "
+                         "skipped row with the size). The engine refuses no formula for its "
+                         "size — this is the WALL-TIME guard for a "
                          "sweep: a 50-cycle b15 unroll parses for minutes before it samples")
     ap.add_argument("--max-vars", type=_POS_INT, default=None,
-                    help="same, on variables (the packed-word envelope caps 2N at 16.7M anyway)")
+                    help="same, on variables")
     # Default: the one scratch directory (gpap/paths.py). The campaign driver passes its own
     # `--scratch "$OUT/cnf"`, which keeps a row's input beside the row, and is unaffected.
     ap.add_argument("--scratch", default=None,
@@ -647,17 +647,10 @@ def _run_one(path0, row, args, device, portfolio, mine, quality, sample_file):
         path = cnf
     row["cnf_path"] = path
 
-    # Packed-envelope pre-check from the DIMACS header alone: 2N bounds the packed word's
-    # literal-SUM field (gpap.engine.packed_envelope); the clause-length half is caught below by
-    # the engine's own raise. Either way the CELL is skipped with a reason, never raised.
-    from gpap.engine import packed_envelope
+    # Size guards from the DIMACS header alone: the CELL is skipped with a reason, never raised.
     nv_hdr, m_hdr = _dimacs_header(path)
     if nv_hdr:
         row["nv"], row["M"] = nv_hdr, m_hdr
-        if packed_envelope(nv_hdr, 1)[0] is None:
-            row["skipped"] = (f"formula outside the packed envelopes: 2N={2 * nv_hdr} "
-                              f"(max {0xFFFFFF}) — needs a wider packed word")
-            return row
         if args.max_clauses and m_hdr and m_hdr > args.max_clauses:
             row["skipped"] = f"{m_hdr:,} clauses > --max-clauses {args.max_clauses:,}"
             return row
@@ -669,19 +662,12 @@ def _run_one(path0, row, args, device, portfolio, mine, quality, sample_file):
     # self-consistent one, not a per-metric mix), the others land in the JSON as per_seed.
     runs = []
     for s in (args.seeds or [args.seed]):
-        try:
-            g = sample_file(path, device, simplify=args.simplify, els=not args.no_els,
-                            n_time=args.n_time, n_cov=args.n_cov, b=args.b,
-                            k_cap=args.k_cap, verify_cpu=args.verify_cpu,
-                            verify_sound=args.verify_sound,
-                            configs=portfolio, max_chunks=args.max_chunks, seed=s,
-                            mine=mine, time_limit=args.time_limit)
-        except ValueError as e:                    # the engine's packed-envelope rejection
-            if "packed envelope" not in str(e):
-                raise
-            row["nv"], row["M"] = nv_hdr, m_hdr
-            row["skipped"] = str(e)
-            return row
+        g = sample_file(path, device, simplify=args.simplify, els=not args.no_els,
+                        n_time=args.n_time, n_cov=args.n_cov, b=args.b,
+                        k_cap=args.k_cap, verify_cpu=args.verify_cpu,
+                        verify_sound=args.verify_sound,
+                        configs=portfolio, max_chunks=args.max_chunks, seed=s,
+                        mine=mine, time_limit=args.time_limit)
         g["seed"] = s
         runs.append(g)
     runs.sort(key=lambda r: r["samples_per_s"])
@@ -858,7 +844,7 @@ def _format_row(r, args, multi_enc, has_circuits, quality):
             line += f"{sim['p_accept']:>9.1e}{sim['accepted_per_s']:>15,.0f}{amps:>9}"
         else:
             line += f"{'<' + format(sim['p_accept_lt'], '.0e'):>9}{'~0':>15}{'inf':>9}"
-    # kernel provenance: w/s = wave/scalar propagate, 16 or 8 = the packed split's SHIFT
+    # kernel provenance: w/s = wave/scalar propagate, then the packed word's SHIFT (32: int64)
     krn = f"{eng.get('mode', '?')[0]}{eng.get('shift', '')}" if eng else "—"
     # Three outcomes, three glyphs: "-" is "not checked", neither OK nor BAD; the verdict comes
     # from the one reader in gpap.sampling.pipeline (legacy `gpu_sound` rows included).

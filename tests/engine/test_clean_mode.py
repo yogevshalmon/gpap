@@ -38,7 +38,7 @@ def _awkward_sets(rng, nv, n):
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_state_identity_fuzz(mode, shift):
     """After each clean launch every packed row equals the baseline (conflicted rows too),
     flags and counters equal a plain-apply twin, and conflict flags equal the reference BCP.
@@ -391,7 +391,7 @@ def test_checker_flags_only_goes_lite(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_assignment_checks_go_lite_with_identical_answers(monkeypatch, mode, shift):
     """An assignment check reads the bitmap, which a clean launch leaves at the fixpoint, so it
     takes the clean kernel like a flags-only one: lite resets, and flags, counts and assignments

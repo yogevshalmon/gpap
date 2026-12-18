@@ -20,7 +20,7 @@ import numpy as np
 
 
 GPAP_OK = 0
-_STATUS = {0: "OK", 1: "bad argument", 2: "GPU driver error", 3: "formula outside packed envelopes",
+_STATUS = {0: "OK", 1: "bad argument", 2: "GPU driver error", 3: "packed word too narrow",
            4: "I/O error", 5: "missing kernel", 6: "allocation failed"}
 
 
@@ -33,7 +33,8 @@ class GpapError(RuntimeError):
 
 
 class EnvelopeError(GpapError, ValueError):
-    """The formula is outside both packed splits; also a ValueError, which suite drivers catch."""
+    """A pinned packed layout cannot hold the formula, or an engine's int32 word a clause added
+    to it (GPAP_ERR_ENVELOPE); also a ValueError."""
 
 
 class GpapMemoryError(GpapError, MemoryError):
@@ -48,7 +49,7 @@ _LIB = None
 #: bindings and the library come from one tree, so load() takes that version alone. Another may
 #: take other arguments under the same names (0.5's apply reads int32 literals where 0.4's read
 #: int64), and load() refuses it rather than misread every call. tests/repo checks the two agree.
-ABI_VERSION = (0, 5)
+ABI_VERSION = (0, 6)
 
 
 class LibraryVersionError(GpapError):
@@ -258,7 +259,7 @@ def _declare(lib: ctypes.CDLL, path) -> None:
         ("gpap_formula_clause_arrays", [c_void_p, _I32P, _I32P], c_int),
         ("gpap_formula_clauses", [c_void_p, _I32P, _I64P], c_int),
         ("gpap_formula_support", [c_void_p, _I32P, _I32P], c_int),
-        ("gpap_packed_envelope", [c_int32, c_int32, _I32P], c_int),
+        ("gpap_packed_shift", [c_int32, c_int32], c_int32),
         ("gpap_engine_create", [c_void_p, POINTER(EngineOptions), POINTER(c_void_p)], c_int),
         ("gpap_engine_free", [c_void_p], None),
         ("gpap_engine_set_mode", [c_void_p, c_int], c_int),
@@ -304,11 +305,11 @@ def _declare(lib: ctypes.CDLL, path) -> None:
         ("gpap_flags", [c_void_p, _I8P, _I8P, c_int32], c_int),
         ("gpap_num_propagated", [c_void_p, _I32P, c_int32], c_int),
         ("gpap_sat_rows", [c_void_p, _I32P, c_int32, _I32P], c_int),
-        ("gpap_packed_rows", [c_void_p, _I32P, c_int32, _I32P], c_int),
+        ("gpap_packed_rows", [c_void_p, _I32P, c_int32, _I64P], c_int),
         ("gpap_counters_get", [c_void_p, POINTER(Counters)], c_int),
         ("gpap_trail_cap", [c_int32], c_int32),
-        ("gpap_row_bytes", [c_int32, c_int32, c_int32], c_int64),
-        ("gpap_compute_k_safe", [c_int32, c_int32, c_int64, c_int32], c_int32),
+        ("gpap_row_bytes", [c_int32, c_int32, c_int32, c_int32], c_int64),
+        ("gpap_compute_k_safe", [c_int32, c_int32, c_int32, c_int64, c_int32], c_int32),
         ("gpap_default_k_cap", [c_int], c_int32),
         ("gpap_mem_available", [c_int, ctypes.c_double], c_int64),
         ("gpap_set_mem_limit", [c_int, c_char_p], c_int),
@@ -436,15 +437,16 @@ def trail_cap(num_vars: int) -> int:
     return int(load().gpap_trail_cap(int(num_vars)))
 
 
-def row_bytes(num_long: int, N: int, trail_cap_: int = 0) -> int:
-    """Device bytes ONE row of engine state costs — the exact allocation list."""
-    return int(load().gpap_row_bytes(int(num_long), int(N), int(trail_cap_)))
+def row_bytes(num_long: int, N: int, shift: int, trail_cap_: int = 0) -> int:
+    """Device bytes ONE row of engine state costs — the exact allocation list. `shift` is the
+    packed word's layout (`Formula.info.shift`, `Engine.shift`): the int64 word costs twice."""
+    return int(load().gpap_row_bytes(int(num_long), int(N), int(shift), int(trail_cap_)))
 
 
-def compute_k_safe(num_long: int, N: int, gpu_mem_bytes: float,
+def compute_k_safe(num_long: int, N: int, shift: int, gpu_mem_bytes: float,
                    cap: "int | None" = None) -> int:
     """Largest K fitting `gpu_mem_bytes` — a binding to the one model in cpp/src/calibrate.cpp."""
-    return int(load().gpap_compute_k_safe(int(num_long), int(N), int(gpu_mem_bytes),
+    return int(load().gpap_compute_k_safe(int(num_long), int(N), int(shift), int(gpu_mem_bytes),
                                           int(cap or 0)))
 
 
@@ -620,14 +622,11 @@ def _pool_arg(pool) -> tuple:
     return arr.ctypes.data_as(_I32P), int(arr.size)
 
 
-def packed_envelope(num_vars: int, max_clause_len: int) -> "tuple[int | None, str]":
-    """(SHIFT, "") when the formula shape fits a packed split, else (None, reason)."""
-    lib = load()
-    shift = c_int32(0)
-    st = lib.gpap_packed_envelope(num_vars, max_clause_len, byref(shift))
-    if st == GPAP_OK:
-        return int(shift.value), ""
-    return None, lib.gpap_last_error().decode(errors="replace")
+def packed_shift(num_vars: int, max_clause_len: int) -> int:
+    """The packed word's layout for a formula shape, as the library's rule picks it
+    (`gpap_packed_shift`): the count field's bits. 1..30 is an int32 word; 32 is the int64
+    word, at twice the bytes a long clause."""
+    return int(load().gpap_packed_shift(int(num_vars), int(max_clause_len)))
 
 
 class Formula:
@@ -728,7 +727,9 @@ class Engine:
                  force_shift: int = 0, vscan: int = 0):
         """`mode=None` means "auto": the CORE picks the kernel on every reset(K) and honours
         $GPAP_KERNEL=scalar|wave there, so the override reaches every consumer. `requested_mode`
-        is what the caller asked for, `mode` what the core resolved; pin one only to A/B them."""
+        is what the caller asked for, `mode` what the core resolved; pin one only to A/B them.
+        `force_shift` pins the packed word's layout (0: the formula's own, `packed_shift`), as
+        $GPAP_SHIFT does for every engine; `shift` is the one in use."""
         lib = load()
         self.requested_mode = mode or "auto"
         self._f = formula                       # keep the formula alive
@@ -1082,11 +1083,12 @@ class Engine:
         return out
 
     def packed_rows(self, rows) -> np.ndarray:
-        """RAW packed words (sat_count | sum << SHIFT), (n, num_long); only length>=3 clauses have
-        words. sat_rows masks the sum field off, hiding sum corruption from the CLEAN gate."""
+        """RAW packed words (sat_count | sum << SHIFT), (n, num_long) int64; only length>=3
+        clauses have words. sat_rows masks the sum field off, hiding sum corruption from the
+        CLEAN gate."""
         r = i32(rows)
-        out = np.empty((r.size, self.num_long), dtype=np.int32)
-        check(load().gpap_packed_rows(self._h, _p(r, c_int32), r.size, _p(out, c_int32)),
+        out = np.empty((r.size, self.num_long), dtype=np.int64)
+        check(load().gpap_packed_rows(self._h, _p(r, c_int32), r.size, _p(out, c_int64)),
               "packed rows")
         return out
 

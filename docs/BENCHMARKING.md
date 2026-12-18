@@ -190,7 +190,7 @@ instance to `--output` (the schema is §9). Circuits are unrolled the way `gpap 
   written after each instance, and `--resume` skips the ones already in `--output`; it refuses to
   append rows whose CMSGen arm differs from the file's, because a missing count would read as a
   zero.
-- Every row records the engine it ran on (`engine`: the packed split, the kernel, the batch and
+- Every row records the engine it ran on (`engine`: the packed layout, the kernel, the batch and
   its cap), so a run on another machine can be checked against it (§7).
 - `--seeds` repeats each instance under several seeds; `--twise` adds 2-wise coverage, a spread
   metric and not a uniformity test; `--sim-baseline` adds the rejection-sampling baseline.

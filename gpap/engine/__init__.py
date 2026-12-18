@@ -6,11 +6,12 @@ thin facades over it: one implementation, two faces. Requires CUDA + libgpap (`c
 built by scripts/build_core.sh); there is NO CPU path, and Triton is needed only to BUILD the
 library (`kernel_available()` reports whether this host could).
 
-PACKED STATE: propagation runs in Triton kernels (cpp/kernels/bcp.py) over a packed int32 clause
+PACKED STATE: propagation runs in Triton kernels (cpp/kernels/bcp.py) over a packed clause
 word — low SHIFT bits = sat_count, high bits = the SUM of surviving literal indices mod the field
 width, so at sat_count == 1 that field IS the forced literal and the update is a single
-atomic_add. The split is per formula (16|16 for 2N <= 65535, 8|24 for 2N <= 0xFFFFFF with clause
-len <= 255; larger is rejected), and setting literal l TRUE updates exactly the entries in occ[l],
+atomic_add. The layout is per formula (`packed_shift`: an int32 word whose split follows from the
+variable count, or an int64 word where a clause is too long for it; docs/ENGINE.md §2), and
+setting literal l TRUE updates exactly the entries in occ[l],
 the CSR occurrence list of the NEGATED literal — no clause scanning, ever. ONLY length >= 3 clauses
 carry that word: binaries are implication EDGES inside occ and units live in the construction
 flush's bitmap, the same fixpoints by confluence at a fraction of the per-row state.
@@ -42,12 +43,10 @@ from gpap.engine.formula import (
 )
 from gpap.engine.bcp_engine import (
     BCPEngine,
-    clauses_envelope,
     core_available,
     make_assumption_matrix,
-    packed_envelope,
 )
-from gpap.engine._core import LibraryVersionError, VivifyStats
+from gpap.engine._core import LibraryVersionError, VivifyStats, packed_shift
 from gpap.engine.checker import AssumptionChecker
 from gpap.engine.device import device_count, device_info
 from gpap.engine.probe import FixpointResult, LiteralProbe, ProbeBudget, ProbeResult
@@ -63,6 +62,6 @@ __all__ = [
     "AssumptionChecker", "LiteralProbe", "ProbeBudget", "ProbeResult", "FixpointResult",
     "VivifyStats", "LibraryVersionError",
     "kernel_available", "set_mem_limit", "set_mem_reserve", "memory", "reset_peak",
-    "packed_envelope", "clauses_envelope",
+    "packed_shift",
     "ext_lit_to_lit_index", "lit_index_to_ext_lit", "lit_index_negation",
 ]

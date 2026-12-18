@@ -17,6 +17,7 @@ gpap_status engine_use_ctx(gpap_engine *e);
 gpap_status engine_stage(gpap_engine *e, DevBuf &dst, const void *host, size_t n);
 gpap_status engine_ensure_rows(gpap_engine *e, int32_t slot);
 size_t engine_readout_slice_bytes();
+int64_t readout_floor_rows(int64_t per_row);
 }  // namespace gpap
 
 using gpap::engine_ensure_rows;
@@ -28,22 +29,26 @@ namespace {
 
 /* Rows one readout slice takes, for `per_row` bytes a row: the slice's bytes, or what the bound
  * in force leaves where that is less (a memory limit, a host's grant, the default budget;
- * staging_b's own bytes count back: a grow frees it first). Never under 32, which keeps the
- * row-pointer offset 16-byte aligned; every bound sets that much aside when it sizes the batch
- * (engine.cpp, exact_terms).
+ * staging_b's own bytes count back: a grow frees it first). Never under readout_floor_rows (32,
+ * or for rows too wide for 32 in a slice what fits in whole fours, at least four), in whole
+ * thirty-twos from 32 and whole fours below: a slice starts at a multiple of its rows, so its
+ * row-pointer offset (4 bytes a row) stays 16-byte aligned. Every bound sets the widest
+ * readout's floor aside when it sizes the batch (engine.cpp, exact_terms, readout_reserve): a
+ * fixed 32 rows of 2N there took 64 bytes a variable, more than a large formula's rows.
  *
- * A slice is one buffer. On a device that limits one, the row state may span pieces, so 32 rows
- * of a readout can pass the limit: there the slice is what one buffer holds, in whole sixteens
- * of rows, which keep the offset aligned too, wherever sixteen fit. Fewer fit only where a row
- * is a sixteenth of the limit, on a plug that passes an offset argument as a copy (OpenCL's
- * `view`), which needs no alignment. */
+ * A slice is one buffer. On a device that limits one, the row state may span pieces, so the
+ * floor's rows of a readout can pass the limit: there the slice is what one buffer holds, in
+ * whole sixteens of rows, which keep the offset aligned too, wherever sixteen fit. Fewer fit
+ * only where a row is a sixteenth of the limit, on a plug that passes an offset argument as a
+ * copy (OpenCL's `view`), which needs no alignment. */
 int32_t slice_rows(gpap_engine *e, int64_t per_row) {
     const int64_t bytes = std::min<int64_t>(
         (int64_t)engine_readout_slice_bytes(),
         gpap::engine_transient_room(e, (int64_t)e->staging_b.bytes));
-    int64_t step = std::max<int64_t>(32, bytes / std::max<int64_t>(per_row, 1));
+    int64_t step = std::max<int64_t>(gpap::readout_floor_rows(per_row),
+                                     bytes / std::max<int64_t>(per_row, 1));
     step = std::min<int64_t>(step, INT32_MAX);
-    step = (step / 32) * 32;
+    step = step >= 32 ? step / 32 * 32 : step / 4 * 4;
     const int64_t whole = e->dev->rows_in_one_buffer(per_row);
     if (step > whole) step = whole >= 16 ? whole / 16 * 16 : std::max<int64_t>(whole, 1);
     return step > 0 ? (int32_t)step : 32;
@@ -151,10 +156,11 @@ extern "C" gpap_status gpap_check_sound(gpap_engine *e, int32_t slot, int32_t ma
     GPAP_TRY(e->staging_b.reserve(e->mem, (size_t)n));
     /* Long clauses against their packed words, binary/unit against the bitmap via the
      * (n_pairs, 2) pair list (helpers.py::sound_rows). */
-    const std::string key = "sound_rows.s" + std::to_string(e->fs->shift);
+    const std::string key = std::string("sound_rows.") + e->fs->tag();
     GPAP_TRY(e->gpu->run(key.c_str(), n, 1,
                          {buf(e->packed), buf(e->abits), buf(s.rows), i32(e->fs->num_long), i32(e->fs->nw),
-                          buf(e->fs->pair_check), i32(e->fs->n_pairs), buf(e->staging_b)}));
+                          buf(e->fs->pair_check), i32(e->fs->n_pairs), buf(e->staging_b),
+                          i32(e->fs->shift)}));
     return reduce_flags(e, e->staging_b, n, n_unsound_out);
 }
 
@@ -249,18 +255,18 @@ extern "C" gpap_status gpap_sat_rows(gpap_engine *e, const int32_t *rows, int32_
     GPAP_TRY(gpap::engine_reject_if_packed_is_baseline(e, "gpap_sat_rows"));
     GPAP_TRY(engine_use_ctx(e));
     const int32_t M = e->fs->num_clauses, ML = e->fs->num_long;
-    const uint32_t sat_mask = (1u << e->fs->shift) - 1;
+    const size_t pw = (size_t)e->fs->pw();                 /* int32 per packed word */
     /* The bitmap is only read to synthesize binary/unit counts, and that copy is per ROW, so an
      * all-long formula must not pay for it. */
     const bool need_bits = e->fs->n_pairs > 0;
-    std::vector<int32_t> lw((size_t)ML);
+    std::vector<int32_t> lw((size_t)ML * pw);
     std::vector<uint32_t> aw((size_t)(need_bits ? e->fs->nw : 0));
     for (int32_t i = 0; i < n_rows; ++i) {
         if (rows[i] < 0 || rows[i] >= e->K) return GPAP_ERR_ARG;
         if (ML)
             GPAP_TRY(e->gpu->download(lw.data(), e->packed.ptr,
-                                      (size_t)rows[i] * ML * sizeof(int32_t),
-                                      (size_t)ML * sizeof(int32_t)));
+                                      (size_t)rows[i] * ML * pw * sizeof(int32_t),
+                                      (size_t)ML * pw * sizeof(int32_t)));
         if (need_bits)
             GPAP_TRY(e->gpu->download(aw.data(), e->abits.ptr,
                                       (size_t)rows[i] * e->fs->nw * sizeof(int32_t),
@@ -273,7 +279,7 @@ extern "C" gpap_status gpap_sat_rows(gpap_engine *e, const int32_t *rows, int32_
         for (int32_t c = 0; c < M; ++c) {
             const int32_t src = e->fs->sat_src_host[(size_t)c];   /* THE kind/slot map, not a cursor */
             if (src >= 0) {
-                dst[c] = (int32_t)((uint32_t)lw[(size_t)src] & sat_mask);
+                dst[c] = (int32_t)gpap::packed_count(lw.data() + (size_t)src * pw, e->fs->shift);
             } else {
                 const int32_t p = -src - 1;
                 dst[c] = not_falsified(e->fs->pair_host[(size_t)(2 * p)]);
@@ -286,18 +292,20 @@ extern "C" gpap_status gpap_sat_rows(gpap_engine *e, const int32_t *rows, int32_
 }
 
 extern "C" gpap_status gpap_packed_rows(gpap_engine *e, const int32_t *rows, int32_t n_rows,
-                                        int32_t *out_host) {
-    /* RAW words, sum field included, (n, num_long): gpap_sat_rows masks the sum off, which would
-     * hide sum corruption from the CLEAN-mode gate (tests/engine/test_clean_mode.py). */
+                                        int64_t *out_host) {
     if (!e || !rows || !out_host || n_rows < 0) return GPAP_ERR_ARG;
     GPAP_TRY(engine_use_ctx(e));
     const int32_t M = e->fs->num_long;
+    const size_t pw = (size_t)e->fs->pw();                 /* int32 per packed word */
+    std::vector<int32_t> row((size_t)M * pw);
     for (int32_t i = 0; i < n_rows; ++i) {
         if (rows[i] < 0 || rows[i] >= e->K) return GPAP_ERR_ARG;
-        if (M)
-            GPAP_TRY(e->gpu->download(out_host + (size_t)i * M, e->packed.ptr,
-                                      (size_t)rows[i] * M * sizeof(int32_t),
-                                      (size_t)M * sizeof(int32_t)));
+        if (!M) continue;
+        GPAP_TRY(e->gpu->download(row.data(), e->packed.ptr,
+                                  (size_t)rows[i] * M * pw * sizeof(int32_t),
+                                  (size_t)M * pw * sizeof(int32_t)));
+        for (int32_t c = 0; c < M; ++c)
+            out_host[(size_t)i * M + c] = gpap::packed_get(row.data() + (size_t)c * pw, e->fs->shift);
     }
     return GPAP_OK;
 }

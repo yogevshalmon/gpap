@@ -54,7 +54,8 @@ enum class Mode { Auto = GPAP_MODE_AUTO, Scalar = GPAP_MODE_SCALAR, Wave = GPAP_
 struct Options {
     int device = 0;
     Mode mode = Mode::Auto;
-    /** Pin the packed split (8 or 16) instead of deriving it from the formula. Testing only. */
+    /** Pin the packed word's layout instead of the formula's own (gpap_engine_options):
+     *  1..30 an int32 split, 32 the int64 word. Testing only. */
     std::int32_t force_shift = 0;
     /** Warp-wide decision scan in the wave kernel: 0 = default (on), 1 = on, -1 = off. */
     std::int32_t vscan = 0;
@@ -424,19 +425,21 @@ class Engine {
 /** The batch-sizing model (cpp/src/calibrate.cpp). mem_available() is what a new engine's rows
  *  are sized against, free VRAM less the memory reserve; `fraction` scales it, 1 (every face's
  *  default) being the engine's own budget. compute_k_safe() is the largest K fitting `bytes` and
- *  row_bytes() one row's device cost, both over `gpap_formula_info::num_long`, NOT num_clauses.
+ *  row_bytes() one row's device cost, both over `gpap_formula_info::num_long`, NOT num_clauses,
+ *  and its `shift`, the packed word's layout. Both take every argument, so a 0.5 call, which
+ *  had no `shift`, fails to compile rather than pass its next argument as one.
  *  default_k_cap() is the `cap` itself. */
 inline std::int64_t mem_available(int device = 0, double fraction = 1.0) {
     return gpap_mem_available(device, fraction);
 }
 
-inline std::int32_t compute_k_safe(std::int32_t num_long, std::int32_t N, std::int64_t bytes,
-                                   std::int32_t cap = 0) {
-    return gpap_compute_k_safe(num_long, N, bytes, cap);
+inline std::int32_t compute_k_safe(std::int32_t num_long, std::int32_t N, std::int32_t shift,
+                                   std::int64_t bytes, std::int32_t cap) {
+    return gpap_compute_k_safe(num_long, N, shift, bytes, cap);
 }
-inline std::int64_t row_bytes(std::int32_t num_long, std::int32_t N,
-                              std::int32_t trail_cap = 0) {
-    return gpap_row_bytes(num_long, N, trail_cap);
+inline std::int64_t row_bytes(std::int32_t num_long, std::int32_t N, std::int32_t shift,
+                              std::int32_t trail_cap) {
+    return gpap_row_bytes(num_long, N, shift, trail_cap);
 }
 
 inline std::int32_t default_k_cap(int device = 0) { return gpap_default_k_cap(device); }
@@ -492,12 +495,9 @@ inline std::string version() { return gpap_version(); }
 /** Identity of this exact build; key a cache of measurements on this, never on version(). */
 inline std::string build_id() { return gpap_build_id(); }
 
-/** Can this engine run that formula? The packed clause word has two field splits (16|16, 8|24)
- *  and an Engine over a formula that fits neither throws; sweep a suite with this, not a catch. */
-inline bool is_supported(const Formula &f) {
-    const gpap_formula_info i = f.info();
-    std::int32_t shift = 0;
-    return gpap_packed_envelope(i.num_vars, i.max_clause_len, &shift) == GPAP_OK;
+/** The packed word's layout for a formula shape (gpap_packed_shift): 32 is the int64 word. */
+inline std::int32_t packed_shift(std::int32_t num_vars, std::int32_t max_clause_len) {
+    return gpap_packed_shift(num_vars, max_clause_len);
 }
 
 /* ================================ TIER 1 — the high-level API ======================== */

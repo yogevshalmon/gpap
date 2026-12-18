@@ -19,16 +19,17 @@ from gpap.circuits.simulate import (_pin_and_target, _run_bench, _topo_gates,  #
                                     _popcount, sim_baseline)
 
 
-# Max fan-in of any AND in a miter tree: 64 keeps the Tseitin clause inside the packed 8|24
-# envelope's 255-literal cap with room for the pin/unit clauses.
+# Max fan-in of any AND in a miter tree: 64 keeps the Tseitin clause under 255 literals with
+# room for the pin/unit clauses, as at the paper's tag, so the rivals' input does not change
+# with the engine (docs/findings/RIVAL_FAIRNESS_FINDINGS.md §17j).
 _MITER_FANIN = 64
 
 
 def and_tree(lines, terms, prefix, fanin=_MITER_FANIN):
     """Reduce a wide AND to a tree of bounded fan-in, appending the intermediate gates to `lines`.
-    One AND over k inputs Tseitin-encodes to a (k+1)-literal clause and the envelope caps clause
-    length at 255, so a many-output miter would be refused outright. Shared by both miter
-    builders; both call sites re-verify p_miter == p_accept."""
+    One AND over k inputs Tseitin-encodes to a (k+1)-literal clause, which the tree keeps under
+    255 literals (see _MITER_FANIN). Shared by both miter builders; both call sites re-verify
+    p_miter == p_accept."""
     idx = 0
     while len(terms) > fanin:
         nxt = []
@@ -86,7 +87,7 @@ def write_unrolled_miter(bench_path, out_path, T, seed, pin_outputs=None,
         else:
             lines.append(f"MITN_{o} = NOT({nm})")
             terms.append(f"MITN_{o}")
-    # WIDE AND -> a bounded fan-in tree, a clause past 255 literals being refused by the envelope.
+    # WIDE AND -> a bounded fan-in tree (and_tree).
     terms = and_tree(lines, terms, "MITAND")
     lines.append(f"MITER = {'AND(' + ', '.join(terms) + ')' if len(terms) > 1 else f'BUFF({terms[0]})'}")
     # A second (unconstrained) output so DEMOTIC's generated forward returns a TUPLE: with one

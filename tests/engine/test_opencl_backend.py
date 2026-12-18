@@ -59,10 +59,10 @@ def _formulas(seed, n, nv_max=26):
 
 @opencl
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_fixpoint_matches_the_reference(shift, mode):
     """Conflict flags, assignments and per-clause counts of the OpenCL fixpoint kernels equal the
-    pure-Python propagation, on both packed splits and both propagate kernels.
+    pure-Python propagation, on two int32 splits and the int64 word, with both propagate kernels.
 
     The counts are recomputed from the reference assignment (a literal survives unless its
     negation is assigned), so a wrong packed-word update shows even where it forces nothing."""
@@ -95,7 +95,7 @@ def test_fixpoint_matches_the_reference(shift, mode):
 
 @opencl
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_a_clean_launch_restores_the_baseline(shift, mode):
     """After a CLEAN launch every packed row equals the baseline, conflicted rows included; the
     conflict flags equal the reference's and a plain launch's; the surviving rows' implication
@@ -230,12 +230,14 @@ def test_wave_and_scalar_reach_the_same_fixpoint():
 
 
 @opencl
-def test_selections_and_readouts_match_a_host_recount():
+@pytest.mark.parametrize("shift", [0, 32])
+def test_selections_and_readouts_match_a_host_recount(shift):
     """The support kernels (completion mask, flag count, bit gathers, soundness check, counter
-    accumulation) equal the same quantities recomputed on the host from the row state."""
+    accumulation) equal the same quantities recomputed on the host from the row state, on the
+    formula's own split and on the int64 word, whose soundness check is built apart."""
     exercised = {"complete": 0, "unsound": 0, "implied": 0}
     for rng, nv, clauses, f in _formulas(11, 12, nv_max=14):
-        eng = _engine("opencl", f)
+        eng = _engine("opencl", f, force_shift=shift)
         K = 40
         # Wide assumption sets, so some rows end fully assigned and some conflict.
         sets = random_assumptions(rng, nv, K, wmin=nv // 2, wmax=nv)
@@ -326,7 +328,7 @@ def test_a_batch_past_65535_rows_is_whole(mode):
 # ---------------------------------------------------------------- against the CUDA backend
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 @pytest.mark.gpu
 @opencl
 def test_both_backends_agree_row_for_row(shift, mode):
@@ -357,7 +359,7 @@ def test_both_backends_agree_row_for_row(shift, mode):
     assert compared > 200, f"only {compared} surviving rows compared"
 
 
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 @pytest.mark.parametrize("name", ["s386-c5", "b03-c5"])
 @pytest.mark.gpu
 @opencl
@@ -470,7 +472,7 @@ def test_mining_circuits_is_backend_invariant(circuit_cnfs, name):
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 @pytest.mark.gpu
 @opencl
 def test_vivify_agrees_across_backends(circuit_cnfs, shift, mode):
@@ -582,6 +584,24 @@ _WRITTEN_OUT = r"^__kernel (GPAP_WAVE_GROUP\s+)?void (gpap_\w+)\("
 #: A macro that defines kernels, `GPAP_QUEUE_KERNEL(NAME, SHIFT, STOP)` and the like: group 1 its
 #: name, group 2 its continued lines.
 _KERNEL_MACRO = r"^#define (GPAP_\w+_KERNEL)\(NAME, SHIFT(?:, STOP)?\)((?:.*\\\n)+.*)$"
+#: One row of kSpecs: group 1 its key, 2 its launch shape, 3 its row marks, 4 the program that
+#: defines it (Spec::word; none written is W32).
+_SPEC_ROW = (r'\{"([a-z0-9_.]+)",\s*(\w+),\s*\w+,\s*(k\w+Rows)(?:,\s*(?:true|false))?'
+             r'(?:,\s*(W\w+))?\}')
+
+
+def _bcp_cl(tags=("p32", "p64")) -> str:
+    """bcp.cl with its kernel names written out. A kernel that reads a packed word is named
+    through GPAP_KEY / GPAP_KEY0 with its program's tag: p32 as the file is compiled, p64 under
+    GPAP_WORD64 (bcp.cl, "the packed word"). The text comes back once per tag, so the checks
+    below see every kernel either program defines."""
+    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+
+    def named(tag: str) -> str:
+        text = re.sub(r"GPAP_KEY\((\w+), (\w+)\)", rf"gpap_\1_{tag}\2", src)
+        return re.sub(r"GPAP_KEY0\((\w+)\)", rf"gpap_\1_{tag}", text)
+    return "\n".join(named(tag) for tag in tags)
+
 
 def test_the_kernel_list_matches_bcp_cl():
     """Every kernel key the launch rules list is defined in bcp.cl under the name they derive
@@ -592,10 +612,49 @@ def test_the_kernel_list_matches_bcp_cl():
     keys = re.findall(r'\{"([a-z0-9_.]+)",\s*(?:ROWS|GRID|GROUP|LANES)', table)
     assert len(keys) == len(set(keys)) >= 17, keys
 
-    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    src = _bcp_cl()
     defined = set(m.group(2) for m in re.finditer(_WRITTEN_OUT, src, re.M))
     defined |= set(re.findall(r"^GPAP_\w+_KERNEL\((gpap_\w+),", src, re.M))
     assert {"gpap_" + k.replace(".", "_") for k in keys} == defined
+
+
+def test_the_kernel_list_names_the_program_that_defines_each_kernel():
+    """bcp.cl is compiled once per packed word, and a plug looks a kernel up in the program its
+    list names (Spec::word): the int32 program for a .p32 key and for every kernel that reads
+    no word, the int64 one for a .p64 key, and for its WAVE kernels only where the device has
+    64-bit atomics. So the list must mark exactly the kernels bcp.cl puts under each guard: a
+    .p64 key marked W32 would be looked up in a program that does not define it, and an int64
+    WAVE kernel not marked W64_ATOMIC would be promised on a device that cannot compile it.
+    No device needed."""
+    rules = open(LAUNCH_RULES).read()
+    start = rules.index("kSpecs[] = {")
+    rows = {m.group(1): (m.group(2), m.group(4) or "W32")
+            for m in re.finditer(_SPEC_ROW, rules[start:rules.index("};", start)])}
+    assert len(rows) == 60, sorted(rows)
+    wide = _bcp_cl(tags=("p64",))
+    # the kernels bcp.cl defines only where its word has an atomic (GPAP_WAVE_WORD)
+    atomic = set()
+    for block in re.findall(r"^#ifdef GPAP_WAVE_WORD\n((?:GPAP_\w+_KERNEL\(.*\n)+)#endif", wide,
+                            re.M):
+        atomic |= set(re.findall(r"^GPAP_\w+_KERNEL\((gpap_\w+),", block, re.M))
+    assert len(atomic) == 12, sorted(atomic)
+    for key, (shape, word) in rows.items():
+        fn = "gpap_" + key.replace(".", "_")
+        if ".p64" not in key:
+            assert word == "W32", key
+        elif fn in atomic:
+            assert (shape, word) == ("LANES", "W64_ATOMIC"), key
+        else:
+            assert word == "W64", key
+    # and the kernels that read no word are compiled into the int32 program alone
+    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    for fn in ("gpap_bcast_rows", "gpap_fill_i8", "gpap_complete_mask", "gpap_var_bits",
+               "gpap_unpack_rows", "gpap_sum_i8_to", "gpap_sum_i32_acc", "gpap_clock"):
+        before = src[:src.index(f"void {fn}(")]
+        opened = [m.group(0) for m in re.finditer(r"^#(?:ifndef GPAP_WORD64|if defined\("
+                                                  r"GPAP_HAS_CLOCK\) && !defined\(GPAP_WORD64\)|"
+                                                  r"endif /\* GPAP_WORD64 \*/)", before, re.M)]
+        assert opened and not opened[-1].startswith("#endif"), fn
 
 
 def _row_marks_in_the_plug(plug: str) -> dict:
@@ -605,9 +664,7 @@ def _row_marks_in_the_plug(plug: str) -> dict:
               for m in re.finditer(r"constexpr uint32_t (k\w+Rows) = (?:rows_at\(\{([\d, ]+)\}\)|0);",
                                    plug)}
     table = plug[plug.index("kSpecs[] = {"):plug.index("constexpr size_t kGroup")]
-    return {m.group(1): consts[m.group(2)]
-            for m in re.finditer(r'\{"([a-z0-9_.]+)",\s*\w+,\s*\w+,\s*(k\w+Rows)(?:,\s*true)?\}',
-                                 table)}
+    return {m.group(1): consts[m.group(3)] for m in re.finditer(_SPEC_ROW, table)}
 
 
 def _row_params_in_bcp_cl(src: str) -> dict:
@@ -676,7 +733,7 @@ def test_the_plugs_row_marks_match_bcp_cls_row_parameters():
     j-th one's rows per piece from the slot the plug fills for it, and every kernel that indexes
     rows declares at least one. No device needed."""
     plug = open(LAUNCH_RULES).read()   # the plug runs by these rules (opencl_launch.hpp)
-    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    src = _bcp_cl()
     marks = _row_marks_in_the_plug(plug)
     declared = _row_params_in_bcp_cl(src)
     assert len(marks) >= 21, marks
@@ -702,7 +759,7 @@ def test_the_plugs_row_slots_and_piece_bounds_match_bcp_cl():
     block. And every kernel the plug lists has its mark read by the check above: an entry whose
     mark is not one of the named masks would slip past it."""
     plug = open(LAUNCH_RULES).read()   # the plug runs by these rules (opencl_launch.hpp)
-    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    src = _bcp_cl()
     num = lambda pattern, text: int(re.search(pattern, text).group(1))  # noqa: E731
     row_slots = num(r"constexpr int kRowSlots = (\d+);", plug)
     assert row_slots == (num(r"#define GPAP_PRM_ARG (\d+)", src)
@@ -747,7 +804,7 @@ def test_the_plug_launches_the_group_sizes_bcp_cl_is_written_for():
     a group a row (LANES) declare the group size (reqd_work_group_size), so a host that launches
     them otherwise is refused."""
     plug = open(LAUNCH_RULES).read()   # the plug runs by these rules (opencl_launch.hpp)
-    src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
+    src = _bcp_cl()
     sizes = _launch_sizes(plug, src)
     assert sizes["plug_wave"] == sizes["cl_wave"]
     assert sizes["plug_reduce"] == sizes["cl_reduce"]
@@ -835,3 +892,130 @@ def test_pocl_has_no_clock_and_keeps_the_50_ms_rule():
     assert probe.get("conflicts") == [[1]] and probe["stats"] == [2, 5], probe
     assert "GPAP_QUEUE_CLOCK=1" in probe["required"], probe
 
+
+
+# ---------------------------------------------------------------- the int64 word without atomics
+
+_WORD64_CALLS = r"""
+import json, random
+import numpy as np
+from gpap.engine import _core
+from tests.support import decision_matrix, random_assumptions, random_cnf
+out = {k: [] for k in ("mode", "apply", "checks", "probes", "vivify", "queued", "refused",
+                       "scalar_checks", "scalar_probes", "scalar_queued", "walk", "prefix",
+                       "unsound", "fixpoint")}
+rng = random.Random(125)
+try:
+    for nv, nc in ((14, 40), (20, 70), (26, 90), (400, 2400)):   # the last past WAVE's 2,048
+        clauses = random_cnf(rng, nv, nc, kmin=2, kmax=4)
+        f = _core.Formula.from_clauses(nv, clauses)
+        eng = _core.Engine(f, force_shift=32)                     # the core picks the kernel
+        sets = random_assumptions(rng, nv, 32, wmin=1, wmax=4)
+        eng.reset(len(sets))
+        out["mode"].append(eng.mode)
+        eng.apply(decision_matrix(sets))
+        c = eng.flags()[1]
+        asg = eng.rows_assignment(np.arange(len(sets), dtype=np.int32))
+        out["apply"].append([c.astype(int).tolist(),
+                             [None if bad else a.tolist() for a, bad in zip(asg, c)]])
+        lits = np.array([x for s in sets for x in s], np.int32)
+        off = np.cumsum([0] + [len(s) for s in sets]).astype(np.int64)
+        c, p, _, _ = eng.check_sets(lits, off, chunk=8)           # more sets than rows: queued
+        out["checks"].append([c.astype(int).tolist(), np.where(c, -1, p).tolist()])
+        queued = [eng.queue_mode()]
+        with eng.probe_combinations(None, 1, batch=8) as s:
+            out["probes"].append(sorted(s.conflicts().reshape(-1).tolist()))
+        out["queued"].append(queued + [eng.queue_mode()])
+        long = [cl for cl in clauses if len(cl) >= 3]
+        vl = np.array([x for cl in long for x in cl], np.int32)
+        vo = np.cumsum([0] + [len(cl) for cl in long]).astype(np.int64)
+        scalar = _core.Engine(f, force_shift=32, mode="scalar")
+        out["clock_hz"] = scalar.clock_hz
+        out["vivify"].append(scalar.vivify(vl, vo)[0].astype(int).tolist())
+        # Pinned, the queue runs its scalar kernel: every queued build of the word.
+        c, p, _, _ = scalar.check_sets(lits, off, chunk=8)
+        out["scalar_checks"].append([c.astype(int).tolist(), np.where(c, -1, p).tolist()])
+        with scalar.probe_combinations(None, 1, batch=8) as s:
+            out["scalar_probes"].append(sorted(s.conflicts().reshape(-1).tolist()))
+        out["scalar_queued"].append(scalar.queue_mode())
+        out["walk"].append(scalar.vivify(vl, vo, window=1)[0].astype(int).tolist())
+        out["prefix"].append(scalar.vivify(vl, vo, prefix=True)[0].astype(int).tolist())
+        scalar.reset(len(sets))
+        scalar.apply(decision_matrix(sets))
+        scalar.selection_set(0, list(range(len(sets))))
+        out["unsound"].append(scalar.check_sound(0))
+        with scalar.probe_fixpoint(batch=8) as s:           # its probe kernel, and the rebase
+            out["fixpoint"].append(sorted(s.conflicts().reshape(-1).tolist()))
+        def wave():
+            w = _core.Engine(f, force_shift=32, mode="wave")
+            w.reset(len(sets))
+            w.apply(decision_matrix(sets))
+        for call in (wave, lambda: eng.vivify(vl, vo)):
+            try:
+                call()
+                out["refused"].append("")
+            except _core.GpapError as err:
+                out["refused"].append(str(err))
+except _core.GpapError as err:
+    out = {"engine": str(err)}
+print(json.dumps(out))
+"""
+
+
+def _word64_calls(**env) -> dict:
+    """`_WORD64_CALLS` in a process of its own on the OpenCL backend: the plug reads
+    $GPAP_OPENCL_INT64_ATOMICS once, when it lists its devices."""
+    import json
+    import subprocess
+    import sys
+    if os.environ.get("OCLGRIND_LOG"):
+        pytest.skip("a child process under Oclgrind would erase the parent's report")
+    base = dict(os.environ, GPAP_BACKEND="opencl", PYTHONPATH=str(REPO_ROOT))
+    for switch in ("GPAP_KERNEL", "GPAP_QUEUE", "GPAP_CLEAN", "GPAP_SHIFT", "GPAP_MEM_LIMIT",
+                   "GPAP_OPENCL_MAX_BUFFER", "GPAP_OPENCL_INT64_ATOMICS", "GPAP_QUEUE_CLOCK",
+                   "GPAP_QUEUE_WATCHDOG", "GPAP_QUEUE_SLICE"):
+        base.pop(switch, None)
+    p = subprocess.run([sys.executable, "-c", _WORD64_CALLS], cwd=REPO_ROOT,
+                       env={**base, **env}, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stderr[-2000:]
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+@opencl
+def test_the_int64_word_without_64_bit_atomics_answers_alike():
+    """$GPAP_OPENCL_INT64_ATOMICS=0 builds the int64 word's program as a device without
+    cl_khr_int64_base_atomics has it, which no device the suite runs on lacks: only the scalar
+    kernels. Each of them then gives the answers of the program with the atomics: propagation,
+    checks and probes in chunks (the queue having no WAVE kernel for them, the core dispatches
+    scalar where it would pick WAVE), and with the scalar kernel pinned the queued check, probe
+    sweep, the three vivify rules, the soundness check and the fixpoint's probes and folds, and
+    on a device with a clock their builds that stop (one set a launch). A pinned WAVE kernel and
+    a vivify left to the queue's choice are refused, by name and with the pin to use. 1 keeps
+    the atomics, as the switch unset does, and any other value refuses the device. Fails if that
+    program does not compile, lacks a kernel, or answers otherwise."""
+    have = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="1")
+    assert "engine" not in have, have["engine"]
+    if "cl_khr_int64_base_atomics" in have["refused"][0]:
+        pytest.skip("the device has no 64-bit atomics: both programs would be the one tested")
+    assert have["mode"] == ["scalar"] * 3 + ["wave"], have["mode"]
+    assert have["queued"] == [["wave", "wave"]] * 4 and not any(have["refused"]), have
+    lack = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="0")
+    assert "engine" not in lack, lack["engine"]
+    answers = ("apply", "checks", "probes", "vivify", "scalar_checks", "scalar_probes", "walk",
+               "prefix", "unsound", "fixpoint")
+    for calls in answers:
+        assert lack[calls] == have[calls], calls
+    assert lack["mode"] == ["scalar"] * 4 and lack["queued"] == [[None, None]] * 4, lack
+    assert lack["scalar_queued"] == have["scalar_queued"] == ["scalar"] * 4
+    assert any(have["fixpoint"]), "a fixpoint folds: the rebase runs"
+    if have["clock_hz"] > 0:                         # the builds that stop, one set a launch
+        stop = dict(GPAP_QUEUE_CLOCK="1", GPAP_QUEUE_WATCHDOG="1", GPAP_QUEUE_SLICE="0")
+        have_stop = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="1", **stop)
+        lack_stop = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="0", **stop)
+        for calls in answers:
+            assert lack_stop[calls] == have_stop[calls] == have[calls], calls
+    wave, vivify = lack["refused"][0::2], lack["refused"][1::2]
+    assert all("cl_khr_int64_base_atomics" in w and "GPAP_KERNEL=scalar" in w for w in wave), wave
+    assert all("GPAP_KERNEL=scalar" in v for v in vivify), vivify
+    bad = _word64_calls(GPAP_OPENCL_INT64_ATOMICS="no")
+    assert "GPAP_OPENCL_INT64_ATOMICS" in bad.get("engine", ""), bad

@@ -37,6 +37,19 @@ def _promised(c, p, a=None) -> list:
 # in the trail. Under this limit a piece holds six packed rows and fifteen trail rows, so a batch
 # of 91 spans sixteen packed pieces, the last of one row, and every other buffer stays under it.
 LIMIT = 16 << 10
+# The same for the int64 packed word (shift 32), whose row is twice as wide: a limit that again
+# holds six packed rows of the first formula, and an odd number of trail rows (31), which the
+# vivify test needs of both.
+LIMIT_WIDE = 34_000
+
+
+def _limit(shift: int) -> int:
+    return LIMIT_WIDE if shift == 32 else LIMIT
+
+
+def _word(shift: int) -> int:
+    """Bytes of one packed word."""
+    return 8 if shift == 32 else 4
 
 
 def _main_workload(mode: str, shift: int) -> dict:
@@ -53,7 +66,8 @@ def _main_workload(mode: str, shift: int) -> dict:
     clauses = random_cnf(rng, nv, 900, kmin=2, kmax=5)
     f = _core.Formula.from_clauses(nv, clauses)
     e = _core.Engine(f, mode=mode, force_shift=shift)
-    out = {"num_long": e.num_long, "rows_per_buffer": LIMIT // (4 * e.num_long)}
+    out = {"num_long": e.num_long,
+           "rows_per_buffer": _limit(shift) // (_word(shift) * e.num_long)}
 
     # A batch sized by the engine, then one pinned: apply, then every readout of every row.
     out["auto_batch"] = e.check_chunk_size(1 << 20, 4)
@@ -249,7 +263,7 @@ def _fixpoint_workload(mode: str, shift: int) -> dict:
                    "folds": int(fx.folds), "passes": int(fx.passes), "marked": int(fx.marked)}
         got["queued"] = e.queue_stats()[0]
         got["rows"] = e.K
-        got["rows_per_buffer"] = LIMIT // (4 * e.num_long)
+        got["rows_per_buffer"] = _limit(shift) // (_word(shift) * e.num_long)
         got["root"] = e.flushed_assignment().astype(int).tolist()
         got["packed"] = e.packed_rows(np.arange(e.K, dtype=np.int32)).tolist()
         got["assignment"] = e.rows_assignment(np.arange(e.K, dtype=np.int32)).astype(int).tolist()
@@ -291,8 +305,8 @@ def _vivify_workload(mode: str, shift: int) -> dict:
                 clauses.append([-x for x in s])
     lits = np.array([x for c in clauses for x in c], np.int32)
     off = np.cumsum([0] + [len(c) for c in clauses]).astype(np.int64)
-    out = {"packed_rows": LIMIT // (4 * e.num_long),
-           "trail_rows": LIMIT // (4 * _core.trail_cap(nv))}
+    out = {"packed_rows": _limit(shift) // (_word(shift) * e.num_long),
+           "trail_rows": _limit(shift) // (4 * _core.trail_cap(nv))}
     for rule, kw in (("walk", dict(window=1)), ("window", dict(window=8)),
                      ("prefix", dict(prefix=True))):
         keep, _ = e.vivify(lits, off, **kw)
@@ -302,8 +316,8 @@ def _vivify_workload(mode: str, shift: int) -> dict:
     return out
 
 
-def _child(args: list, limit: "int | str | None", tmp_path,
-           name: str) -> subprocess.CompletedProcess:
+def _child(args: list, limit: "int | str | None", tmp_path, name: str,
+           extra: "dict | None" = None) -> subprocess.CompletedProcess:
     """Run `args` in a process of its own on the OpenCL backend, under `limit` if given, with
     none of the switches that pick a path (the kernel, the queue, CLEAN mode, a memory limit) and
     full queued launches whatever the device says of its watchdog, so both sides of a comparison
@@ -313,11 +327,13 @@ def _child(args: list, limit: "int | str | None", tmp_path,
     it found, and its own findings with the next child's."""
     env = dict(os.environ, GPAP_BACKEND="opencl", PYTHONPATH=str(REPO_ROOT),
                GPAP_QUEUE_WATCHDOG="0")
-    for switch in ("GPAP_KERNEL", "GPAP_QUEUE", "GPAP_CLEAN", "GPAP_MEM_LIMIT",
-                   "GPAP_OPENCL_MAX_BUFFER"):
+    for switch in ("GPAP_KERNEL", "GPAP_QUEUE", "GPAP_CLEAN", "GPAP_MEM_LIMIT", "GPAP_SHIFT",
+                   "GPAP_OPENCL_MAX_BUFFER", "GPAP_OPENCL_INT64_ATOMICS", "GPAP_QUEUE_CLOCK",
+                   "GPAP_QUEUE_SLICE"):
         env.pop(switch, None)
     if limit:
         env["GPAP_OPENCL_MAX_BUFFER"] = str(limit)
+    env.update(extra or {})
     report = None
     if env.get("OCLGRIND_LOG"):
         report = tmp_path / f"oclgrind-{name}.log"
@@ -331,15 +347,17 @@ def _child(args: list, limit: "int | str | None", tmp_path,
     return p
 
 
-def _run(workload: str, mode: str, shift: int, limit: "int | None", tmp_path) -> dict:
-    name = f"{workload}-{mode}-{shift}-{limit or 0}"
-    p = _child([__file__, workload, mode, str(shift)], limit, tmp_path, name)
+def _run(workload: str, mode: str, shift: int, limit: "int | None", tmp_path,
+         extra: "dict | None" = None) -> dict:
+    tag = "-".join(f"{k}={v}" for k, v in sorted((extra or {}).items()))
+    name = f"{workload}-{mode}-{shift}-{limit or 0}{'-' + tag if tag else ''}"
+    p = _child([__file__, workload, mode, str(shift)], limit, tmp_path, name, extra)
     assert p.returncode == 0, p.stderr[-3000:]
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_row_buffers_in_pieces_answer_as_one_buffer(mode, shift, tmp_path):
     """Under a limit that holds a few rows a buffer, every call answers as it does in one
     buffer: flags, implied counts, assignments (a check's where its set did not conflict, all
@@ -349,7 +367,7 @@ def test_row_buffers_in_pieces_answer_as_one_buffer(mode, shift, tmp_path):
     which run on the queue under the limit, and the baseline after units are folded in and
     clauses added, which copy row 0 out of the pieces. And the batch really spans pieces: the
     engine's own batch, and the pinned one, hold more rows than one buffer does."""
-    split = _run("main", mode, shift, LIMIT, tmp_path)
+    split = _run("main", mode, shift, _limit(shift), tmp_path)
     whole = _run("main", mode, shift, None, tmp_path)
     assert split["rows_per_buffer"] >= 2 and 91 % split["rows_per_buffer"] != 0
     assert split["auto_batch"] > split["rows_per_buffer"], split["auto_batch"]
@@ -422,7 +440,8 @@ def test_wide_probes_and_checks_answer_as_one_buffer(mode, tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-def test_the_fixpoints_folds_move_rows_in_pieces_as_in_one_buffer(mode, tmp_path):
+@pytest.mark.parametrize("shift", [16, 32])
+def test_the_fixpoints_folds_move_rows_in_pieces_as_in_one_buffer(mode, shift, tmp_path):
     """The fixpoint folds on the queue's rows (QueuedCall::fold): row 0 propagates the units and
     is copied out as the new baseline, and the rebase kernel moves every row to it from row 0 of
     the trail, three row buffers a launch, as the probe kernel probes and marks on them. Under
@@ -431,9 +450,10 @@ def test_the_fixpoints_folds_move_rows_in_pieces_as_in_one_buffer(mode, tmp_path
     buffer, on a chain of folds and on a fold that takes the rebase's streaming branch, and
     every row ends at the new baseline: its packed words row 0's, its assignment the root.
     Which probes a mark answers is a race, so of the marks only that both runs mark is
-    checked."""
-    split = _run("fixpoint", mode, 16, LIMIT, tmp_path)
-    whole = _run("fixpoint", mode, 16, None, tmp_path)
+    checked. On an int32 split and on the int64 word, whose probe and rebase kernels are
+    built apart."""
+    split = _run("fixpoint", mode, shift, _limit(shift), tmp_path)
+    whole = _run("fixpoint", mode, shift, None, tmp_path)
     for which in ("chain", "deep"):
         s, w = split[which], whole[which]
         assert s["queued"] > 0 and s["folds"] >= 1, (which, s["queued"], s["folds"])
@@ -447,14 +467,14 @@ def test_the_fixpoints_folds_move_rows_in_pieces_as_in_one_buffer(mode, tmp_path
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_vivify_keeps_in_pieces_what_it_keeps_in_one_buffer(mode, shift, tmp_path):
     """gpap_vivify on the queue's rows in pieces keeps the literals it keeps in one buffer, under
     the walk, the windowed walk and the prefix rule. The rows span more than three pieces of
     packed words and two of trail, and a piece holds an odd number of rows of each, so some of
     the windowed walk's programs have their work row and their base row in two pieces: each
     row of the pair must be found through its own piece (bcp.cl, gpap_row)."""
-    split = _run("vivify", mode, shift, LIMIT, tmp_path)
+    split = _run("vivify", mode, shift, _limit(shift), tmp_path)
     whole = _run("vivify", mode, shift, None, tmp_path)
     packed, trail = split["packed_rows"], split["trail_rows"]
     assert packed % 2 == 1 and trail % 2 == 1, (packed, trail)
@@ -465,6 +485,81 @@ def test_vivify_keeps_in_pieces_what_it_keeps_in_one_buffer(mode, shift, tmp_pat
         assert split[rule] == whole[rule], rule
         assert 0 < whole[rule].count(0) < len(whole[rule]), rule
     assert whole["walk"] == whole["window"]
+
+
+# Queued launches that stop themselves, each after one set (a watchdog's slice of 0), the next
+# resuming it: these run the builds that stop, which only a launch with a deadline or a slice
+# reaches. They need a device clock (NVIDIA's; PoCL's CPU device has none gpap uses).
+STOP = {"GPAP_QUEUE_CLOCK": "1", "GPAP_QUEUE_WATCHDOG": "1", "GPAP_QUEUE_SLICE": "0"}
+NO_ATOMICS = {"GPAP_OPENCL_INT64_ATOMICS": "0"}
+
+
+def _has_clock(tmp_path) -> bool:
+    code = ("from gpap.engine import _core\n"
+            "print(_core.Engine(_core.Formula.from_clauses(2, [[1, 2]])).clock_hz)\n")
+    p = _child(["-c", code], None, tmp_path, "clock")
+    assert p.returncode == 0, p.stderr[-2000:]
+    return float(p.stdout.strip().splitlines()[-1]) > 0
+
+
+def _assert_same_answers(workload: str, split: dict, whole: dict) -> None:
+    """What each workload's test compares, without the path, which differs with the batch: in
+    one buffer the check's batch holds every set and runs in chunks, under the limit on the
+    queue."""
+    if workload == "queue":
+        assert split["check"] == whole["check"]
+    elif workload == "fixpoint":
+        for which in ("chain", "deep"):
+            for key in whole[which]:
+                if key not in ("queued", "marked"):
+                    assert split[which][key] == whole[which][key], (which, key)
+    elif workload == "vivify":
+        for rule in ("walk", "window", "prefix"):
+            assert split[rule] == whole[rule], rule
+            assert split[rule + "_kernel"] == whole[rule + "_kernel"], rule
+    else:
+        for key in whole:
+            if key not in ("auto_batch", "check_queued_launches", "probe2_launches"):
+                assert split[key] == whole[key], key
+
+
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+@pytest.mark.parametrize("shift", [16, 32])
+def test_the_builds_that_stop_answer_in_pieces_as_in_one_buffer(mode, shift, tmp_path):
+    """Queued launches that stop themselves, one set a launch, run the builds that stop: the
+    check's queue kernel, the fixpoint's probe kernel and the three vivify kernels. On rows in
+    pieces they answer as in one buffer, and both as the plain builds do, on an int32 split and
+    on the int64 word, each built apart. Skipped on a device without a clock, which has no such
+    builds."""
+    if not _has_clock(tmp_path):
+        pytest.skip("the device has no clock: no build that stops")
+    for workload in ("queue", "fixpoint", "vivify"):
+        split = _run(workload, mode, shift, _limit(shift), tmp_path, STOP)
+        whole = _run(workload, mode, shift, None, tmp_path, STOP)
+        plain = _run(workload, mode, shift, None, tmp_path)
+        _assert_same_answers(workload, split, whole)
+        _assert_same_answers(workload, whole, plain)
+        if workload == "queue":
+            assert split["queue_mode"] == mode, split["queue_mode"]
+            assert split["launches"][0] == split["launches"][1] > 1, "one set a launch"
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_the_int64_word_without_atomics_answers_in_pieces(stop, tmp_path):
+    """$GPAP_OPENCL_INT64_ATOMICS=0: the int64 program a device without 64-bit atomics runs,
+    built for row buffers in pieces, gives on rows in pieces the answers it gives in one buffer,
+    and both those of the program with the atomics, with the scalar kernels: every call of the
+    main workload, the fixpoint's folds and vivify's three rules, and with `stop` their builds
+    that stop (on a device with a clock)."""
+    if stop and not _has_clock(tmp_path):
+        pytest.skip("the device has no clock: no build that stops")
+    extra = dict(NO_ATOMICS, **(STOP if stop else {}))
+    for workload in ("main", "fixpoint", "vivify"):
+        split = _run(workload, "scalar", 32, _limit(32), tmp_path, extra)
+        whole = _run(workload, "scalar", 32, None, tmp_path, extra)
+        atomics = _run(workload, "scalar", 32, None, tmp_path)
+        _assert_same_answers(workload, split, whole)
+        _assert_same_answers(workload, whole, atomics)
 
 
 def test_a_buffer_past_the_limit_is_refused_as_memory_with_the_limit_named(tmp_path):

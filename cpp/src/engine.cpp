@@ -31,9 +31,19 @@ using gpap::set_error;
 namespace {
 
 constexpr size_t kReadoutSliceBytes = 256u << 20;   /* bound a (rows, 2N) readout transient */
+/* The bytes of the largest of the smallest slices any readout of rows at most 2N bytes takes
+ * (readout_floor_rows): 32 rows of 2N while they fit kReadoutSliceBytes, then that slice, then
+ * four rows of 2N. Every sizing sets it aside (exact_terms). */
+int64_t readout_reserve(int64_t num_vars) {
+    const int64_t n = std::max<int64_t>(num_vars, 0);
+    return std::min<int64_t>(64 * n, std::max<int64_t>((int64_t)kReadoutSliceBytes, 8 * n));
+}
 
-std::string fixpoint_key(const char *kernel, int32_t shift, int wave) {
-    return std::string(kernel) + ".s" + std::to_string(shift) + ".w" + std::to_string(wave);
+/* A kernel's key names its family, the packed word's layout (FormulaState::tag) and the
+ * propagate: fixpoint.p32.w1. Every kernel that reads a word takes the layout's shift as its
+ * last argument (bcp.py, _fields). */
+std::string fixpoint_key(const char *kernel, const gpap::FormulaState &F, int wave) {
+    return std::string(kernel) + "." + F.tag() + ".w" + std::to_string(wave);
 }
 
 /* The kernel choice for K rows: an explicit $GPAP_KERNEL pin first, else the dispatch rule.
@@ -45,9 +55,9 @@ gpap_mode resolve_mode(gpap_engine *e, int32_t K) {
 
 /* VSCAN is read only under `WAVE and not SOFT`, so the other pairs compile once at v0 — asking
  * for v1 there asks for an unshipped cubin. Mirrors build_kernels.vscan_is_read. */
-std::string traj_key(int32_t shift, int wave, int vscan, int soft) {
+std::string traj_key(const gpap::FormulaState &F, int wave, int vscan, int soft) {
     const int v = (wave && !soft) ? (vscan ? 1 : 0) : 0;
-    return "trajectory.s" + std::to_string(shift) + ".w" + std::to_string(wave) + ".v" +
+    return "trajectory." + F.tag() + ".w" + std::to_string(wave) + ".v" +
            std::to_string(v) + ".f" + std::to_string(soft);
 }
 
@@ -58,6 +68,11 @@ gpap_status accumulate(gpap_engine *e, DevBuf &src, DevBuf &acc, int32_t n) {
 
 gpap_status fill_flags(gpap_engine *e, DevBuf &flags, int32_t value, int32_t n) {
     return e->gpu->run("fill_i8", n, 1, {buf(flags), i32(value), i32(n)});
+}
+
+/* A row of the engine's state, by the one model (calibrate.cpp). */
+int64_t engine_row_bytes(const gpap_engine *e) {
+    return gpap_row_bytes(e->fs->num_long, e->fs->num_vars, e->fs->shift, e->trail_cap);
 }
 
 gpap_status broadcast_rows(gpap_engine *e, DevBuf &dst, DevBuf &src, int32_t n_cols, int32_t K) {
@@ -120,7 +135,7 @@ static gpap_status build_flush_cache(gpap_engine *e, const gpap_formula *f) {
      * row 0, and the baseline it leaves goes on the formula's holder. */
     gpap::FormulaState &F = *e->fs;
     GPAP_TRY(gpap_engine_reset(e, 1));
-    GPAP_TRY(broadcast_rows(e, e->packed, F.packed_init, F.num_long, 1));
+    GPAP_TRY(broadcast_rows(e, e->packed, F.packed_init, F.num_long * F.pw(), 1));
     GPAP_TRY(e->abits.zero());
     GPAP_TRY(fill_flags(e, e->active, F.has_empty_clause ? 0 : 1, 1));
     GPAP_TRY(fill_flags(e, e->conflict, F.has_empty_clause ? 1 : 0, 1));
@@ -130,8 +145,9 @@ static gpap_status build_flush_cache(gpap_engine *e, const gpap_formula *f) {
     }
     gpap::Gpu *g = e->gpu;
     if (F.num_long) {
-        GPAP_TRY(F.packed_flushed.reserve(F.mem, (size_t)F.num_long * sizeof(int32_t)));
-        GPAP_TRY(g->copy(F.packed_flushed.ptr, e->packed.ptr, (size_t)F.num_long * sizeof(int32_t)));
+        GPAP_TRY(F.packed_flushed.reserve(F.mem, (size_t)F.num_long * F.pw() * sizeof(int32_t)));
+        GPAP_TRY(g->copy(F.packed_flushed.ptr, e->packed.ptr,
+                         (size_t)F.num_long * F.pw() * sizeof(int32_t)));
     }
     GPAP_TRY(F.abits_flushed.reserve(F.mem, (size_t)F.nw * sizeof(int32_t)));
     GPAP_TRY(g->copy(F.abits_flushed.ptr, e->abits.ptr, (size_t)F.nw * sizeof(int32_t)));
@@ -195,22 +211,40 @@ static gpap_status engine_init(gpap_engine *e, const gpap_formula *f,
         e->dev->mem_source = m.source;
         e->dev->max_buffer = m.max_buffer;
 
-        if (f->shift == 0) {   /* formula shape fits no packed split (see gpap_packed_envelope) */
-            gpap_packed_envelope(f->num_vars, f->max_clause_len, nullptr);   /* sets the message */
-            st = GPAP_ERR_ENVELOPE;
-            break;
-        }
-        if (o.force_shift) {   /* pin a split (A/B testing); must still be non-overflowing */
-            const int32_t fs = o.force_shift;
-            const gpap::PackedSplit *sp = nullptr;
-            for (const auto &cand : gpap::kPackedSplits)
-                if (cand.shift == fs) sp = &cand;
-            if (!sp || 2ll * f->num_vars > sp->max_two_n || f->max_clause_len > sp->max_len) {
-                set_error("force_shift=%d does not fit this formula (2N=%lld, max len=%d)", fs,
-                          2ll * f->num_vars, f->max_clause_len);
-                st = GPAP_ERR_ENVELOPE;
+        /* The packed word's layout: the formula's own, or a pin that must still hold it. A
+         * pin is the option's, else $GPAP_SHIFT's: read in the core so it reaches every
+         * consumer, for an A/B. It can change speed and memory, never results. */
+        int32_t pin = o.force_shift;
+        if (const char *se = pin ? nullptr : std::getenv("GPAP_SHIFT"); se && *se) {
+            char *end = nullptr;
+            const long v = std::strtol(se, &end, 10);
+            if (*end || v < 1 || v > gpap::kWideShift) {
+                set_error("GPAP_SHIFT='%s' is not a packed layout: 1..30 pins an int32 split, "
+                          "%d the int64 word", se, gpap::kWideShift);
+                st = GPAP_ERR_ARG;
                 break;
             }
+            pin = (int32_t)v;
+        }
+        int32_t shift = 0;
+        st = gpap::packed_shift(f->num_vars, f->max_clause_len, pin, &shift);
+        if (st != GPAP_OK) break;
+        /* A plug may lack the int64 word's kernels (a host plug that compiles bcp.cl once, a
+         * device whose compiler refuses them): said here, by name, not at a launch. Asking is
+         * also what has the OpenCL plug compile them now, outside any call's deadline; a plug
+         * that has a reason for its "no" leaves it as the last error (Gpu::has_kernel). */
+        const std::string need = std::string("fixpoint.") + gpap::packed_tag(shift) + ".w0";
+        set_error("%s", "");
+        if (!e->gpu->has_kernel(need.c_str())) {
+            const std::string why = gpap::get_error();
+            set_error("the %s backend has no kernel for this formula's packed word (%s)%s%s%s",
+                      e->gpu->backend(), need.c_str(),
+                      gpap::packed_wide(shift) ? ": the formula needs the int64 word "
+                                                 "(gpap_packed_shift), which this device or plug "
+                                                 "does not compile" : "",
+                      why.empty() ? "" : ". ", why.c_str());
+            st = GPAP_ERR_KERNEL;
+            break;
         }
         /* AUTO is an input value only: reset(K) re-resolves `mode` before any launch. */
         e->auto_mode = (o.mode == GPAP_MODE_AUTO) ? 1 : 0;
@@ -239,8 +273,7 @@ static gpap_status engine_init(gpap_engine *e, const gpap_formula *f,
 
         /* The formula first, then the engine's counters and scratch, then the flush on the
          * engine's row 0: the order every engine has allocated in, so the batch is unchanged. */
-        st = gpap::formula_state_upload(e->dev, f, o.force_shift ? o.force_shift : f->shift,
-                                        /*with_init=*/true, &e->fs);
+        st = gpap::formula_state_upload(e->dev, f, shift, /*with_init=*/true, &e->fs);
         if (st != GPAP_OK) break;
         st = gpap::formula_state_keep_host(*e->fs, f);   /* for gpap_engine_add_clauses */
         if (st != GPAP_OK) break;
@@ -385,7 +418,7 @@ static gpap_status ensure_state(gpap_engine *e, int32_t K, bool fit = false, int
         if (fit && b.bytes > keep_rows * row_bytes) b.release();
         return b.reserve_rows(e->mem, (size_t)K, row_bytes);
     };
-    GPAP_TRY(rows(e->packed, (size_t)e->fs->num_long * sizeof(int32_t)));
+    GPAP_TRY(rows(e->packed, (size_t)e->fs->num_long * e->fs->pw() * sizeof(int32_t)));
     GPAP_TRY(size(e->abits, (size_t)e->fs->nw * sizeof(int32_t)));
     GPAP_TRY(size(e->active, 1));
     GPAP_TRY(size(e->conflict, 1));
@@ -491,7 +524,8 @@ gpap_status gpap::engine_reset_keeping(gpap_engine *e, int32_t K, int32_t keep) 
          * legacy behaviour (docs/findings/CLEAN_MODE_FINDINGS.md). */
         e->resets_lite++;
     } else {
-        GPAP_TRY(broadcast_rows(e, e->packed, e->fs->packed_flushed, e->fs->num_long, K));
+        GPAP_TRY(broadcast_rows(e, e->packed, e->fs->packed_flushed,
+                                e->fs->num_long * e->fs->pw(), K));
         if (K > e->packed_clean_rows) e->packed_clean_rows = K;
         e->resets_full++;
     }
@@ -530,7 +564,7 @@ extern "C" gpap_status gpap_engine_recache_flush(gpap_engine *e) {
     e->packed_clean_rows = 0;                       /* the baseline itself is moving */
     if (e->fs->num_long)
         GPAP_TRY(e->gpu->copy(e->fs->packed_flushed.ptr, e->packed.ptr,
-                              (size_t)e->fs->num_long * sizeof(int32_t)));
+                              (size_t)e->fs->num_long * e->fs->pw() * sizeof(int32_t)));
     GPAP_TRY(e->gpu->copy(e->fs->abits_flushed.ptr, e->abits.ptr, (size_t)e->fs->nw * sizeof(int32_t)));
     int8_t c0 = 0;
     GPAP_TRY(e->gpu->download(&c0, e->conflict.ptr, 0, 1));
@@ -699,7 +733,7 @@ static gpap_status apply_common(gpap_engine *e, gpap::GpuMem decisions, int32_t 
     const int32_t clean_rows_prev = e->packed_clean_rows;
     e->packed_clean_rows = 0;
 
-    const std::string key = fixpoint_key(clean ? "fixpoint_clean" : "fixpoint", e->fs->shift,
+    const std::string key = fixpoint_key(clean ? "fixpoint_clean" : "fixpoint", *e->fs,
                                          e->mode == GPAP_MODE_WAVE ? 1 : 0);
     const int32_t M = e->fs->num_long, NW = e->fs->nw, B = L, cap = e->trail_cap;
     if (clean)        /* init_ptr (packed_flushed) is what the tail restores */
@@ -707,13 +741,14 @@ static gpap_status apply_common(gpap_engine *e, gpap::GpuMem decisions, int32_t 
                              {buf(e->packed), buf(e->abits), buf(e->active), buf(e->conflict),
                               buf(decisions), buf(e->fs->occ_off), buf(e->fs->occ_mid), buf(e->fs->occ_cls),
                               buf(e->fs->packed_flushed), buf(e->trail), buf(e->nprops), buf(e->nops),
-                              buf(e->ndecs), i32(M), i32(NW), i32(B), i32(cap)}));
+                              buf(e->ndecs), i32(M), i32(NW), i32(B), i32(cap),
+                              i32(e->fs->shift)}));
     else
         GPAP_TRY(e->gpu->run(key.c_str(), e->K, 1,
                              {buf(e->packed), buf(e->abits), buf(e->active), buf(e->conflict),
                               buf(decisions), buf(e->fs->occ_off), buf(e->fs->occ_mid), buf(e->fs->occ_cls),
                               buf(e->trail), buf(e->nprops), buf(e->nops), buf(e->ndecs), i32(M),
-                              i32(NW), i32(B), i32(cap)}));
+                              i32(NW), i32(B), i32(cap), i32(e->fs->shift)}));
     e->launches++;
     /* Record what the launch did BEFORE anything that can fail: the accumulate() calls below can
      * return GPAP_ERR_CUDA (a deferred async fault), and an unrecorded divergence would leave the
@@ -792,7 +827,7 @@ static gpap_status trajectory_common(gpap_engine *e, gpap::GpuMem order, int32_t
     e->packed_clean_rows = 0;       /* a trajectory dirties without a restorable record */
     e->abits_diverged = 0;          /* ...but it leaves packed and abits CONSISTENT */
 
-    const std::string key = traj_key(e->fs->shift, e->mode == GPAP_MODE_WAVE ? 1 : 0,
+    const std::string key = traj_key(*e->fs, e->mode == GPAP_MODE_WAVE ? 1 : 0,
                                      e->vscan ? 1 : 0, soft ? 1 : 0);
     const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap, max_rounds = 1 << 30;
     GPAP_TRY(e->gpu->run(key.c_str(), e->K, 1,
@@ -800,7 +835,7 @@ static gpap_status trajectory_common(gpap_engine *e, gpap::GpuMem order, int32_t
                           buf(order), buf(e->fs->occ_off), buf(e->fs->occ_mid), buf(e->fs->occ_cls),
                           buf(e->trail), buf(e->nrounds), buf(e->nops), buf(e->nprops),
                           buf(e->ndecs), i32(M), i32(NW), i32(P), i32(n_support), i32(B), i32(cap),
-                          i32(max_rounds), i64(seed)}));
+                          i32(max_rounds), i64(seed), i32(e->fs->shift)}));
     e->launches++;
     /* Invalidated BEFORE the fallible accumulates: a surviving selection describes the past. */
     for (int i = 0; i < GPAP_SLOTS; ++i) e->slots[i].rows_valid = false;
@@ -855,13 +890,13 @@ namespace {
  * `stop` for a launch whose header holds a deadline, which reads the clock before each claim,
  * and the plain one for a launch with none, whose claim loop is the one it had before the
  * stop (issue 99). */
-std::string queue_key(int32_t shift, int wave, bool stop) {
-    return (stop ? "queue_stop.s" : "queue.s") + std::to_string(shift) + ".w" +
+std::string queue_key(const gpap::FormulaState &F, int wave, bool stop) {
+    return (stop ? "queue_stop." : "queue.") + F.tag() + ".w" +
            std::to_string(wave);
 }
 
-std::string probe_key(int32_t shift, int wave, bool stop) {
-    return (stop ? "probe_stop.s" : "probe.s") + std::to_string(shift) + ".w" +
+std::string probe_key(const gpap::FormulaState &F, int wave, bool stop) {
+    return (stop ? "probe_stop." : "probe.") + F.tag() + ".w" +
            std::to_string(wave);
 }
 
@@ -874,8 +909,8 @@ double host_seconds() {
 
 /* The vivify kernels (bcp.py), each in the queue kernel's two builds: `family` is "vivify" (the
  * walk), "vivify_win" (a window's shared base) or "vivify_prefix" (the prefix rule). */
-std::string vivify_key(const char *family, int32_t shift, int wave, bool stop) {
-    return std::string(family) + (stop ? "_stop.s" : ".s") + std::to_string(shift) + ".w" +
+std::string vivify_key(const char *family, const gpap::FormulaState &F, int wave, bool stop) {
+    return std::string(family) + (stop ? "_stop." : ".") + F.tag() + ".w" +
            std::to_string(wave);
 }
 
@@ -984,7 +1019,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     const int wave = mode == GPAP_MODE_WAVE ? 1 : 0;
     /* Marks where the caller asked, the switch is on and the plug has the probe kernel. */
     const bool want_marks = marks && e->marks_enabled &&
-                            e->gpu->has_kernel(probe_key(e->fs->shift, wave, false).c_str());
+                            e->gpu->has_kernel(probe_key(*e->fs, wave, false).c_str());
     /* A fold's units (QueuedCall::fold), the marks and a caller's own launch buffers (a vivify
      * call's keep flags) are the buffers a call may allocate besides the launch buffers:
      * counted here, as every later allocation must be. Today the readout slice every sizing
@@ -1015,9 +1050,14 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
         e->refit_next = chunk_refit;
         return GPAP_OK;
     }
-    if (!e->gpu->has_kernel(queue_key(e->fs->shift, wave, false).c_str())) {
+    if (!e->gpu->has_kernel(queue_key(*e->fs, wave, false).c_str())) {
+        /* A device with no WAVE kernel for the formula (no WAVE group, or the int64 word
+         * without 64-bit atomics) has the scalar one: a call with no chunk loop (vivify) runs
+         * only with it pinned, which the message says. */
+        const bool scalar = wave && e->gpu->has_kernel(queue_key(*e->fs, 0, false).c_str());
         declined_ = std::string("the ") + e->gpu->backend() + " backend has no queued " +
-                    (wave ? "WAVE" : "scalar") + " kernel for this formula";
+                    (wave ? "WAVE" : "scalar") + " kernel for this formula" +
+                    (scalar ? "; pin the scalar kernel (GPAP_KERNEL=scalar)" : "");
         e->bound = chunk_bound;
         e->refit_next = chunk_refit;
         return GPAP_OK;
@@ -1049,7 +1089,8 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     /* Every row at the baseline, as a reset leaves it: the packed words unless the claim
      * already covers these rows, the bitmap always. */
     if (e->packed_clean_rows < rows) {
-        GPAP_TRY(broadcast_rows(e, e->packed, e->fs->packed_flushed, e->fs->num_long, (int32_t)rows));
+        GPAP_TRY(broadcast_rows(e, e->packed, e->fs->packed_flushed,
+                                e->fs->num_long * e->fs->pw(), (int32_t)rows));
         e->packed_clean_rows = (int32_t)rows;
         e->resets_full++;
     } else {
@@ -1071,8 +1112,8 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     /* Launches stop only with the kernels built to (queue_stop, and probe_stop for marks),
      * which every plug with a clock ships (gpu_api.hpp, stated_clock_hz). */
     stop_ = clock_switch != 0 && hz > 0.0 &&
-            e->gpu->has_kernel(queue_key(e->fs->shift, wave, true).c_str()) &&
-            (!want_marks || e->gpu->has_kernel(probe_key(e->fs->shift, wave, true).c_str()));
+            e->gpu->has_kernel(queue_key(*e->fs, wave, true).c_str()) &&
+            (!want_marks || e->gpu->has_kernel(probe_key(*e->fs, wave, true).c_str()));
     hz_ = hz;
     slice_s_ = slice;
     /* The job matrix (4 bytes a literal) is one buffer: on a device that limits one, a block
@@ -1087,7 +1128,7 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
 }
 
 bool QueuedCall::can_fold() const {
-    return rows_ > 0 && fold_units_ > 0 && e_->gpu->has_kernel("rebase");
+    return rows_ > 0 && fold_units_ > 0 && e_->gpu->has_kernel(rebase_key(*e_->fs).c_str());
 }
 
 gpap_status QueuedCall::fold(const int32_t *units, int32_t n, std::vector<int32_t> *fixed_out,
@@ -1096,7 +1137,7 @@ gpap_status QueuedCall::fold(const int32_t *units, int32_t n, std::vector<int32_
     if (!can_fold() || !units || n <= 0 || n > fold_units_ || !fixed_out || !conflict_out) {
         set_error("QueuedCall::fold: bad arguments (n=%d of at most %lld, rows=%d, rebase "
                   "kernel %s)", n, (long long)fold_units_, rows_,
-                  e && e->gpu->has_kernel("rebase") ? "present" : "absent");
+                  e && e->gpu->has_kernel(rebase_key(*e->fs).c_str()) ? "present" : "absent");
         return GPAP_ERR_ARG;
     }
     GPAP_TRY(use_ctx(e));
@@ -1121,24 +1162,26 @@ gpap_status QueuedCall::fold(const int32_t *units, int32_t n, std::vector<int32_
     /* 1. The units on row 0 alone: the plain fixpoint kernel with one row of n decisions. Every
      *    queued row is at the baseline between launches, so row 0 propagates from it. */
     const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
-    const std::string key = fixpoint_key("fixpoint", e->fs->shift, e->mode == GPAP_MODE_WAVE ? 1 : 0);
+    const std::string key = fixpoint_key("fixpoint", *e->fs, e->mode == GPAP_MODE_WAVE ? 1 : 0);
     GPAP_TRY(g->run(key.c_str(), 1, 1,
                     {buf(e->packed), buf(e->abits), buf(e->active), buf(e->conflict),
                      buf(e->fold_dec), buf(e->fs->occ_off), buf(e->fs->occ_mid), buf(e->fs->occ_cls),
                      buf(e->trail), buf(e->nprops), buf(e->nops), buf(e->ndecs), i32(M), i32(NW),
-                     i32(n), i32(cap)}));
+                     i32(n), i32(cap), i32(e->fs->shift)}));
     e->launches++;
     GPAP_TRY(accumulate(e, e->nops, e->acc_ops, 1));
     GPAP_TRY(accumulate(e, e->nprops, e->acc_props, 1));
     GPAP_TRY(accumulate(e, e->ndecs, e->acc_decs, 1));
     /* 2. Row 0 is the new baseline, cached as gpap_engine_recache_flush caches it. */
-    if (M) GPAP_TRY(g->copy(e->fs->packed_flushed.ptr, e->packed.ptr, (size_t)M * sizeof(int32_t)));
+    if (M)
+        GPAP_TRY(g->copy(e->fs->packed_flushed.ptr, e->packed.ptr,
+                         (size_t)M * e->fs->pw() * sizeof(int32_t)));
     GPAP_TRY(g->copy(e->fs->abits_flushed.ptr, e->abits.ptr, (size_t)NW * sizeof(int32_t)));
     /* 3. Every row to the new baseline, rewriting what the fold's trail reached (bcp.py,
      *    _bcp_rebase_kernel, says why that is all that differs). It reads the trail's length on
      *    the device, so the host waits once per fold, below. After a conflict it rewrites rows
      *    from a conflicting baseline, which the call then leaves unclaimed. */
-    GPAP_TRY(g->run("rebase", rows_, 1,
+    GPAP_TRY(g->run(rebase_key(*e->fs).c_str(), rows_, 1,
                     {buf(e->packed), buf(e->abits), buf(e->trail), buf(e->nprops),
                      buf(e->fs->occ_off), buf(e->fs->occ_mid), buf(e->fs->occ_cls),
                      buf(e->fs->packed_flushed), buf(e->fs->abits_flushed), i32(M), i32(NW)}));
@@ -1283,8 +1326,8 @@ gpap_status QueuedCall::launch(const int32_t *jobs, int64_t n, int32_t L, int8_t
     e->packed_clean_rows = 0;
     e->abits_diverged = 1;
     const int wave = e->mode == GPAP_MODE_WAVE ? 1 : 0;
-    const std::string key = queue_key(e->fs->shift, wave, false);
-    const std::string key_stop = queue_key(e->fs->shift, wave, true);
+    const std::string key = queue_key(*e->fs, wave, false);
+    const std::string key_stop = queue_key(*e->fs, wave, true);
     const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
     std::vector<int64_t> sums;
     int64_t done = 0;
@@ -1296,7 +1339,7 @@ gpap_status QueuedCall::launch(const int32_t *jobs, int64_t n, int32_t L, int8_t
                            buf(e->fs->occ_mid), buf(e->fs->occ_cls), buf(e->fs->packed_flushed),
                            buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
                            buf(e->queue_conf), buf(e->queue_impl), buf(e->queue_sums), i32(M),
-                           i32(NW), i32(L), i32(cap), i32((int32_t)n)});
+                           i32(NW), i32(L), i32(cap), i32((int32_t)n), i32(e->fs->shift)});
         },
         &sums, &done));
     e->queue_mode = e->mode;
@@ -1346,8 +1389,8 @@ gpap_status QueuedCall::launch_probes(const int32_t *lits, int64_t n, int32_t ke
     e->packed_clean_rows = 0;
     e->abits_diverged = 1;
     const int wave = e->mode == GPAP_MODE_WAVE ? 1 : 0;
-    const std::string key = probe_key(e->fs->shift, wave, false);
-    const std::string key_stop = probe_key(e->fs->shift, wave, true);
+    const std::string key = probe_key(*e->fs, wave, false);
+    const std::string key_stop = probe_key(*e->fs, wave, true);
     const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
     std::vector<int64_t> sums;
     int64_t done = 0;
@@ -1360,7 +1403,7 @@ gpap_status QueuedCall::launch_probes(const int32_t *lits, int64_t n, int32_t ke
                            buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
                            buf(e->queue_conf), buf(e->queue_sums), buf(e->probe_marks), i32(M),
                            i32(NW), i32(cap), i32((int32_t)n), i32(mark_ver_),
-                           i32(keep_from)});
+                           i32(keep_from), i32(e->fs->shift)});
         },
         &sums, &done));
     e->queue_mode = e->mode;
@@ -1387,9 +1430,8 @@ bool QueuedCall::can_vivify() const {
     gpap_engine *e = e_;
     const int wave = e->mode == GPAP_MODE_WAVE ? 1 : 0;
     /* The build that stops as well, where the call's launches stop themselves (run_jobs). */
-    const int32_t shift = e->fs->shift;
-    return rows_ > 0 && e->gpu->has_kernel(vivify_key("vivify", shift, wave, false).c_str()) &&
-           (!stop_ || e->gpu->has_kernel(vivify_key("vivify", shift, wave, true).c_str()));
+    return rows_ > 0 && e->gpu->has_kernel(vivify_key("vivify", *e->fs, wave, false).c_str()) &&
+           (!stop_ || e->gpu->has_kernel(vivify_key("vivify", *e->fs, wave, true).c_str()));
 }
 
 gpap_status QueuedCall::launch_vivify(const int32_t *jobs, int64_t n, int32_t L, int8_t *keep_out,
@@ -1429,8 +1471,8 @@ gpap_status QueuedCall::launch_vivify(const int32_t *jobs, int64_t n, int32_t L,
      * A kernel the plug lacks is refused by name, never replaced by another. */
     const bool win = window > 0 && rows >= 2;
     const char *family = win ? "vivify_win" : window < 0 ? "vivify_prefix" : "vivify";
-    const std::string key = vivify_key(family, e->fs->shift, wave, false);
-    const std::string key_stop = vivify_key(family, e->fs->shift, wave, true);
+    const std::string key = vivify_key(family, *e->fs, wave, false);
+    const std::string key_stop = vivify_key(family, *e->fs, wave, true);
     if (!g->has_kernel(key.c_str()) || (stop_ && !g->has_kernel(key_stop.c_str()))) {
         set_error("kernel '%s' is not part of the %s backend", family, g->backend());
         e->packed_clean_rows = clean_prev;
@@ -1451,13 +1493,13 @@ gpap_status QueuedCall::launch_vivify(const int32_t *jobs, int64_t n, int32_t L,
                                buf(e->fs->packed_flushed), buf(e->fs->abits_flushed),
                                buf(e->trail), buf(e->queue_next), buf(e->queue_keep),
                                buf(e->queue_sums), i32(M), i32(NW), i32(L), i32(cap),
-                               i32((int32_t)n), i32(window)});
+                               i32((int32_t)n), i32(window), i32(e->fs->shift)});
             return g->run(k, programs, 1,
                           {buf(e->packed), buf(e->abits), buf(e->queue_dec), buf(e->fs->occ_off),
                            buf(e->fs->occ_mid), buf(e->fs->occ_cls), buf(e->fs->packed_flushed),
                            buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
                            buf(e->queue_keep), buf(e->queue_sums), i32(M), i32(NW), i32(L),
-                           i32(cap), i32((int32_t)n)});
+                           i32(cap), i32((int32_t)n), i32(e->fs->shift)});
         },
         &sums, &done));
     e->queue_mode = e->mode;
@@ -1506,12 +1548,12 @@ gpap_status engine_use_ctx(gpap_engine *e) { return use_ctx(e); }
 gpap_mode dispatch_mode(gpap_engine *e, int32_t K) {
     /* A device that cannot form a WAVE work group runs SCALAR; a pin is honoured instead, and
      * fails at the launch with a message that says so. */
-    if (!e->gpu->has_kernel(fixpoint_key("fixpoint", e->fs->shift, 1).c_str())) return GPAP_MODE_SCALAR;
+    if (!e->gpu->has_kernel(fixpoint_key("fixpoint", *e->fs, 1).c_str())) return GPAP_MODE_SCALAR;
     return dispatch_wave(*e->gpu, e->fs->num_clauses, K) ? GPAP_MODE_WAVE : GPAP_MODE_SCALAR;
 }
 
 gpap_status engine_require_trajectory(gpap_engine *e) {
-    const std::string key = traj_key(e->fs->shift, 0, 0, 0);
+    const std::string key = traj_key(*e->fs, 0, 0, 0);
     if (e->gpu->has_kernel(key.c_str())) return GPAP_OK;
     set_error("kernel '%s' is not part of the %s backend, which cannot sample. Use "
               "GPAP_BACKEND=cuda for it", key.c_str(), e->gpu->backend());
@@ -1533,7 +1575,7 @@ struct LaterBytes {
     int64_t list_row = 4;              /* each slot's selected-row list (Selection::rows) */
     int64_t flags_row = 1;             /* soundness flags (gpap_check_sound, staging_b) */
     int64_t view_row = 4;              /* an OpenCL plug's copy of a row list from an offset */
-    int64_t slice = 0;                 /* the smallest readout slice, 32 rows of 2N (staging_b) */
+    int64_t slice = 0;                 /* the smallest readout slices' largest (staging_b) */
     int64_t cols = 0;                  /* column lists and the trajectory order (staging_a) */
     int64_t masks = 0;                 /* the sampler's two pair masks */
     int64_t params = 4096;             /* an OpenCL plug's parameter blocks */
@@ -1542,7 +1584,7 @@ struct LaterBytes {
 };
 static LaterBytes exact_terms(const gpap_engine *e) {
     LaterBytes t;
-    t.slice = 32ll * 2 * e->fs->num_vars;
+    t.slice = readout_reserve(e->fs->num_vars);
     t.cols = 8ll * e->fs->num_vars;
     t.masks = 2ll * 4 * e->fs->nw;
     return t;
@@ -1626,8 +1668,7 @@ int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
     r.limit = acct.limit;
     r.held_other = (e->mem.account ? acct.held : engine_held(e)) - own;
     const LaterBytes later = exact_terms(e);
-    r.per_row = gpap_row_bytes(e->fs->num_long, e->fs->num_vars, e->trail_cap) + extra_row_bytes +
-                later.per_row();
+    r.per_row = engine_row_bytes(e) + extra_row_bytes + later.per_row();
     r.fixed = reserve_bytes + later.once();
     r.cap = cap == 0 ? default_k_cap(*e->gpu) : cap;
     r.max_buffer = m.max_buffer;
@@ -1635,7 +1676,8 @@ int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
      * one-buffer limit first. The packed words and the trail (ensure_state's row buffers) may
      * span the plug's pieces; the bitmap, the caller's per-row buffers and the engine's flags,
      * counters and lists (4 bytes a row at most) are each one buffer. */
-    r.widest_state = std::max<int64_t>({4ll * e->fs->num_long, 4ll * e->trail_cap, 1});
+    r.widest_state =
+        std::max<int64_t>({4ll * e->fs->pw() * e->fs->num_long, 4ll * e->trail_cap, 1});
     r.widest_whole = std::max<int64_t>({extra_row_bytes, 4ll * e->fs->nw, 4});
     r.pieces = std::max<int32_t>(m.max_pieces, 1);
     switch (m.source) {
@@ -1657,7 +1699,7 @@ int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
             break;
     }
     /* A readout slice beside the rows, under the default budget: a sixteenth of it, at most a
-     * whole slice. exact_terms counts a 32-row slice, which a limit's tight room relies on;
+     * whole slice. exact_terms counts the smallest slice, which a limit's tight room relies on;
      * under the default budget a batch that fills it would read a (rows, 2N) readout 32 rows at
      * a time, half as slow again on a large formula (docs/findings/MEMORY_FINDINGS.md §10). */
     if (r.memory >= 0) {
@@ -1678,7 +1720,7 @@ int32_t engine_batch(gpap_engine *e, int64_t extra_row_bytes, int32_t cap,
      * sizing left it). Not on an unmeasured total (OpenCL): there the batch stays a function of
      * the formula and the card, and the share's margin covers what a call keeps. */
     if (keeps && m.source == GpuMemory::DEVICE && s.rows > 0 && e->mem.rows > 0) {
-        const int64_t state_row = gpap_row_bytes(e->fs->num_long, e->fs->num_vars, e->trail_cap);
+        const int64_t state_row = engine_row_bytes(e);
         const int64_t room = r.memory - own - staging;
         /* No margin where GPAP_VRAM_BUDGET_MIB set the budget: the cap is a ceiling. */
         const int64_t vram_cap = mem_budget_cap();
@@ -1780,6 +1822,11 @@ gpap_status engine_stage(gpap_engine *e, DevBuf &dst, const void *host, size_t n
 }
 gpap_status engine_ensure_rows(gpap_engine *e, int32_t slot) { return ensure_rows(e, slot); }
 size_t engine_readout_slice_bytes() { return kReadoutSliceBytes; }
+int64_t readout_floor_rows(int64_t per_row) {
+    const int64_t p = std::max<int64_t>(per_row, 1);
+    const int64_t bytes = (int64_t)kReadoutSliceBytes;
+    return 32 * p <= bytes ? 32 : std::max<int64_t>(4, bytes / p / 4 * 4);
+}
 }  // namespace gpap
 
 extern "C" gpap_status gpap_counters_get(gpap_engine *e, gpap_counters *out) {

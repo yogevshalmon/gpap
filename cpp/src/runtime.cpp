@@ -36,8 +36,6 @@ void set_error(const char *fmt, ...) {
 
 const char *get_error() { return g_error; }
 
-const PackedSplit kPackedSplits[2] = {{16, 65535, 65535}, {8, 0xFFFFFF, 255}};
-
 /* The plug named `b` (NULL or "" = the default); `source` says where the name came from, for
  * the message. A library built without CUDA (GPAP_WITH_CUDA=OFF) has the OpenCL plug only, and
  * it is the default there. */

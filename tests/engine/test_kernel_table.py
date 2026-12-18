@@ -164,12 +164,13 @@ def test_every_reachable_kernel_key_resolves():
     formula = _core.Formula.from_clauses(200, clauses)
     order = np.arange(200, dtype=np.int32)
     launched = 0
-    for mode in ("scalar", "wave"):
-        for vscan in (0, 1, -1):
-            for soft in (False, True):
-                engine = _core.Engine(formula, mode=mode, vscan=vscan)
-                engine.reset(1024)
-                engine.trajectory(order, 200, 8, 7, soft)     # raises if the key is missing
-                launched += 1
+    for shift in (0, 32):                  # the formula's int32 layout, and the int64 word
+        for mode in ("scalar", "wave"):
+            for vscan in (0, 1, -1):
+                for soft in (False, True):
+                    engine = _core.Engine(formula, mode=mode, vscan=vscan, force_shift=shift)
+                    engine.reset(1024)
+                    engine.trajectory(order, 200, 8, 7, soft)     # raises if the key is missing
+                    launched += 1
     # Not raising is the check, so count the launches to show the loop ran.
-    assert launched == 12, f"only {launched} of the 12 reachable keys were launched"
+    assert launched == 24, f"only {launched} of the 24 reachable keys were launched"

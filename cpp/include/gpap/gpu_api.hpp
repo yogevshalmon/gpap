@@ -3,7 +3,7 @@
  * and the fast path) and gpu_opencl.cpp (OpenCL and cpp/kernels/bcp.cl). Nothing above this
  * header names a GPU library, so a new one is one more plug.
  *
- * A kernel is named by its KEY ("fixpoint.s16.w0", the names of cpp/tools/build_kernels.py) and
+ * A kernel is named by its KEY ("fixpoint.p32.w0", the names of cpp/tools/build_kernels.py) and
  * runs over a WORK EXTENT (n0, n1): rows, or rows x columns. Its arguments are listed in the
  * order of the Triton signature. How an extent becomes a launch grid, and how the arguments
  * reach the kernel, is the plug's business: the CUDA plug passes them as they are, the OpenCL
@@ -122,7 +122,9 @@ class Gpu {
      * Running a missing key is GPAP_ERR_KERNEL with a message naming the plug. A host plug
      * running bcp.cl answers by opencl_launch.hpp (kernel_available). The engine takes an
      * older path where a plug lacks a queue, probe or rebase kernel; sampling needs the
-     * trajectory, which only the CUDA plug has. */
+     * trajectory, which only the CUDA plug has. A plug with a reason for a "no" (a program
+     * its device does not compile) may leave it as the last error, which an engine's creation
+     * reports. */
     virtual bool has_kernel(const char *key) const = 0;
     /* Run kernel `key` over the extent (n0, n1); an empty extent is a no-op. Asynchronous.
      * Every operation of a Gpu takes effect in call order: a run sees every earlier upload,

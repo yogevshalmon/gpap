@@ -48,7 +48,7 @@
  *   * THE LAUNCH IS ROUNDED UP to whole work groups, so every kernel checks its ids against
  *     the extent before touching memory.
  *   * WORDS ARE UNSIGNED. The packed word's sum field wraps off the top by design; that is
- *     defined for `uint` and undefined for `int` in C.
+ *     defined for `uint` and `ulong` and undefined for the signed types in C.
  *   * THE FIXPOINT'S MARKS ARE ATOMICS. Its probe rows read and stamp one shared word per literal
  *     and race for it by design (gpap_mark_*). Triton reads and stamps it with plain loads and
  *     stores; in OpenCL C two work items that touch one word without an atomic are a data
@@ -59,10 +59,11 @@
  *     device clock" below), and without it a queued launch never stops early and the plug
  *     lists no clock.
  *
- * Plain OpenCL C 1.2 with no vendor extension unless a clock macro asks for one, and host macros
- * that all default to that (GPAP_PIECES to one piece, no clock), so the same file runs under
- * libgpap's OpenCL plug, under another host's loader and on a CPU implementation. Not ported:
- * the trajectory (sampling) kernel. */
+ * Plain OpenCL C 1.2 with no extension unless a macro asks for one (a clock; the int64 word's
+ * atomics, "the packed word" below), and host macros that all default to that (GPAP_PIECES to
+ * one piece, no clock, the int32 word), so the same file runs under libgpap's OpenCL plug,
+ * under another host's loader and on a CPU implementation. Not ported: the trajectory
+ * (sampling) kernel. */
 
 #define GPAP_PRM_N0 0
 #define GPAP_PRM_N1 1
@@ -147,6 +148,49 @@ __global uint *gpap_row(const gpap_rows *b, long k, const long width)
 /* The gpap_rows of argument `n`, the kernel's row buffer number `slot` (prm[3 + slot]). */
 #define GPAP_ROW_SET(n, slot) {{GPAP_CAT(GPAP_N, GPAP_PIECES)(n)}, prm[GPAP_PRM_ROWS + (slot)]}
 
+/* ------------------------------------------------------------------ the packed word */
+
+/* THE PACKED WORD'S LAYOUT (bcp.py::_fields; the engine picks it, gpap_packed_shift). The plug
+ * compiles this file for the int32 word, whose split is the last scalar of every kernel that
+ * reads a word, so one program runs every split. For a formula no int32 split holds it
+ * compiles the file again with -D GPAP_WORD64: the int64 word, always split 32|32 (the scalar
+ * is still passed, and not read). That second program holds the kernels that take a packed
+ * word and nothing else, under the other tag of their keys (.p64 for .p32).
+ * A WAVE kernel updates a packed word with an atomic, which for an int64 word is the extension
+ * cl_khr_int64_base_atomics. The plug adds -D GPAP_WORD64_ATOMICS where the device lists it,
+ * and the int64 WAVE kernels exist only there; elsewhere the int64 word has the scalar kernels
+ * and the rebase alone, as a device that cannot form a WAVE work group has of either word. */
+#ifdef GPAP_WORD64
+typedef ulong gpap_word;
+#define GPAP_WORD_BITS 64
+#define GPAP_WORD_INTS 2                /* a packed row of M words is 2 M of its buffer's uints */
+#define GPAP_WORD_TAG _p64
+#define GPAP_SPLIT(prm, i) 32
+#ifdef GPAP_WORD64_ATOMICS
+#pragma OPENCL EXTENSION cl_khr_int64_base_atomics : enable
+#define GPAP_WORD_SUB(p, v) atom_sub((volatile __global ulong *)(p), (v))
+#define GPAP_WAVE_WORD 1
+#endif
+#else
+typedef uint gpap_word;
+#define GPAP_WORD_BITS 32
+#define GPAP_WORD_INTS 1
+#define GPAP_WORD_TAG _p32
+#define GPAP_SPLIT(prm, i) ((int)(prm)[GPAP_PRM_ARG + (i)])
+#define GPAP_WORD_SUB(p, v) atomic_sub((volatile __global uint *)(p), (v))
+#define GPAP_WAVE_WORD 1
+#endif
+
+/* The kernel function of the key family.<tag> or family.<tag>.<rest>: gpap_fixpoint_p32_w0. */
+#define GPAP_KEY0(family) GPAP_CAT(gpap_##family, GPAP_WORD_TAG)
+#define GPAP_KEY(family, rest) GPAP_CAT(GPAP_KEY0(family), rest)
+
+/* Row k of the packed words, M words a row. */
+__global gpap_word *gpap_word_row(const gpap_rows *b, const long k, const long M)
+{
+    return (__global gpap_word *)gpap_row(b, k, M * GPAP_WORD_INTS);
+}
+
 /* Most work items one reduction group may have (gpap_sum_i8_to, gpap_sum_i32_acc). */
 #define GPAP_GROUP_MAX 256
 
@@ -185,13 +229,13 @@ void gpap_push(__global uint *ab_row, __global int *trail_row, const int forced,
 /* bcp.py::_propagate — pop literals off the trail and BCP to fixpoint (or conflict) on the
  * packed row. Each occ[lit] segment is [BINARY | LONG], split at occ_mid[lit]; a binary
  * entry's payload IS the forced literal, a long entry's is the clause index. */
-void gpap_propagate(__global uint *st_row, __global uint *ab_row, __global int *trail_row,
+void gpap_propagate(__global gpap_word *st_row, __global uint *ab_row, __global int *trail_row,
                     __global const int *occ_off, __global const int *occ_mid,
                     __global const int *occ_cls, gpap_trail *t, const int TRAIL_CAP,
                     const int SHIFT)
 {
-    const uint SAT_MASK = (1u << SHIFT) - 1u;
-    const uint SUM_MASK = (1u << (32 - SHIFT)) - 1u;
+    const gpap_word SAT_MASK = ((gpap_word)1 << SHIFT) - 1;
+    const gpap_word SUM_MASK = ((gpap_word)1 << (GPAP_WORD_BITS - SHIFT)) - 1;
     while (t->head < t->tail && t->conflict == 0) {
         const int lit = trail_row[t->head];
         t->head += 1;
@@ -208,12 +252,12 @@ void gpap_propagate(__global uint *st_row, __global uint *ab_row, __global int *
         o = mid;
         while (o < end && t->conflict == 0) {   /* long suffix: packed clause words */
             const int c = occ_cls[o];
-            const uint st = st_row[c] - 1u - (neg << SHIFT);
+            const gpap_word st = st_row[c] - 1 - ((gpap_word)neg << SHIFT);
             st_row[c] = st;
-            const uint sat = st & SAT_MASK;
-            if (sat == 0u)
+            const gpap_word sat = st & SAT_MASK;
+            if (sat == 0)
                 t->conflict = 1;
-            else if (sat == 1u)                 /* unit: remaining literal IS the sum field */
+            else if (sat == 1)                  /* unit: remaining literal IS the sum field */
                 gpap_push(ab_row, trail_row, (int)((st >> SHIFT) & SUM_MASK), t, TRAIL_CAP);
             o += 1;
         }
@@ -264,7 +308,7 @@ void gpap_row_results(const long k, __global char *active, __global char *confli
  * can have touched back to the baseline `init`. Packed writes only happen in the occurrence
  * walk of literals popped from the trail, so the long sub-ranges of trail[0..tail) cover them,
  * on surviving and conflicted rows alike. A row whose walk exceeds M/8 copies the whole row. */
-void gpap_clean_packed(__global uint *st_row, __global const uint *init,
+void gpap_clean_packed(__global gpap_word *st_row, __global const gpap_word *init,
                        __global const int *trail_row, __global const int *occ_off,
                        __global const int *occ_mid, __global const int *occ_cls,
                        const int tail, const long M)
@@ -294,7 +338,7 @@ void gpap_clean_packed(__global uint *st_row, __global const uint *init,
 void gpap_scalar_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
                      __global char *active, __global char *conflict, __global const int *dec,
                      __global const int *occ_off, __global const int *occ_mid,
-                     __global const int *occ_cls, __global const uint *init,
+                     __global const int *occ_cls, __global const gpap_word *init,
                      const gpap_rows *trail, __global int *nprops, __global int *nops,
                      __global int *ndecs, const int SHIFT, const int CLEAN)
 {
@@ -305,7 +349,7 @@ void gpap_scalar_row(__global const long *prm, const gpap_rows *st, const gpap_r
     const int B = (int)prm[GPAP_PRM_ARG + 2];
     const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 3];
     if (active[k] == 0) return;
-    __global uint *st_row = gpap_row(st, k, M);
+    __global gpap_word *st_row = gpap_word_row(st, k, M);
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
@@ -332,22 +376,27 @@ void gpap_scalar_row(__global const long *prm, const gpap_rows *st, const gpap_r
 #define GPAP_SH_CONFLICT 1
 
 /* One occurrence entry of a wave: the packed-word atomic, then the bitmap atomic and the trail
- * append for a literal it forces. Returns 1 when this lane found a conflict. */
-int gpap_wave_entry(__global uint *st_row, __global uint *ab_row, __global int *trail_row,
+ * append for a literal it forces. Returns 1 when this lane found a conflict. A program with no
+ * atomic for its word (GPAP_WAVE_WORD, above) defines no WAVE kernel, so nothing calls this
+ * there: its body then reports a conflict on every entry, never a silent non-atomic update. */
+int gpap_wave_entry(__global gpap_word *st_row, __global uint *ab_row, __global int *trail_row,
                     __global const int *occ_cls, volatile __local int *sh, const int o,
                     const uint neg, const int TRAIL_CAP, const int SHIFT)
 {
-    const uint SAT_MASK = (1u << SHIFT) - 1u;
-    const uint SUM_MASK = (1u << (32 - SHIFT)) - 1u;
+#ifndef GPAP_WAVE_WORD
+    return 1;
+#else
+    const gpap_word SAT_MASK = ((gpap_word)1 << SHIFT) - 1;
+    const gpap_word SUM_MASK = ((gpap_word)1 << (GPAP_WORD_BITS - SHIFT)) - 1;
     const int pay = occ_cls[o];
     int forced = -1;
     if (pay < 0) {                                  /* tagged: a binary entry IS the forced lit */
         forced = pay & 0x7FFFFFFF;
     } else {
-        const uint old = atomic_sub((volatile __global uint *)(st_row + pay), 1u + (neg << SHIFT));
-        const uint oldsat = old & SAT_MASK;
-        if (oldsat == 1u) return 1;                 /* this lane emptied the clause */
-        if (oldsat == 2u)                           /* ... or made it unit */
+        const gpap_word old = GPAP_WORD_SUB(st_row + pay, 1 + ((gpap_word)neg << SHIFT));
+        const gpap_word oldsat = old & SAT_MASK;
+        if (oldsat == 1) return 1;                  /* this lane emptied the clause */
+        if (oldsat == 2)                            /* ... or made it unit */
             forced = (int)(((old >> SHIFT) - neg) & SUM_MASK);
     }
     if (forced >= 0) {
@@ -361,6 +410,7 @@ int gpap_wave_entry(__global uint *st_row, __global uint *ab_row, __global int *
         }
     }
     return 0;
+#endif
 }
 
 /* bcp.py::_bcp_fixpoint_kernel and _bcp_fixpoint_clean_kernel, WAVE = 1 (_wave_propagate and
@@ -393,7 +443,7 @@ int gpap_wave_entry(__global uint *st_row, __global uint *ab_row, __global int *
  * flattened over the lanes as there. Every lane enters straight from a barrier, with the tail
  * and the conflict flag in `sh`, and leaves straight from one. Gives each lane the trail depth,
  * the conflict flag and the entries walked. */
-void gpap_wave_propagate(__global uint *st_row, __global uint *ab_row, __global int *trail_row,
+void gpap_wave_propagate(__global gpap_word *st_row, __global uint *ab_row, __global int *trail_row,
                          __global const int *occ_off, __global const int *occ_cls,
                          volatile __local int *sh, __local int *seg_s, __local int *seg_e,
                          __local uint *seg_neg, int head, const int TRAIL_CAP, const int SHIFT,
@@ -454,7 +504,7 @@ void gpap_wave_propagate(__global uint *st_row, __global uint *ab_row, __global 
 /* bcp.py::_clean_packed on the lanes of a row: lane i owns trail literals i, i + W, ... Two
  * lanes may store the same baseline word to one clause, which is harmless. The walk's size is
  * summed across the lanes first (in seg_s), for the M/8 guard. Contains one barrier. */
-void gpap_wave_clean(__global uint *st_row, __global const uint *init,
+void gpap_wave_clean(__global gpap_word *st_row, __global const gpap_word *init,
                      __global const int *trail_row, __global const int *occ_off,
                      __global const int *occ_mid, __global const int *occ_cls,
                      __local int *seg_s, const int tail, const long M)
@@ -489,7 +539,7 @@ void gpap_wave_clean(__global uint *st_row, __global const uint *init,
 void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
                    __global char *active, __global char *conflict, __global const int *dec,
                    __global const int *occ_off, __global const int *occ_mid,
-                   __global const int *occ_cls, __global const uint *init,
+                   __global const int *occ_cls, __global const gpap_word *init,
                    const gpap_rows *trail, __global int *nprops, __global int *nops,
                    __global int *ndecs, volatile __local int *sh, __local int *seg_s,
                    __local int *seg_e, __local uint *seg_neg, const int SHIFT, const int CLEAN)
@@ -505,7 +555,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
     const int B = (int)prm[GPAP_PRM_ARG + 2];
     const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 3];
     if (active[k] == 0) return;
-    __global uint *st_row = gpap_row(st, k, M);
+    __global gpap_word *st_row = gpap_word_row(st, k, M);
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
@@ -537,7 +587,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
     const gpap_rows ab = GPAP_ROW_SET(ab, 1);                                                \
     const gpap_rows trail = GPAP_ROW_SET(trail, 2);
 
-/* The kernels. Extent: (K). Scalars: M, NW, B, TRAIL_CAP. A CLEAN kernel takes `init`, the
+/* The kernels. Extent: (K). Scalars: M, NW, B, TRAIL_CAP, SHIFT. A CLEAN kernel takes `init`, the
  * (M,) baseline row its tail restores, after occ_cls. */
 #define GPAP_FIXPOINT_KERNEL(NAME, SHIFT)                                                     \
     __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
@@ -549,7 +599,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
     {                                                                                         \
         GPAP_STATE_ROWS                                                                       \
         gpap_scalar_row(prm, &st, &ab, active, conflict, dec, occ_off, occ_mid, occ_cls,     \
-                        (__global const uint *)0, &trail, nprops, nops, ndecs, SHIFT, 0);    \
+                        (__global const gpap_word *)0, &trail, nprops, nops, ndecs, SHIFT, 0);    \
     }
 
 #define GPAP_FIXPOINT_CLEAN_KERNEL(NAME, SHIFT)                                               \
@@ -557,7 +607,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
                        __global char *active, __global char *conflict,                       \
                        __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, GPAP_ROW_PARAMS(trail),                    \
+                       __global const gpap_word *init, GPAP_ROW_PARAMS(trail),                    \
                        __global int *nprops, __global int *nops, __global int *ndecs)        \
     {                                                                                         \
         GPAP_STATE_ROWS                                                                       \
@@ -586,7 +636,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
         GPAP_WAVE_LOCALS                                                                      \
         GPAP_STATE_ROWS                                                                       \
         gpap_wave_row(prm, &st, &ab, active, conflict, dec, occ_off, occ_mid, occ_cls,       \
-                      (__global const uint *)0, &trail, nprops, nops, ndecs, sh, seg_s,      \
+                      (__global const gpap_word *)0, &trail, nprops, nops, ndecs, sh, seg_s,      \
                       seg_e, seg_neg, SHIFT, 0);                                             \
     }
 
@@ -596,7 +646,7 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
                        __global char *active, __global char *conflict,                       \
                        __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, GPAP_ROW_PARAMS(trail),                    \
+                       __global const gpap_word *init, GPAP_ROW_PARAMS(trail),                    \
                        __global int *nprops, __global int *nops, __global int *ndecs)        \
     {                                                                                         \
         GPAP_WAVE_LOCALS                                                                      \
@@ -606,14 +656,12 @@ void gpap_wave_row(__global const long *prm, const gpap_rows *st, const gpap_row
                       1);                                                                    \
     }
 
-GPAP_FIXPOINT_KERNEL(gpap_fixpoint_s16_w0, 16)
-GPAP_FIXPOINT_KERNEL(gpap_fixpoint_s8_w0, 8)
-GPAP_FIXPOINT_CLEAN_KERNEL(gpap_fixpoint_clean_s16_w0, 16)
-GPAP_FIXPOINT_CLEAN_KERNEL(gpap_fixpoint_clean_s8_w0, 8)
-GPAP_WAVE_KERNEL(gpap_fixpoint_s16_w1, 16)
-GPAP_WAVE_KERNEL(gpap_fixpoint_s8_w1, 8)
-GPAP_WAVE_CLEAN_KERNEL(gpap_fixpoint_clean_s16_w1, 16)
-GPAP_WAVE_CLEAN_KERNEL(gpap_fixpoint_clean_s8_w1, 8)
+GPAP_FIXPOINT_KERNEL(GPAP_KEY(fixpoint, _w0), GPAP_SPLIT(prm, 4))
+GPAP_FIXPOINT_CLEAN_KERNEL(GPAP_KEY(fixpoint_clean, _w0), GPAP_SPLIT(prm, 4))
+#ifdef GPAP_WAVE_WORD
+GPAP_WAVE_KERNEL(GPAP_KEY(fixpoint, _w1), GPAP_SPLIT(prm, 4))
+GPAP_WAVE_CLEAN_KERNEL(GPAP_KEY(fixpoint_clean, _w1), GPAP_SPLIT(prm, 4))
+#endif
 
 /* ------------------------------------------------------------------ the device clock */
 
@@ -650,7 +698,7 @@ int gpap_claim(volatile __global int *next, const int start, const long deadline
     return atomic_inc(next);
 }
 
-#ifdef GPAP_HAS_CLOCK
+#if defined(GPAP_HAS_CLOCK) && !defined(GPAP_WORD64)
 /* bcp.py::_bcp_clock_kernel: a stamp of the device clock at long index 1 of a queued call's
  * counter buffer, bytes 8..15, where the host reads it back. Extent: (1). */
 __kernel void gpap_clock(__global const long *prm, __global long *next)
@@ -682,7 +730,7 @@ void gpap_clean_bitmap(__global uint *ab_row, __global const uint *ab_init,
 
 /* bcp.py::_restore_row on one work item: put a row back at the baseline from its trail, its
  * packed words and its bitmap words. */
-void gpap_restore_row(__global uint *st_row, __global uint *ab_row, __global const uint *init,
+void gpap_restore_row(__global gpap_word *st_row, __global uint *ab_row, __global const gpap_word *init,
                       __global const uint *ab_init, __global const int *trail_row,
                       __global const int *occ_off, __global const int *occ_mid,
                       __global const int *occ_cls, const int tail, const long M, const long NW)
@@ -693,7 +741,7 @@ void gpap_restore_row(__global uint *st_row, __global uint *ab_row, __global con
 
 /* bcp.py::_restore_row on the lanes of a row: the two restores, and the barrier that orders
  * their stores before the next loads of the same words. Every lane calls it: two barriers. */
-void gpap_wave_restore(__global uint *st_row, __global uint *ab_row, __global const uint *init,
+void gpap_wave_restore(__global gpap_word *st_row, __global uint *ab_row, __global const gpap_word *init,
                        __global const uint *ab_init, __global const int *trail_row,
                        __global const int *occ_off, __global const int *occ_mid,
                        __global const int *occ_cls, __local int *seg_s, const int tail,
@@ -709,11 +757,11 @@ void gpap_wave_restore(__global uint *st_row, __global uint *ab_row, __global co
  * count, restores the packed words and the bitmap words it touched, and takes another, until
  * the jobs run out or the launch's deadline passes. Every row is at the baseline before and
  * after.
- * Extent: (rows). Scalars: M, NW, B, TRAIL_CAP, N_JOBS. */
+ * Extent: (rows). Scalars: M, NW, B, TRAIL_CAP, N_JOBS, SHIFT. */
 void gpap_queue_scalar_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
                            __global const int *dec, __global const int *occ_off,
                            __global const int *occ_mid, __global const int *occ_cls,
-                           __global const uint *init, __global const uint *ab_init,
+                           __global const gpap_word *init, __global const uint *ab_init,
                            const gpap_rows *trail, volatile __global int *next,
                            __global char *conf, __global int *impl, __global long *rowsum,
                            const int SHIFT, const int STOP)
@@ -725,7 +773,7 @@ void gpap_queue_scalar_row(__global const long *prm, const gpap_rows *st, const 
     const int B = (int)prm[GPAP_PRM_ARG + 2];
     const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 3];
     const int n_jobs = (int)prm[GPAP_PRM_ARG + 4];
-    __global uint *st_row = gpap_row(st, k, M);
+    __global gpap_word *st_row = gpap_word_row(st, k, M);
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
@@ -762,7 +810,7 @@ void gpap_queue_scalar_row(__global const long *prm, const gpap_rows *st, const 
 void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
                          __global const int *dec, __global const int *occ_off,
                          __global const int *occ_mid, __global const int *occ_cls,
-                         __global const uint *init, __global const uint *ab_init,
+                         __global const gpap_word *init, __global const uint *ab_init,
                          const gpap_rows *trail, volatile __global int *next,
                          __global char *conf, __global int *impl, __global long *rowsum,
                          volatile __local int *sh, __local int *seg_s, __local int *seg_e,
@@ -777,7 +825,7 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
     const int B = (int)prm[GPAP_PRM_ARG + 2];
     const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 3];
     const int n_jobs = (int)prm[GPAP_PRM_ARG + 4];
-    __global uint *st_row = gpap_row(st, k, M);
+    __global gpap_word *st_row = gpap_word_row(st, k, M);
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
@@ -828,7 +876,7 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
     __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
                        __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, __global const uint *ab_init,              \
+                       __global const gpap_word *init, __global const uint *ab_init,              \
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *conf,      \
                        __global int *impl, __global long *rowsum)                            \
     {                                                                                         \
@@ -843,7 +891,7 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
     void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),            \
                        __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, __global const uint *ab_init,              \
+                       __global const gpap_word *init, __global const uint *ab_init,              \
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *conf,      \
                        __global int *impl, __global long *rowsum)                            \
     {                                                                                         \
@@ -859,15 +907,15 @@ void gpap_queue_wave_row(__global const long *prm, const gpap_rows *st, const gp
 
 /* Each in two builds, as bcp.py's (_claim): the plain one for a launch with no deadline, whose
  * claims fold to a bare atomic_inc, and, where the device has a clock, the one that stops. */
-GPAP_QUEUE_KERNEL(gpap_queue_s16_w0, 16, 0)
-GPAP_QUEUE_KERNEL(gpap_queue_s8_w0, 8, 0)
-GPAP_QUEUE_WAVE_KERNEL(gpap_queue_s16_w1, 16, 0)
-GPAP_QUEUE_WAVE_KERNEL(gpap_queue_s8_w1, 8, 0)
+GPAP_QUEUE_KERNEL(GPAP_KEY(queue, _w0), GPAP_SPLIT(prm, 5), 0)
+#ifdef GPAP_WAVE_WORD
+GPAP_QUEUE_WAVE_KERNEL(GPAP_KEY(queue, _w1), GPAP_SPLIT(prm, 5), 0)
+#endif
 #ifdef GPAP_HAS_CLOCK
-GPAP_QUEUE_KERNEL(gpap_queue_stop_s16_w0, 16, 1)
-GPAP_QUEUE_KERNEL(gpap_queue_stop_s8_w0, 8, 1)
-GPAP_QUEUE_WAVE_KERNEL(gpap_queue_stop_s16_w1, 16, 1)
-GPAP_QUEUE_WAVE_KERNEL(gpap_queue_stop_s8_w1, 8, 1)
+GPAP_QUEUE_KERNEL(GPAP_KEY(queue_stop, _w0), GPAP_SPLIT(prm, 5), 1)
+#ifdef GPAP_WAVE_WORD
+GPAP_QUEUE_WAVE_KERNEL(GPAP_KEY(queue_stop, _w1), GPAP_SPLIT(prm, 5), 1)
+#endif
 #endif
 
 /* ------------------------------------------------------------------ the fixpoint's probes */
@@ -888,7 +936,7 @@ GPAP_QUEUE_WAVE_KERNEL(gpap_queue_stop_s8_w1, 8, 1)
  *     probed again from the baseline, and a literal whose negation the state holds is set only
  *     after a restore. Rows below KEEP_FROM probe from the baseline every time.
  * Every row is at the baseline when the launch ends.
- * Extent: (rows). Scalars: M, NW, TRAIL_CAP, N_JOBS, VER, KEEP_FROM. */
+ * Extent: (rows). Scalars: M, NW, TRAIL_CAP, N_JOBS, VER, KEEP_FROM, SHIFT. */
 
 /* A literal's mark, read and stamped as atomics (the header says why). A stamp only ever raises
  * a word to VER, the call's newest version, so it needs no read first. */
@@ -930,7 +978,7 @@ void gpap_budget_clash(gpap_budget *b)
 void gpap_probe_scalar_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
                            __global const int *lits, __global const int *occ_off,
                            __global const int *occ_mid, __global const int *occ_cls,
-                           __global const uint *init, __global const uint *ab_init,
+                           __global const gpap_word *init, __global const uint *ab_init,
                            const gpap_rows *trail, volatile __global int *next,
                            __global char *verdict, __global long *rowsum, __global int *marks,
                            const int SHIFT, const int STOP)
@@ -943,7 +991,7 @@ void gpap_probe_scalar_row(__global const long *prm, const gpap_rows *st, const 
     const int n_jobs = (int)prm[GPAP_PRM_ARG + 3];
     const int VER = (int)prm[GPAP_PRM_ARG + 4];
     const int keeps = k >= prm[GPAP_PRM_ARG + 5];   /* KEEP_FROM */
-    __global uint *st_row = gpap_row(st, k, M);
+    __global gpap_word *st_row = gpap_word_row(st, k, M);
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
@@ -1026,7 +1074,7 @@ void gpap_probe_scalar_row(__global const long *prm, const gpap_rows *st, const 
 void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
                          __global const int *lits, __global const int *occ_off,
                          __global const int *occ_mid, __global const int *occ_cls,
-                         __global const uint *init, __global const uint *ab_init,
+                         __global const gpap_word *init, __global const uint *ab_init,
                          const gpap_rows *trail, volatile __global int *next,
                          __global char *verdict, __global long *rowsum, __global int *marks,
                          volatile __local int *sh, __local int *seg_s, __local int *seg_e,
@@ -1042,7 +1090,7 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
     const int n_jobs = (int)prm[GPAP_PRM_ARG + 3];
     const int VER = (int)prm[GPAP_PRM_ARG + 4];
     const int keeps = k >= prm[GPAP_PRM_ARG + 5];   /* KEEP_FROM */
-    __global uint *st_row = gpap_row(st, k, M);
+    __global gpap_word *st_row = gpap_word_row(st, k, M);
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
@@ -1143,7 +1191,7 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
     __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
                        __global const int *lits, __global const int *occ_off,                \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, __global const uint *ab_init,              \
+                       __global const gpap_word *init, __global const uint *ab_init,              \
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *verdict,   \
                        __global long *rowsum, __global int *marks)                           \
     {                                                                                         \
@@ -1158,7 +1206,7 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
     void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),            \
                        __global const int *lits, __global const int *occ_off,                \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, __global const uint *ab_init,              \
+                       __global const gpap_word *init, __global const uint *ab_init,              \
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *verdict,   \
                        __global long *rowsum, __global int *marks)                           \
     {                                                                                         \
@@ -1172,15 +1220,15 @@ void gpap_probe_wave_row(__global const long *prm, const gpap_rows *st, const gp
                             sh, seg_s, seg_e, seg_neg, SHIFT, STOP);                         \
     }
 
-GPAP_PROBE_KERNEL(gpap_probe_s16_w0, 16, 0)
-GPAP_PROBE_KERNEL(gpap_probe_s8_w0, 8, 0)
-GPAP_PROBE_WAVE_KERNEL(gpap_probe_s16_w1, 16, 0)
-GPAP_PROBE_WAVE_KERNEL(gpap_probe_s8_w1, 8, 0)
+GPAP_PROBE_KERNEL(GPAP_KEY(probe, _w0), GPAP_SPLIT(prm, 6), 0)
+#ifdef GPAP_WAVE_WORD
+GPAP_PROBE_WAVE_KERNEL(GPAP_KEY(probe, _w1), GPAP_SPLIT(prm, 6), 0)
+#endif
 #ifdef GPAP_HAS_CLOCK
-GPAP_PROBE_KERNEL(gpap_probe_stop_s16_w0, 16, 1)
-GPAP_PROBE_KERNEL(gpap_probe_stop_s8_w0, 8, 1)
-GPAP_PROBE_WAVE_KERNEL(gpap_probe_stop_s16_w1, 16, 1)
-GPAP_PROBE_WAVE_KERNEL(gpap_probe_stop_s8_w1, 8, 1)
+GPAP_PROBE_KERNEL(GPAP_KEY(probe_stop, _w0), GPAP_SPLIT(prm, 6), 1)
+#ifdef GPAP_WAVE_WORD
+GPAP_PROBE_WAVE_KERNEL(GPAP_KEY(probe_stop, _w1), GPAP_SPLIT(prm, 6), 1)
+#endif
 #endif
 
 /* bcp.py::_bcp_rebase_kernel: after a fold (QueuedCall::fold) move row k from the old baseline
@@ -1189,12 +1237,13 @@ GPAP_PROBE_WAVE_KERNEL(gpap_probe_stop_s8_w1, 8, 1)
  * which are all the two baselines differ in. The fold's trail is row 0 of `trail` and its
  * length tail[0], left there by the fold, so the host does not wait for it. A work group of
  * GPAP_WAVE_W lanes per row, every lane at gpap_wave_clean's barrier.
+ * It copies words and reads no split, so it takes no SHIFT, and needs no atomic.
  * Extent: (rows). Scalars: M, NW. */
 __kernel GPAP_WAVE_GROUP
-void gpap_rebase(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),
+void GPAP_KEY0(rebase)(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),
                  GPAP_ROW_PARAMS(trail), __global const int *tail, __global const int *occ_off,
                  __global const int *occ_mid, __global const int *occ_cls,
-                 __global const uint *init, __global const uint *ab_init)
+                 __global const gpap_word *init, __global const uint *ab_init)
 {
     __local int seg_s[GPAP_WAVE_W];
     GPAP_STATE_ROWS
@@ -1204,7 +1253,7 @@ void gpap_rebase(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(
     const long NW = prm[GPAP_PRM_ARG + 1];
     const int n = tail[0];
     __global const int *fold = (__global const int *)gpap_row(&trail, 0, 0);   /* piece 0 */
-    gpap_wave_clean(gpap_row(&st, k, M), init, fold, occ_off, occ_mid, occ_cls, seg_s, n, M);
+    gpap_wave_clean(gpap_word_row(&st, k, M), init, fold, occ_off, occ_mid, occ_cls, seg_s, n, M);
     gpap_clean_bitmap(gpap_row(&ab, k, NW), ab_init, fold, n, NW, (int)get_local_id(0),
                       GPAP_WAVE_W);
 }
@@ -1233,7 +1282,7 @@ void gpap_rebase(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(
  * writes them and seeds every propagation, as Triton's thread 0 stores and seeds, and the lanes
  * branch only on what they all read alike. Every row is at the baseline when the launch ends.
  * Extent: (rows), or (rows / 2) for the windowed walk. Scalars: M, NW, B, TRAIL_CAP, N_JOBS,
- * and WIN for the windowed walk. */
+ * WIN for the windowed walk, SHIFT. */
 
 /* A WAVE vivify row's words in `sh`, beside the queue's: the job's clause length, what lane 0
  * left of the clause after a window's base conflicted, and whether lane 0 set a literal for the
@@ -1307,7 +1356,7 @@ int gpap_drop_window(__global const int *row_dec, __global char *row_keep, const
 void gpap_vivify_scalar_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
                             __global const int *dec, __global const int *occ_off,
                             __global const int *occ_mid, __global const int *occ_cls,
-                            __global const uint *init, __global const uint *ab_init,
+                            __global const gpap_word *init, __global const uint *ab_init,
                             const gpap_rows *trail, volatile __global int *next,
                             __global char *keep, __global long *rowsum, const int SHIFT,
                             const int STOP)
@@ -1319,7 +1368,7 @@ void gpap_vivify_scalar_row(__global const long *prm, const gpap_rows *st, const
     const int B = (int)prm[GPAP_PRM_ARG + 2];
     const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 3];
     const int n_jobs = (int)prm[GPAP_PRM_ARG + 4];
-    __global uint *st_row = gpap_row(st, k, M);
+    __global gpap_word *st_row = gpap_word_row(st, k, M);
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
@@ -1365,7 +1414,7 @@ void gpap_vivify_scalar_row(__global const long *prm, const gpap_rows *st, const
 void gpap_vivify_wave_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
                           __global const int *dec, __global const int *occ_off,
                           __global const int *occ_mid, __global const int *occ_cls,
-                          __global const uint *init, __global const uint *ab_init,
+                          __global const gpap_word *init, __global const uint *ab_init,
                           const gpap_rows *trail, volatile __global int *next,
                           __global char *keep, __global long *rowsum, volatile __local int *sh,
                           __local int *seg_s, __local int *seg_e, __local uint *seg_neg,
@@ -1380,7 +1429,7 @@ void gpap_vivify_wave_row(__global const long *prm, const gpap_rows *st, const g
     const int B = (int)prm[GPAP_PRM_ARG + 2];
     const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 3];
     const int n_jobs = (int)prm[GPAP_PRM_ARG + 4];
-    __global uint *st_row = gpap_row(st, k, M);
+    __global gpap_word *st_row = gpap_word_row(st, k, M);
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
@@ -1439,7 +1488,7 @@ void gpap_vivify_wave_row(__global const long *prm, const gpap_rows *st, const g
 void gpap_vivify_win_scalar_row(__global const long *prm, const gpap_rows *st,
                                 const gpap_rows *ab, __global const int *dec,
                                 __global const int *occ_off, __global const int *occ_mid,
-                                __global const int *occ_cls, __global const uint *init,
+                                __global const int *occ_cls, __global const gpap_word *init,
                                 __global const uint *ab_init, const gpap_rows *trail,
                                 volatile __global int *next, __global char *keep,
                                 __global long *rowsum, const int SHIFT, const int STOP)
@@ -1452,8 +1501,8 @@ void gpap_vivify_win_scalar_row(__global const long *prm, const gpap_rows *st,
     const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 3];
     const int n_jobs = (int)prm[GPAP_PRM_ARG + 4];
     const int WIN = (int)prm[GPAP_PRM_ARG + 5];
-    __global uint *st_w = gpap_row(st, 2 * k, M);   /* the work row */
-    __global uint *st_b = gpap_row(st, 2 * k + 1, M);   /* the base row */
+    __global gpap_word *st_w = gpap_word_row(st, 2 * k, M);   /* the work row */
+    __global gpap_word *st_b = gpap_word_row(st, 2 * k + 1, M);   /* the base row */
     __global uint *ab_w = gpap_row(ab, 2 * k, NW);
     __global uint *ab_b = gpap_row(ab, 2 * k + 1, NW);
     __global int *tr_w = (__global int *)gpap_row(trail, 2 * k, TRAIL_CAP);
@@ -1478,7 +1527,7 @@ void gpap_vivify_win_scalar_row(__global const long *prm, const gpap_rows *st,
                 for (int p = lo - 1; p < hi && live != 0; ++p) {
                     const int base = p < lo;
                     if (!base && (row_dec[p] < 0 || row_keep[p] == 0 || alive < 2)) continue;
-                    __global uint *st_r = base ? st_b : st_w;
+                    __global gpap_word *st_r = base ? st_b : st_w;
                     __global uint *ab_r = base ? ab_b : ab_w;
                     __global int *tr_r = base ? tr_b : tr_w;
                     gpap_trail t = {0, 0, 0, 0};
@@ -1532,7 +1581,7 @@ void gpap_vivify_win_scalar_row(__global const long *prm, const gpap_rows *st,
 void gpap_vivify_win_wave_row(__global const long *prm, const gpap_rows *st, const gpap_rows *ab,
                               __global const int *dec, __global const int *occ_off,
                               __global const int *occ_mid, __global const int *occ_cls,
-                              __global const uint *init, __global const uint *ab_init,
+                              __global const gpap_word *init, __global const uint *ab_init,
                               const gpap_rows *trail, volatile __global int *next,
                               __global char *keep, __global long *rowsum,
                               volatile __local int *sh, __local int *seg_s, __local int *seg_e,
@@ -1548,8 +1597,8 @@ void gpap_vivify_win_wave_row(__global const long *prm, const gpap_rows *st, con
     const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 3];
     const int n_jobs = (int)prm[GPAP_PRM_ARG + 4];
     const int WIN = (int)prm[GPAP_PRM_ARG + 5];
-    __global uint *st_w = gpap_row(st, 2 * k, M);   /* the work row */
-    __global uint *st_b = gpap_row(st, 2 * k + 1, M);   /* the base row */
+    __global gpap_word *st_w = gpap_word_row(st, 2 * k, M);   /* the work row */
+    __global gpap_word *st_b = gpap_word_row(st, 2 * k + 1, M);   /* the base row */
     __global uint *ab_w = gpap_row(ab, 2 * k, NW);
     __global uint *ab_b = gpap_row(ab, 2 * k + 1, NW);
     __global int *tr_w = (__global int *)gpap_row(trail, 2 * k, TRAIL_CAP);
@@ -1580,7 +1629,7 @@ void gpap_vivify_win_wave_row(__global const long *prm, const gpap_rows *st, con
                 for (int p = lo - 1; p < hi && live != 0; ++p) {
                     const int base = p < lo;
                     if (!base && (row_dec[p] < 0 || row_keep[p] == 0 || alive < 2)) continue;
-                    __global uint *st_r = base ? st_b : st_w;
+                    __global gpap_word *st_r = base ? st_b : st_w;
                     __global uint *ab_r = base ? ab_b : ab_w;
                     __global int *tr_r = base ? tr_b : tr_w;
                     if (lane == 0) {
@@ -1646,7 +1695,7 @@ void gpap_vivify_win_wave_row(__global const long *prm, const gpap_rows *st, con
 void gpap_vivify_prefix_scalar_row(__global const long *prm, const gpap_rows *st,
                                    const gpap_rows *ab, __global const int *dec,
                                    __global const int *occ_off, __global const int *occ_mid,
-                                   __global const int *occ_cls, __global const uint *init,
+                                   __global const int *occ_cls, __global const gpap_word *init,
                                    __global const uint *ab_init, const gpap_rows *trail,
                                    volatile __global int *next, __global char *keep,
                                    __global long *rowsum, const int SHIFT, const int STOP)
@@ -1658,7 +1707,7 @@ void gpap_vivify_prefix_scalar_row(__global const long *prm, const gpap_rows *st
     const int B = (int)prm[GPAP_PRM_ARG + 2];
     const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 3];
     const int n_jobs = (int)prm[GPAP_PRM_ARG + 4];
-    __global uint *st_row = gpap_row(st, k, M);
+    __global gpap_word *st_row = gpap_word_row(st, k, M);
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
@@ -1718,7 +1767,7 @@ void gpap_vivify_prefix_scalar_row(__global const long *prm, const gpap_rows *st
 void gpap_vivify_prefix_wave_row(__global const long *prm, const gpap_rows *st,
                                  const gpap_rows *ab, __global const int *dec,
                                  __global const int *occ_off, __global const int *occ_mid,
-                                 __global const int *occ_cls, __global const uint *init,
+                                 __global const int *occ_cls, __global const gpap_word *init,
                                  __global const uint *ab_init, const gpap_rows *trail,
                                  volatile __global int *next, __global char *keep,
                                  __global long *rowsum, volatile __local int *sh,
@@ -1734,7 +1783,7 @@ void gpap_vivify_prefix_wave_row(__global const long *prm, const gpap_rows *st,
     const int B = (int)prm[GPAP_PRM_ARG + 2];
     const int TRAIL_CAP = (int)prm[GPAP_PRM_ARG + 3];
     const int n_jobs = (int)prm[GPAP_PRM_ARG + 4];
-    __global uint *st_row = gpap_row(st, k, M);
+    __global gpap_word *st_row = gpap_word_row(st, k, M);
     __global uint *ab_row = gpap_row(ab, k, NW);
     __global int *trail_row = (__global int *)gpap_row(trail, k, TRAIL_CAP);
 
@@ -1812,7 +1861,7 @@ void gpap_vivify_prefix_wave_row(__global const long *prm, const gpap_rows *st,
     __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
                        __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, __global const uint *ab_init,              \
+                       __global const gpap_word *init, __global const uint *ab_init,              \
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *keep,      \
                        __global long *rowsum)                                                \
     {                                                                                         \
@@ -1827,7 +1876,7 @@ void gpap_vivify_prefix_wave_row(__global const long *prm, const gpap_rows *st,
     void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),            \
                        __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, __global const uint *ab_init,              \
+                       __global const gpap_word *init, __global const uint *ab_init,              \
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *keep,      \
                        __global long *rowsum)                                                \
     {                                                                                         \
@@ -1845,7 +1894,7 @@ void gpap_vivify_prefix_wave_row(__global const long *prm, const gpap_rows *st,
     __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
                        __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, __global const uint *ab_init,              \
+                       __global const gpap_word *init, __global const uint *ab_init,              \
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *keep,      \
                        __global long *rowsum)                                                \
     {                                                                                         \
@@ -1860,7 +1909,7 @@ void gpap_vivify_prefix_wave_row(__global const long *prm, const gpap_rows *st,
     void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),            \
                        __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, __global const uint *ab_init,              \
+                       __global const gpap_word *init, __global const uint *ab_init,              \
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *keep,      \
                        __global long *rowsum)                                                \
     {                                                                                         \
@@ -1878,7 +1927,7 @@ void gpap_vivify_prefix_wave_row(__global const long *prm, const gpap_rows *st,
     __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
                        __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, __global const uint *ab_init,              \
+                       __global const gpap_word *init, __global const uint *ab_init,              \
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *keep,      \
                        __global long *rowsum)                                                \
     {                                                                                         \
@@ -1893,7 +1942,7 @@ void gpap_vivify_prefix_wave_row(__global const long *prm, const gpap_rows *st,
     void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),            \
                        __global const int *dec, __global const int *occ_off,                 \
                        __global const int *occ_mid, __global const int *occ_cls,             \
-                       __global const uint *init, __global const uint *ab_init,              \
+                       __global const gpap_word *init, __global const uint *ab_init,              \
                        GPAP_ROW_PARAMS(trail), __global int *next, __global char *keep,      \
                        __global long *rowsum)                                                \
     {                                                                                         \
@@ -1908,35 +1957,30 @@ void gpap_vivify_prefix_wave_row(__global const long *prm, const gpap_rows *st,
     }
 
 /* Each in the queue kernel's two builds (bcp.py, _claim). */
-GPAP_VIVIFY_KERNEL(gpap_vivify_s16_w0, 16, 0)
-GPAP_VIVIFY_KERNEL(gpap_vivify_s8_w0, 8, 0)
-GPAP_VIVIFY_WAVE_KERNEL(gpap_vivify_s16_w1, 16, 0)
-GPAP_VIVIFY_WAVE_KERNEL(gpap_vivify_s8_w1, 8, 0)
-GPAP_VIVIFY_WIN_KERNEL(gpap_vivify_win_s16_w0, 16, 0)
-GPAP_VIVIFY_WIN_KERNEL(gpap_vivify_win_s8_w0, 8, 0)
-GPAP_VIVIFY_WIN_WAVE_KERNEL(gpap_vivify_win_s16_w1, 16, 0)
-GPAP_VIVIFY_WIN_WAVE_KERNEL(gpap_vivify_win_s8_w1, 8, 0)
-GPAP_VIVIFY_PREFIX_KERNEL(gpap_vivify_prefix_s16_w0, 16, 0)
-GPAP_VIVIFY_PREFIX_KERNEL(gpap_vivify_prefix_s8_w0, 8, 0)
-GPAP_VIVIFY_PREFIX_WAVE_KERNEL(gpap_vivify_prefix_s16_w1, 16, 0)
-GPAP_VIVIFY_PREFIX_WAVE_KERNEL(gpap_vivify_prefix_s8_w1, 8, 0)
+GPAP_VIVIFY_KERNEL(GPAP_KEY(vivify, _w0), GPAP_SPLIT(prm, 5), 0)
+GPAP_VIVIFY_WIN_KERNEL(GPAP_KEY(vivify_win, _w0), GPAP_SPLIT(prm, 6), 0)
+GPAP_VIVIFY_PREFIX_KERNEL(GPAP_KEY(vivify_prefix, _w0), GPAP_SPLIT(prm, 5), 0)
+#ifdef GPAP_WAVE_WORD
+GPAP_VIVIFY_WAVE_KERNEL(GPAP_KEY(vivify, _w1), GPAP_SPLIT(prm, 5), 0)
+GPAP_VIVIFY_WIN_WAVE_KERNEL(GPAP_KEY(vivify_win, _w1), GPAP_SPLIT(prm, 6), 0)
+GPAP_VIVIFY_PREFIX_WAVE_KERNEL(GPAP_KEY(vivify_prefix, _w1), GPAP_SPLIT(prm, 5), 0)
+#endif
 #ifdef GPAP_HAS_CLOCK
-GPAP_VIVIFY_KERNEL(gpap_vivify_stop_s16_w0, 16, 1)
-GPAP_VIVIFY_KERNEL(gpap_vivify_stop_s8_w0, 8, 1)
-GPAP_VIVIFY_WAVE_KERNEL(gpap_vivify_stop_s16_w1, 16, 1)
-GPAP_VIVIFY_WAVE_KERNEL(gpap_vivify_stop_s8_w1, 8, 1)
-GPAP_VIVIFY_WIN_KERNEL(gpap_vivify_win_stop_s16_w0, 16, 1)
-GPAP_VIVIFY_WIN_KERNEL(gpap_vivify_win_stop_s8_w0, 8, 1)
-GPAP_VIVIFY_WIN_WAVE_KERNEL(gpap_vivify_win_stop_s16_w1, 16, 1)
-GPAP_VIVIFY_WIN_WAVE_KERNEL(gpap_vivify_win_stop_s8_w1, 8, 1)
-GPAP_VIVIFY_PREFIX_KERNEL(gpap_vivify_prefix_stop_s16_w0, 16, 1)
-GPAP_VIVIFY_PREFIX_KERNEL(gpap_vivify_prefix_stop_s8_w0, 8, 1)
-GPAP_VIVIFY_PREFIX_WAVE_KERNEL(gpap_vivify_prefix_stop_s16_w1, 16, 1)
-GPAP_VIVIFY_PREFIX_WAVE_KERNEL(gpap_vivify_prefix_stop_s8_w1, 8, 1)
+GPAP_VIVIFY_KERNEL(GPAP_KEY(vivify_stop, _w0), GPAP_SPLIT(prm, 5), 1)
+GPAP_VIVIFY_WIN_KERNEL(GPAP_KEY(vivify_win_stop, _w0), GPAP_SPLIT(prm, 6), 1)
+GPAP_VIVIFY_PREFIX_KERNEL(GPAP_KEY(vivify_prefix_stop, _w0), GPAP_SPLIT(prm, 5), 1)
+#ifdef GPAP_WAVE_WORD
+GPAP_VIVIFY_WAVE_KERNEL(GPAP_KEY(vivify_stop, _w1), GPAP_SPLIT(prm, 5), 1)
+GPAP_VIVIFY_WIN_WAVE_KERNEL(GPAP_KEY(vivify_win_stop, _w1), GPAP_SPLIT(prm, 6), 1)
+GPAP_VIVIFY_PREFIX_WAVE_KERNEL(GPAP_KEY(vivify_prefix_stop, _w1), GPAP_SPLIT(prm, 5), 1)
+#endif
 #endif
 
 /* ------------------------------------------------------------------ support kernels */
 
+/* The kernels that read no packed word are the int32 program's alone (GPAP_WORD64, above):
+ * every one here but sound_rows. A packed row is copied as the uints it is made of. */
+#ifndef GPAP_WORD64
 /* helpers.py::bcast_rows — dst (K, n_cols) int32 <- src (n_cols,) broadcast over rows. `dst`
  * is a row buffer. Extent: (K, n_cols). Scalars: n_cols. */
 __kernel void gpap_bcast_rows(__global const long *prm, GPAP_ROW_PARAMS(dst),
@@ -1979,9 +2023,11 @@ __kernel void gpap_complete_mask(__global const long *prm, GPAP_ROW_PARAMS(ab),
     out[k] = (char)sel;
 }
 
+#endif /* GPAP_WORD64 */
+
 /* helpers.py::sound_rows — per selected row i: bad[i] = 1 iff some clause is EMPTIED. Long
  * clauses read their packed word's count, binary and unit clauses the bitmap through the
- * (n_pairs, 2) pair list. Extent: (n_rows). Scalars: M, NW, n_pairs. */
+ * (n_pairs, 2) pair list. Extent: (n_rows). Scalars: M, NW, n_pairs, SHIFT. */
 #define GPAP_SOUND_ROWS_KERNEL(NAME, SHIFT)                                                   \
     __kernel void NAME(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_PARAMS(ab),   \
                        __global const int *rows, __global const int *pairs,                  \
@@ -1995,12 +2041,12 @@ __kernel void gpap_complete_mask(__global const long *prm, GPAP_ROW_PARAMS(ab),
         const long NW = prm[GPAP_PRM_ARG + 1];                                                \
         const long n_pairs = prm[GPAP_PRM_ARG + 2];                                           \
         const long r = (long)rows[i];                                                         \
-        __global const uint *st_row = gpap_row(&st, r, M);                                    \
+        __global const gpap_word *st_row = gpap_word_row(&st, r, M);                          \
         __global const uint *ab_row = gpap_row(&ab, r, NW);                                   \
-        const uint SAT_MASK = (1u << SHIFT) - 1u;                                             \
+        const gpap_word SAT_MASK = ((gpap_word)1 << SHIFT) - 1;                               \
         int emptied = 0;                                                                      \
         for (long c = 0; c < M; ++c)                                                          \
-            if ((st_row[c] & SAT_MASK) == 0u) emptied = 1;                                    \
+            if ((st_row[c] & SAT_MASK) == 0) emptied = 1;                                     \
         for (long j = 0; j < n_pairs; ++j) {                                                  \
             const int na = pairs[2 * j] ^ 1;                                                  \
             const int nb = pairs[2 * j + 1] ^ 1;                                              \
@@ -2011,9 +2057,9 @@ __kernel void gpap_complete_mask(__global const long *prm, GPAP_ROW_PARAMS(ab),
         bad[i] = (char)emptied;                                                               \
     }
 
-GPAP_SOUND_ROWS_KERNEL(gpap_sound_rows_s16, 16)
-GPAP_SOUND_ROWS_KERNEL(gpap_sound_rows_s8, 8)
+GPAP_SOUND_ROWS_KERNEL(GPAP_KEY0(sound_rows), GPAP_SPLIT(prm, 3))
 
+#ifndef GPAP_WORD64
 /* helpers.py::var_bits — out (n_rows, n_cols) int8 = 1 iff variable cols[j] is TRUE in row
  * rows[i]. Extent: (n_rows, n_cols). Scalars: n_cols, NW. */
 __kernel void gpap_var_bits(__global const long *prm, GPAP_ROW_PARAMS(ab),
@@ -2095,3 +2141,4 @@ __kernel void gpap_sum_i32_acc(__global const long *prm, __global const int *src
         acc[0] += total;
     }
 }
+#endif /* GPAP_WORD64 */

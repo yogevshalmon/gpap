@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 follows the rule in [CONTRIBUTING.md](CONTRIBUTING.md): an ABI break moves its soname, an additive
 change to its C ABI does not.
 
+## Unreleased
+
+libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, against it.
+
+### Engine
+- ABI break, soname 3 (libgpap 0.6.0): the packed word's layout follows from the formula
+  (issue 49). An int32 word's split is derived from the variable count and passed to the kernels
+  at launch, where two splits were compiled in, and a formula whose longest clause does not fit
+  runs on an int64 word instead of being refused. `gpap_packed_shift` replaces
+  `gpap_packed_envelope` (Python: `packed_shift` for `packed_envelope` and `clauses_envelope`;
+  C++: `packed_shift` for `is_supported`; `BCPEngine(force_shift=)` for `force_wide=`);
+  `gpap_row_bytes` and `gpap_compute_k_safe` take the layout (in C++ with no default after it,
+  so a 0.5 call fails to compile); `gpap_packed_rows` fills int64 words; `force_shift` takes any int32 split or 32, the int64 word, and `GPAP_SHIFT` pins one
+  for every engine. A host plug updates its launches: kernel keys name the word (`.p32`,
+  `.p64`), every kernel that reads one takes the split last, and `bcp.cl` compiles a second
+  time for the int64 word (`-D GPAP_WORD64`). Measured:
+  [docs/findings/PACKED_WORD_FINDINGS.md](docs/findings/PACKED_WORD_FINDINGS.md).
+
 ## 0.5.0 — 2026-12-14
 
 libgpap 0.5.0 moves the soname to 2: rebuild C and C++ callers against it. gpap no longer

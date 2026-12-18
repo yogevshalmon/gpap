@@ -572,23 +572,32 @@ def test_marks_and_kept_states_change_no_result(monkeypatch, env, seed, mode):
 
 # -------------------------------------------------------------------- the engine afterwards
 
+@pytest.mark.parametrize("shift", [0, 32])
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("which", ["chain", "deep"])
-def test_every_queued_row_is_at_the_new_baseline(which, mode):
+def test_every_queued_row_is_at_the_new_baseline(monkeypatch, which, mode, shift):
     """After folds on the queue, every one of the call's rows holds the new baseline's packed
     words and bitmap: the rebase rewrote exactly what each fold changed, and the probe kernel
     left every row it ran at the baseline. Compared against an engine that reached the same root
     by gpap_assume_units and a reset (a broadcast), word for word, with a shallow chain of folds
-    and with one fold deep enough to take the streaming branch, with either kernel."""
+    and with one fold deep enough to take the streaming branch, with either kernel, on the
+    formula's own split and on the int64 word (shift 32), whose probe and rebase kernels are
+    built apart and whose root must be the int32 word's."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(13)
     if which == "chain":
         nv, clauses, _ = failed_chain(rng, links=20, noise=300)
     else:
         nv, clauses = deep_fold(rng)
-    e, rec = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=16)
+    e, rec = _fixpoint(nv, clauses, engine_kw={"mode": mode, "force_shift": shift}, batch=16)
     assert rec["folds"] >= 1 and e.queue_stats()[0] > 0
     root = e.flushed_assignment()
-    ref = _engine(nv, clauses)
+    if shift:
+        assert e.shift == shift
+        own, _ = _fixpoint(nv, clauses, engine_kw={"mode": mode}, batch=16)
+        assert own.shift != shift and np.array_equal(own.flushed_assignment(), root), \
+            "the int64 word reached another root"
+    ref = _engine(nv, clauses, force_shift=shift)
     idx = np.flatnonzero(root)
     ref.assume_units(np.where(idx % 2 == 0, idx // 2 + 1, -(idx // 2 + 1)).astype(np.int32))
     assert np.array_equal(ref.flushed_assignment(), root)
@@ -700,19 +709,25 @@ def _stops_by_name(e) -> bool:
     return e.backend == "cuda" or ("CUDA" in name and "PoCL" not in name)
 
 
-def test_a_slice_of_zero_moves_no_fold(monkeypatch):
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+@pytest.mark.parametrize("shift", [0, 32])
+def test_a_slice_of_zero_moves_no_fold(monkeypatch, shift, mode):
     """A watchdog's slice stops a block's launch and the next launch resumes it, inside the
     block, so no fold moves: with a slice of 0, one probe a launch, the failed literals in order,
-    the folds and the passes are those of the call that runs a block a launch."""
+    the folds and the passes are those of the call that runs a block a launch. With either probe
+    kernel pinned (the queue runs WAVE unless one is) and on both words, so each of the four
+    probe builds that stop runs: only a launch with a deadline or a slice reaches them."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
     rng = random.Random(14)
     nv, clauses, _ = failed_chain(rng, links=30, noise=400)
+    kw = {"force_shift": shift, "mode": mode}
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "0")
-    e0, a = _fixpoint(nv, clauses, batch=4)
+    e0, a = _fixpoint(nv, clauses, engine_kw=kw, batch=4)
     monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1")
     monkeypatch.setenv("GPAP_QUEUE_WATCHDOG", "1")
     monkeypatch.setenv("GPAP_QUEUE_SLICE", "0")
     try:
-        e1, b = _fixpoint(nv, clauses, batch=4)
+        e1, b = _fixpoint(nv, clauses, engine_kw=kw, batch=4)
     except _core.GpapError as err:
         if "GPAP_QUEUE_CLOCK" in str(err) and not _stops_by_name(e0):
             pytest.skip("this device has no clock a queued launch can stop at")
@@ -721,4 +736,5 @@ def test_a_slice_of_zero_moves_no_fold(monkeypatch):
     assert (a["probed"], a["folds"], a["passes"]) == (b["probed"], b["folds"], b["passes"])
     assert e1.queue_stats()[:2] == (b["probed"], b["probed"]), "one probe a launch"
     assert e0.queue_stats()[0] < e1.queue_stats()[0]
+    assert e1.queue_mode() == mode
 

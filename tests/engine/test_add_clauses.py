@@ -95,7 +95,7 @@ _KINDS = {"unit": [1], "binary": [2], "long": [3, 4, 5], "mixed": [1, 2, 3, 4]}
 
 @pytest.mark.parametrize("kind", list(_KINDS))
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
-@pytest.mark.parametrize("shift", [16, 8])
+@pytest.mark.parametrize("shift", [16, 8, 32])
 def test_an_add_answers_as_a_rebuild(kind, mode, shift):
     """Engine(F0), assume U, add C answers as Engine(F0 + C), assume U: the new clauses keep
     the units assumed before them, their words are the ones the kernels would have kept, and
@@ -203,16 +203,36 @@ def test_an_add_on_a_formula_that_already_conflicts_stays_conflicted():
 
 
 def test_a_clause_the_split_cannot_hold_is_refused():
-    """The split never changes with an add (N does not): on an engine pinned to the 8|24 split,
-    a clause longer than its 255 literals is GPAP_ERR_ENVELOPE, and nothing changes."""
+    """The split never changes with an add (N does not): on an engine pinned to an 8-bit count
+    field, a clause longer than its 255 literals is GPAP_ERR_ENVELOPE, and nothing changes."""
     rng = random.Random(8)
     nv = 400
     f0 = _planted(rng, nv, 300, [2, 3], _model(rng, nv))
     a = _engine(nv, f0, force_shift=8)
     a.reset(4)
-    with pytest.raises(_core.EnvelopeError, match="packed split"):
+    with pytest.raises(_core.EnvelopeError, match="packed word"):
         a.add_clauses([list(range(1, 301))])
     assert (a.K, a.num_clauses, a.shift) == (4, len(f0), 8)
+
+
+def test_an_add_never_moves_the_split_and_the_int64_word_takes_the_refused_clause(monkeypatch):
+    """The layout is the variable count's (gpap_packed_shift), so a long clause added later
+    finds the count field the engine was created with: 400 variables leave 22 bits, and the
+    300-literal clause the 8-bit pin above refuses fits with no pin. An engine on the int64
+    word takes it too. Each then answers as an engine built on the whole formula in its own
+    layout, and none changed its layout for the add."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
+    rng = random.Random(9)
+    nv = 400
+    model = _model(rng, nv)
+    f0 = _planted(rng, nv, 300, [2, 3], model)
+    long_clause = [v if model[v] else -v for v in range(1, 301)]     # true under the model
+    for pin, want in ((0, 22), (32, 32)):
+        a = _engine(nv, f0, force_shift=pin)
+        assert a.shift == want
+        a.add_clauses([long_clause])
+        assert (a.shift, a.num_clauses) == (want, len(f0) + 1)
+        _assert_same(a, _engine(nv, f0 + [long_clause], force_shift=pin), _sets(rng, nv, 64))
 
 
 def test_dispatch_after_an_add_is_a_fresh_engines():
@@ -395,7 +415,8 @@ def test_a_hundred_adds_leak_nothing():
         added += c
         assert _core.mem_held(0) - base == a.mem_held
     fresh = _engine(nv, f0 + added)
-    assert a.mem_held_formula == fresh.mem_held_formula - 4 * fresh.num_long
+    word = 8 if fresh.shift == 32 else 4               # the packed word ($GPAP_SHIFT pins it)
+    assert a.mem_held_formula == fresh.mem_held_formula - word * fresh.num_long
     del a, fresh
     gc.collect()
     assert _core.mem_held(0) == base

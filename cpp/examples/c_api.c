@@ -103,8 +103,9 @@ static int demo_sampling(const char *path, int32_t K, int32_t B, int64_t seed) {
 
     CHECK("formula_from_dimacs", gpap_formula_from_dimacs(path, &f));
     gpap_formula_info_get(f, &info);
-    printf("%s: %d vars, %d clauses, longest clause %d, packed split %d|%d\n", path,
-           info.num_vars, info.num_clauses, info.max_clause_len, info.shift, 32 - info.shift);
+    printf("%s: %d vars, %d clauses, longest clause %d, packed word %d|%d\n", path,
+           info.num_vars, info.num_clauses, info.max_clause_len, info.shift,
+           (info.shift == 32 ? 64 : 32) - info.shift);       /* 32|32: the int64 word */
 
     CHECK("engine_create", gpap_engine_create(f, NULL, &e));
     CHECK("engine_reset", gpap_engine_reset(e, K));

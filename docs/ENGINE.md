@@ -33,7 +33,7 @@ The lists are one CSR array shared read-only by every row.
 |---|---|---|---|
 | 1 (unit) | asserted once, at construction, into the flush cache (§3) | none | nothing |
 | 2 (binary) | an implication edge in `occ`: the entry for `(~l \| b)` in `occ[l]` carries `b` itself | none | one bitmap `atomic_or` (§2) |
-| ≥ 3 (long) | a clause index in `occ`, plus one packed counter word per row | 4 bytes | one `atomic_add` on that word (§2) |
+| ≥ 3 (long) | a clause index in `occ`, plus one packed counter word per row | 4 bytes (8 on the int64 word, §2) | one `atomic_add` on that word (§2) |
 
 On circuit CNFs 59–82% of clauses are binary and only 10–23% are long, so per-row state is
 `4·M_long` bytes rather than `4·M`. Within each `occ[l]` segment the binary entries come first
@@ -48,7 +48,7 @@ one atomic, and its return value resolves any race between lanes of the WAVE ker
 
 | state | one word holds | the update | what the old value says |
 |---|---|---|---|
-| long clause — `(K, M_long)` int32 | `sat_count` in the low `SHIFT` bits; the sum of the surviving literal indices mod 2^(32−SHIFT) above | `atomic_add(−(1 + (¬l ≪ SHIFT)))` | old count 1: this update emptied the clause (conflict); old count 2: it is now unit, and the forced literal is `(old_sum − ¬l) & MASK` |
+| long clause — `(K, M_long)` words | `sat_count` in the low `SHIFT` bits; the sum of the surviving literal indices, modulo its field, above | `atomic_add(−(1 + (¬l ≪ SHIFT)))` | old count 1: this update emptied the clause (conflict); old count 2: it is now unit, and the forced literal is `(old_sum − ¬l) & MASK` |
 | assignment — `(K, ⌈2N/32⌉)` int32 bitmap | bit `l` = literal `l` is true | `atomic_or(1 ≪ (l & 31))` | old bit `l`: duplicate, skip; old bit `l^1`: contradiction |
 
 Why a sum: when `sat_count` reaches 1 exactly one literal survives, so the sum of surviving
@@ -57,22 +57,22 @@ decrement only happens at `sat_count ≥ 1` (a row that reaches 0 has conflicted
 the `−1` never borrows into the sum, and the sum wraps off the top of the word.
 
 ```
- SHIFT = 16   (16|16 split: 2N ≤ 65,535, clause length ≤ 65,535)
-   bit:  31                     16 15                      0
-        +-------------------------+-------------------------+
-        |  Σ surviving lits % 2^16 |        sat_count        |
-        +-------------------------+-------------------------+
-
- SHIFT = 8    (8|24 "wide" split: 2N ≤ 16,777,215, clause length ≤ 255)
-   bit:  31                                  8 7            0
-        +--------------------------------------+--------------+
-        |      Σ surviving lits % 2^24          |  sat_count   |
-        +--------------------------------------+--------------+
+ an int32 word: SHIFT = 32 − (the bits the value 2N needs)
+   bit:  31                      SHIFT SHIFT−1              0
+        +---------------------------+-----------------------+
+        |     Σ surviving lits      |       sat_count       |
+        +---------------------------+-----------------------+
+ an int64 word: SHIFT = 32, both fields 32 bits
 ```
 
-The split is chosen per formula — 16|16 when it fits, else 8|24. A formula outside both
-envelopes is rejected at construction; there is no slower fallback. Why a bitmap: `l` and `l^1`
-share a 32-bit word, so one load (or one atomic) answers free / duplicate / contradiction
+One rule picks the layout (`gpap_packed_shift`): the sum field as wide as 2N needs, the count
+field the rest of an int32 word. It follows from the variable count alone, so added clauses
+never move it; as a kernel argument, it lets every split run the same binaries. A formula whose
+longest clause does not fit takes the int64 word, slower, at 8 bytes a long clause; only a plug
+without the int64 kernels refuses one, at its creation. `force_shift` or
+`GPAP_SHIFT` pins a layout
+([findings/PACKED_WORD_FINDINGS.md](findings/PACKED_WORD_FINDINGS.md)). Why a bitmap: `l` and
+`l^1` share a 32-bit word, so one load (or one atomic) answers free / duplicate / contradiction
 together, and the assignment is 8× smaller than a byte per literal.
 
 ## 3. Lifecycle
@@ -303,9 +303,8 @@ The sizes:
   Later blocks grow eightfold while launches take under 50 ms and eight times the last launch
   fits what is left of the budget, which is checked between launches, so a sweep ends within
   about one launch of it. Growth starts from the sets a launch took, which a block cut to keep
-  its job matrix in bounds makes fewer. A GPU that cannot say whether a watchdog kills its
-  kernels is taken to have one, since it may drive a display ([OPENCL.md](OPENCL.md));
-  `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports. Sizing these launches from
+  its job matrix in bounds makes fewer. Whether a device has a watchdog, and the switch that
+  overrides it, are in the knob table (§8). Sizing these launches from
   counted work did not hold against a budget
   ([PROBE_QUEUE_FINDINGS.md](findings/PROBE_QUEUE_FINDINGS.md) §13). No answer depends on the
   sizes.
@@ -345,7 +344,7 @@ Nobody names K. Every face sizes it from the formula and the GPU, by one rule
 (`size_rows` in `cpp/src/memory.cpp`):
 
 ```
-row_bytes = 4·M_long  +  4·⌈2N/32⌉  +  4·trail_cap  +  flags and counters
+row_bytes = w·M_long  +  4·⌈2N/32⌉  +  4·trail_cap  +  flags and counters     (w = 4; 8 for the int64 word of §2)
 K         = min( rows the memory bounds leave ,  cap )
 cap       = 64 · resident warps                   (262,144 where they are unknown: OpenCL)
 ```
@@ -442,9 +441,10 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 | | effect | default |
 |---|---|---|
 | `GPAP_KERNEL=scalar\|wave` | force the propagate kernel | auto (§4) |
+| `GPAP_SHIFT=<1..30\|32>` | pin the packed layout for every engine whose options pin none (§2): an int32 split, or the int64 word. A split that does not hold the formula refuses the engine; another value is an error | the formula's own |
 | `GPAP_CLEAN=0` | disable CLEAN mode, the reset skip and the queue (exact legacy behaviour); `gpap_vivify`, which has no chunked path, is refused | on |
 | `GPAP_QUEUE=0` | run probe sweeps and flags-only checks in chunks, one set per row per launch (§6b); `gpap_vivify` is refused | on |
-| `GPAP_QUEUE_WATCHDOG=0\|1` | run queued launches as on a device without (0) or with (1) a kernel watchdog: 1 stops each launch after a slice, or keeps the clock's short launches where launches cannot stop; 0 lets a call with no budget take full ones (§6b). Read by every probe sweep and flags-only check, queued or not, and by a fixpoint wherever the plug has the `rebase` kernel; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
+| `GPAP_QUEUE_WATCHDOG=0\|1` | run queued launches as on a device without (0) or with (1) a kernel watchdog: 1 stops each launch after a slice, or keeps the clock's short launches where launches cannot stop; 0 lets a call with no budget take full ones (§6b). Read by every probe sweep and flags-only check, queued or not, every vivify call, and a fixpoint where the plug has `rebase`; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
 | `GPAP_QUEUE_CLOCK=0\|1` | run queued launches as on a device without (0) or with (1) a clock a launch stops itself at (§6b): 0 keeps the clock's short launches, for A/Bs, and the OpenCL plug then compiles its kernels without a clock ([OPENCL.md](OPENCL.md)); 1 refuses a call on a device without one. The engine reads it where `GPAP_QUEUE_WATCHDOG` is, and any other value refuses the call; the OpenCL plug reads it once, when it first lists its devices, so there a 0 holds for the process and any other value refuses the engine | what the device has |
 | `GPAP_QUEUE_SLICE=<seconds>` | how long a queued launch runs on a watchdog device before it stops and the next one resumes it (§6b); 0 runs one set a launch. A finite number, at least 0; anything else refuses the call | `kQueueWatchdogSliceS` (`cpp/src/queue_blocks.hpp`) |
 | `GPAP_MARKS=0` | run the fixpoint's probes as plain queued jobs: no marks, no kept states (§3). Same results | on |
@@ -467,7 +467,7 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 - **Every emitted model is verifiable** by anyone: a full assignment satisfying every clause,
   checked on the device before it is returned and re-checkable on the host.
 - **Validated** against a pure-Python reference BCP (`tests/reference/bcp.py`) and a reference
-  formula builder (`tests/reference/formula.py`), in both kernels and both packed splits, plus a
+  formula builder (`tests/reference/formula.py`), in both kernels and every packed layout, plus a
   bit-identical model-count gate that re-runs on every kernel change.
 
 ## 10. Where the evidence lives
