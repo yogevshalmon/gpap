@@ -14,7 +14,8 @@ Conventions shared with cpp/kernels/bcp.py:
     counts its blocks as (n - 1) // BLOCK + 1 and offsets its columns in int64: a column count
     can come within a block of INT32_MAX (2N near kMaxVars, a caller's var_bits request), where
     tl.cdiv's n + BLOCK - 1 wraps and the loop would run no block. n > 0: a plug launches no
-    empty extent.
+    empty extent. What the loop and the int64 offsets cost where rows are short:
+    docs/findings/PACKED_WORD_FINDINGS.md §7.
 
 Do not use a scalar atomic here: Triton executes scalar code redundantly on every thread of the
 program, which is benign for a store of a uniform value but multiplies an atomic counter by the

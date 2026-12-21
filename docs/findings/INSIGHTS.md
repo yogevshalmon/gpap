@@ -16,7 +16,7 @@ again before relying on it, or before calling the direction closed.
 
 | topic | file |
 |---|---|
-| the packed word's layout: a split passed at launch, and an int64 word (2026-12-14) | [PACKED_WORD_FINDINGS.md](PACKED_WORD_FINDINGS.md) |
+| the packed word's layout: a split passed at launch, and an int64 word (2026-12-14, 2026-12-18) | [PACKED_WORD_FINDINGS.md](PACKED_WORD_FINDINGS.md) |
 | vivification on the GPU: where its time goes, which rule and formula to choose, its speed against one core and CaDiCaL, on OpenCL (2026-12-08) | [VIVIFY_FINDINGS.md](VIVIFY_FINDINGS.md) |
 | the width-1 failed-literal fixpoint in the core: folds, the chase, marks and kept states (2026-11-27) | [FIXPOINT_FINDINGS.md](FIXPOINT_FINDINGS.md) |
 | the WAVE kernel's relaxed atomics, and the dispatch threshold re-measured (2026-11-26) | [KERNEL_AB_FINDINGS.md](KERNEL_AB_FINDINGS.md) |
@@ -45,6 +45,13 @@ again before relying on it, or before calling the direction closed.
 
 ## Engine & memory model
 
+- **After review, the int64 word runs at 0.72–0.86 of the int32 word's implications a second
+  (2026-12-18).** Geometric means on SAT Competition formulas, circuits and formulas 0.5.0
+  refused; single formulas down to 0.52. The kernels that copy rows of any width cost the
+  sampler 2.6–4.4% on small formulas at 442,368 rows on either kernel, or on the WAVE kernel
+  (0.3–1.5% on the scalar kernel at 32,768 rows), kept. Checks that read assignments back swing
+  with the host's free memory, not the engine (issue 130).
+  [PACKED_WORD](PACKED_WORD_FINDINGS.md) §7
 - **The packed word's split is a kernel argument, and an int64 word takes what no split holds
   (2026-12-14).** Passing the split at launch costs nothing against compiling it in, so one
   binary serves every split and the sum field is as wide as the variable count needs. An int64
