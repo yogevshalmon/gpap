@@ -437,15 +437,18 @@ def trail_cap(num_vars: int) -> int:
     return int(load().gpap_trail_cap(int(num_vars)))
 
 
-def row_bytes(num_long: int, N: int, shift: int, trail_cap_: int = 0) -> int:
+def row_bytes(num_long: int, N: int, trail_cap_: int = 0, *, shift: int) -> int:
     """Device bytes ONE row of engine state costs — the exact allocation list. `shift` is the
-    packed word's layout (`Formula.info.shift`, `Engine.shift`): the int64 word costs twice."""
+    packed word's layout (`Formula.info.shift`, `Engine.shift`): the int64 word costs twice. It
+    is keyword-only, so a 0.5 call, which passed the trail third, fails instead of reading the
+    trail as the layout."""
     return int(load().gpap_row_bytes(int(num_long), int(N), int(shift), int(trail_cap_)))
 
 
-def compute_k_safe(num_long: int, N: int, shift: int, gpu_mem_bytes: float,
-                   cap: "int | None" = None) -> int:
-    """Largest K fitting `gpu_mem_bytes` — a binding to the one model in cpp/src/calibrate.cpp."""
+def compute_k_safe(num_long: int, N: int, gpu_mem_bytes: float, cap: "int | None" = None, *,
+                   shift: int) -> int:
+    """Largest K fitting `gpu_mem_bytes` — a binding to the one model in cpp/src/calibrate.cpp.
+    `shift` is keyword-only, as in row_bytes."""
     return int(load().gpap_compute_k_safe(int(num_long), int(N), int(shift), int(gpu_mem_bytes),
                                           int(cap or 0)))
 

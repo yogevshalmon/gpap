@@ -23,15 +23,17 @@ def trail_cap(num_vars: int) -> int:
     return _core.trail_cap(num_vars)
 
 
-def row_bytes(num_long: int, N: int, shift: int) -> int:
+def row_bytes(num_long: int, N: int, *, shift: int) -> int:
     """Device bytes one row of engine state costs: the exact allocation list, not an estimate.
 
     `num_long` is the state clause count (`BCPEngine.num_long`), not `num_clauses` — only
     length>=3 clauses carry a packed word. Passing the total is the natural misreading and it is
     silent, costing a large fraction of the rows. `shift` is the packed word's layout
-    (`BCPEngine.shift`): the int64 word costs twice an int32 one. A caller that allocates
-    something else per row should add its own term rather than inventing a model."""
-    return _core.row_bytes(num_long, N, shift, _core.trail_cap(N))
+    (`BCPEngine.shift`): the int64 word costs twice an int32 one. It is keyword-only here and in
+    compute_k_safe, so a 0.5 compute_k_safe call, which passed the memory third, fails instead
+    of reading it as the layout. A caller that allocates something else per row should add its
+    own term rather than inventing a model."""
+    return _core.row_bytes(num_long, N, _core.trail_cap(N), shift=shift)
 
 
 def gpu_mem_available(device: "int | None" = None, fraction: float = 1.0) -> int:
@@ -70,11 +72,11 @@ def vram_budget_cap() -> int:
     return vram_budget_cap_mib() << 20
 
 
-def compute_k_safe(num_long: int, N: int, shift: int, gpu_mem_bytes: float,
-                   cap: "int | None" = None) -> int:
+def compute_k_safe(num_long: int, N: int, gpu_mem_bytes: float, cap: "int | None" = None, *,
+                   shift: int) -> int:
     """Largest K fitting `gpu_mem_bytes`; `cap` None/0 means uncapped. `num_long`, not
-    `num_clauses`, and the packed word's `shift` — see row_bytes."""
-    return _core.compute_k_safe(num_long, N, shift, gpu_mem_bytes, cap)
+    `num_clauses`, and the packed word's `shift`, keyword-only — see row_bytes."""
+    return _core.compute_k_safe(num_long, N, gpu_mem_bytes, cap, shift=shift)
 
 
 def default_k_cap(device: "int | None" = None) -> int:
