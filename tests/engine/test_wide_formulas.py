@@ -135,7 +135,7 @@ def test_the_top_of_the_variable_range_reads_back():
     block, leaving stale bytes in a readout that reports success. `assignment_rows` reads back
     exactly the literals a row holds TRUE, the last variable's included. Two rows: the formula
     takes about 17 GB of device memory and a row 4.6 GB. Needs 33 GB of device memory and 56 GB
-    of host memory (the build): skipped on smaller machines (a 40 GB A100 runs it)."""
+    of host memory (the build): skipped on smaller machines."""
     if _core.mem_available() < (33 << 30) or _host_available() < (56 << 30):
         pytest.skip("needs 33 GB of device memory and 56 GB of host memory")
     with pytest.raises(_core.GpapError, match="variables"):

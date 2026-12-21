@@ -460,7 +460,8 @@ struct gpap_formula {
        with GPAP_OCC_BIN_TAG (the sign bit), above it the untagged long clause index. */
     std::vector<int32_t> occ_clauses;
     /* (M) in original order: clause lengths and literal-index sums exact mod 2^32. packed_init
-       is (num_long) size | ((sum & mask) << shift); bin_pairs (2*num_bin) sorted pairs. */
+       is (num_long) words of packed_ints(shift) int32 each, packed_put(size, sum), int32 or
+       int64 by the shift; bin_pairs (2*num_bin) sorted pairs. */
     std::vector<int32_t> clause_sizes;
     std::vector<int32_t> lit_sum;
     std::vector<int32_t> packed_init;

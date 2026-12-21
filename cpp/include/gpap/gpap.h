@@ -169,13 +169,13 @@ gpap_status gpap_engine_trim(gpap_engine *e);
  * of the new formula per call, however many clauses it adds, so add clauses in batches, not one
  * call per launch. n == 0 does nothing. Refused with nothing changed: GPAP_ERR_ARG for a bad
  * literal or length, or during a queued call; GPAP_ERR_ENVELOPE for a clause longer than the
- * engine's int32 packed word counts (the variable count fixed its split at create; an engine
- * created with force_shift = 32 takes any length). Failed later (GPAP_ERR_MEMORY when the new formula does not fit
- * beside the old one, under a limit or, where free memory is measured, outside the memory reserve;
- * or a device error): the engine keeps its old formula, and its rows may be gone, as after
- * gpap_engine_trim. A sampler made after an add takes the engine's kernel as it finds it: where an
- * earlier sampler pinned one for the old formula, call gpap_engine_set_mode(e, GPAP_MODE_AUTO)
- * first. */
+ * engine's packed word counts (the word was fixed at create, by the formula or a pin, and an add
+ * never moves it: an engine on the int64 word takes any length). Failed later (GPAP_ERR_MEMORY
+ * when the new formula does not fit beside the old one, under a limit or, where free memory is
+ * measured, outside the memory reserve; or a device error): the engine keeps its old formula, and
+ * its rows may be gone, as after gpap_engine_trim. A sampler made after an add takes the engine's
+ * kernel as it finds it: where an earlier sampler pinned one for the old formula, call
+ * gpap_engine_set_mode(e, GPAP_MODE_AUTO) first. */
 gpap_status gpap_engine_add_clauses(gpap_engine *e, const int32_t *flat_lits,
                                     const int32_t *clause_lens, int32_t n);
 

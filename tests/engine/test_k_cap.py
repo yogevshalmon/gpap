@@ -174,7 +174,7 @@ def test_the_vram_cap_actually_moves_the_sampler_batch(monkeypatch):
     wide, N, num_long = smp.K, smp.engine.num_vars, smp.engine.num_long
     shift = smp.engine.shift
     # a budget admitting an eighth of what the uncapped card does
-    mib = max(1, (wide // 8) * row_bytes(num_long, N, shift) // (1 << 20))
+    mib = max(1, (wide // 8) * row_bytes(num_long, N, shift=shift) // (1 << 20))
     monkeypatch.setenv("GPAP_VRAM_BUDGET_MIB", str(mib))
     narrow = _tiny_sampler(None).K
     assert narrow < wide, f"the cap did not reach K ({narrow} vs {wide} at {mib} MiB)"
@@ -185,7 +185,7 @@ def test_the_vram_cap_actually_moves_the_sampler_batch(monkeypatch):
     later_fixed = 72 * N + 8 * ((2 * N + 31) // 32) + 4096
     slice_aside = max(min(budget // 16, 256 << 20) - 64 * N, 0)
     assert narrow == (budget - later_fixed - slice_aside) // \
-        (row_bytes(num_long, N, shift) + 17), \
+        (row_bytes(num_long, N, shift=shift) + 17), \
         "K under a cap must be the memory model's own answer for exactly that budget"
 
 
@@ -265,7 +265,7 @@ def test_row_bytes_matches_the_engine_allocation_list():
                     + 4 * ((2 * N + 31) // 32)         # assignment bitmap
                     + 4 * trail_cap(N)                 # trail
                     + 2 + 16 + 3)                      # flags + counters + selection masks
-            assert row_bytes(M, N, shift) == want, (M, N, shift)
+            assert row_bytes(M, N, shift=shift) == want, (M, N, shift)
 
 
 @pytest.mark.core
@@ -277,9 +277,27 @@ def test_k_calibration_matches():
         for budget in (1 << 30, 6 << 30):
             for cap in (0, 16384):
                 for shift in (16, 32):
-                    assert _core.compute_k_safe(M, N, shift, budget, cap or None) == \
-                        py_k(M, N, shift, budget, cap=cap or None)
-            assert py_k(M, N, 32, budget) < py_k(M, N, 16, budget), "the int64 word costs rows"
+                    assert _core.compute_k_safe(M, N, budget, cap or None, shift=shift) == \
+                        py_k(M, N, budget, cap=cap or None, shift=shift)
+            assert py_k(M, N, budget, shift=32) < py_k(M, N, budget, shift=16), \
+                "the int64 word costs rows"
+
+
+@pytest.mark.core
+def test_the_layout_is_keyword_only_so_a_0_5_call_fails():
+    """`shift` is keyword-only in both sizing functions of `_core` and `calibrate`. A 0.5 call
+    passed the trail (`_core.row_bytes`) or the memory (`compute_k_safe`) third; it now raises
+    instead of sizing with that number as the packed word's layout."""
+    from gpap.engine import _core, calibrate
+    old_calls = ((_core.row_bytes, (2215, 1494, _core.trail_cap(1494))),
+                 (_core.compute_k_safe, (2215, 1494, 1 << 30, 0)),
+                 (calibrate.row_bytes, (2215, 1494, 16)),
+                 (calibrate.compute_k_safe, (2215, 1494, 1 << 30)))
+    for fn, args in old_calls:   # a missing `shift`, or one positional argument too many
+        with pytest.raises(TypeError, match="shift|positional"):
+            fn(*args)
+    assert calibrate.row_bytes(2215, 1494, shift=16) == \
+        _core.row_bytes(2215, 1494, _core.trail_cap(1494), shift=16)
 
 
 @pytest.mark.core

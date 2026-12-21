@@ -3,7 +3,8 @@
  * (docs/findings/CPP_BACKEND_FINDINGS.md). State layout, where M_long counts clauses of length
  * >= 3 (binary clauses are implication edges in the occ list with no per-row state, units live
  * in the flush cache — see formula.cpp):
- *   packed  (K, M_long) int32  low SHIFT bits = sat_count, high bits = modular literal sum
+ *   packed  (K, M_long) words, int32 or int64 (pw() int32 each)  low SHIFT bits = sat_count,
+ *                       high bits = modular literal sum
  *   abits   (K, NW)     int32  bit l = literal l is TRUE (l and l^1 share a word)
  *   active / conflict (K,) int8
  * The post-units-flush state is computed once at construction and broadcast-restored by

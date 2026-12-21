@@ -60,7 +60,7 @@ def _settled_held():
 
 
 def _row_bytes(e):
-    return _core.row_bytes(e.num_long, e.num_vars, e.shift, _core.trail_cap(e.num_vars))
+    return _core.row_bytes(e.num_long, e.num_vars, _core.trail_cap(e.num_vars), shift=e.shift)
 
 
 # ---------------------------------------------------------------------------------- the grammar
