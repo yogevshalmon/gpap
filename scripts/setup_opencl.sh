@@ -36,7 +36,9 @@ export MAMBA_ROOT_PREFIX="$HOME_DIR/mamba"     # its package cache, under the sa
 CPU_PACKAGES="pocl-cpu=7.2=h1a99d23_0 libllvm19=19.1.7 ocl-icd=2.3.4"
 CUDA_PACKAGES="pocl=7.2=hca0ac82_0 libllvm19=19.1.7 ocl-icd=2.3.4 clinfo=3.0.21.02.21 oclgrind=21.10"
 MAMBA_URL="https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-linux-64"
-MAMBA_SHA256="701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd"
+# Upstream rebuilt this release's files once, in place (mamba-org/micromamba-releases#115): the
+# checksum is the rebuilt binary's. A mismatch here means the file changed again; check why first.
+MAMBA_SHA256="443d1d661dae658b6759b11202ab3f914678e4a0fff571d27c0d574182d1b520"
 # Two things PoCL's CUDA driver needs that the conda packages do not arrange:
 VENDORS="$PREFIX/etc/OpenCL/gpap-vendors"                  # an ICD directory with PoCL ALONE
 LIBDEVICE="$PREFIX/nvvm/libdevice/libdevice.10.bc"         # NVIDIA's libdevice bitcode
