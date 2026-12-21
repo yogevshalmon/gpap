@@ -7,7 +7,7 @@
 > word for the formulas no int32 split holds.
 > **Measured:** 2026-12-14, CUDA and OpenCL, Triton 3.6.0: a Colab T4 (15 GB, sm_75, driver
 > 580.82.07), §2 to §4, and an Athena A100-SXM4-40GB (driver 595.71.05), §5; 2026-12-16, OpenCL
-> on both, §6.
+> on both, §6; 2026-12-18 and 19, the reviewed branch on Athena's A100s, §7.
 > **Rule lives in:** `cpp/src/formula.cpp` (`packed_shift`), `cpp/kernels/bcp.py` (`_fields`),
 > `cpp/kernels/bcp.cl` ("the packed word"), `cpp/tools/build_kernels.py` (`WORDS`).
 > **Gated by:** `tests/engine/test_formula.py`, `tests/engine/test_core.py`.
@@ -100,7 +100,8 @@ to about a quarter second (up to 2^23 tuples).
   and 68.7M against 66.8 and 66.7M); CUDA there 0.97 to 1.03, and the T4 0.96 to 1.06 on both
   backends. Not the split read at run time: §6.
 - The checks' 0.33: one 0.5.0 run on `hwmcc17miters-...b00s` read the assignments back 3x
-  faster than every other run of it and its twin.
+  faster than every other run of it and its twin: likely the host's first touch of fresh
+  memory, §7.
 - The int64 word where memory sets the batch: `REGRandom-K4-L3` (13.2M clauses, 11.2M long), at
   0.50 to 0.53 on every kind.
 - The sampler (CUDA), three reps: the branch at 0.993 over 10 cells with a pinned batch (a
@@ -144,3 +145,36 @@ answers; the trial's tests failed with the constant one off: its program ran.
   155 s with it on a first run, 32 s without.
 
 So the branch keeps one int32 program, which reads the split from each launch.
+
+## 7. The reviewed branch, and implications a second on both words
+
+After review, the branch (d34ad4f, a `final` snapshot) against 0.5.0 on Athena's A100s, as in
+§5: the 33 formulas, the circuits and the sampler, 47 cells, arms interleaved
+(`$GPAP_RESULTS/packed_split_49_20261214/perf_head/`). The sampler's rate here is implications a
+second from the engine's own sampler, run directly: `gpap bench` reads a formula in Python and
+cannot load 100M clauses. Every cell gave the same answers in every arm.
+
+- Against 0.5.0: probes and flag checks at 0.99 to 1.00, the sampler at 0.98 to 0.99 (geometric
+  means), lowest on small formulas at large batches: 0.955 to 0.976 (`x9-11094` at 442,368 rows
+  0.955; the circuits' sampler CNFs at 32,768 rows 0.963 to 0.976), and two cells at 0.935 and
+  0.936 not re-measured (`55.sk_3_46`, whose reps spread 17 to 18% in both arms; `s38584_c10`
+  on the scalar kernel at 442,368 rows, two reps). Interleaved on a debug node with the branch
+  before review round 5 (a6dc6e0), the low WAVE cells and those at 442,368 rows, on either
+  kernel, read 0.988 to 0.999 there: they lost 2.6 to 4.4% to the column-tiled kernels' stride
+  loop and int64 column offsets (`cpp/kernels/helpers.py`), which cover rows wider than CUDA's
+  65,535 programs along y, up to 2^31 - 1 columns. The scalar kernel's cells at 32,768 rows read
+  0.976 to 0.979 there already, and lost 0.3 to 1.5% more. Likely the reset of many short rows,
+  where a program copies a few hundred words (not profiled). Kept.
+- The int64 word against the int32 word on the same formula, implications a second: 0.72 (0.52
+  to 0.93) on the 33 at each word's own batch, 0.86 on the circuits at one batch, 0.77 (0.68 to
+  0.85) on 5 formulas of 10M to 118M clauses that 0.5.0 refused, at 0.59 to 0.70 of the rows.
+- On 7 formulas only the int64 word holds (1.6M to 126M clauses), against an int32 word on the
+  same formula with its 1 to 2,401 over-long clauses cut into chains of new variables (at most
+  0.01% more variables, the same probe conflicts): 0.66 (0.56 to 0.79), at 0.53 to 0.69 of the
+  rows; probes 0.94 and 0.93. Cutting instead: issue 129.
+- Checks with assignments swung 2 to 4x between processes of one build, in every arm (the
+  circuits' read 0.872 against 0.5.0). On one node (`perf_head/diag/`), 20 processes read
+  `f9idw`'s assignments back at 46 to 5,330 sets a second, while page-locked copies ran 20 to 26
+  GB/s in all 25 processes there. The readout writes into fresh host memory, and a page first
+  touched on a NUMA node short of free memory stalls on failed compaction. Their rates in §4, §5
+  and here measure the host as much as the engine: issue 130.
