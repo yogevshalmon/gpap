@@ -71,6 +71,19 @@ struct Options {
     }
 };
 
+/** DIMACS clauses back to back and their lengths, the layout the C calls that take clauses read. */
+struct FlatClauses {
+    std::vector<std::int32_t> lits, lens;
+    explicit FlatClauses(const std::vector<std::vector<std::int32_t>> &clauses) {
+        lens.reserve(clauses.size());
+        for (const auto &c : clauses) {
+            lens.push_back(static_cast<std::int32_t>(c.size()));
+            lits.insert(lits.end(), c.begin(), c.end());
+        }
+    }
+    std::int32_t count() const { return static_cast<std::int32_t>(lens.size()); }
+};
+
 /** A CNF formula: occurrence lists and per-clause counters, built once and shared by engines. */
 class Formula {
   public:
@@ -93,15 +106,9 @@ class Formula {
     /** `clauses` in DIMACS literals (+v / -v, 1-based). */
     static Formula from_clauses(std::int32_t num_vars,
                                 const std::vector<std::vector<std::int32_t>> &clauses) {
-        std::vector<std::int32_t> flat, lens;
-        lens.reserve(clauses.size());
-        for (const auto &c : clauses) {
-            lens.push_back(static_cast<std::int32_t>(c.size()));
-            flat.insert(flat.end(), c.begin(), c.end());
-        }
+        const FlatClauses f(clauses);
         gpap_formula *h = nullptr;
-        check(gpap_formula_from_clauses(num_vars, flat.data(), lens.data(),
-                                        static_cast<std::int32_t>(clauses.size()), &h),
+        check(gpap_formula_from_clauses(num_vars, f.lits.data(), f.lens.data(), f.count(), &h),
               "gpap_formula_from_clauses");
         return Formula(h);
     }
@@ -218,19 +225,38 @@ class Engine {
 
     /** Add DIMACS clauses to this engine's formula in place of building a new engine: it then
      *  answers as one built on its clauses plus these would, every assumed unit still assumed.
-     *  Old clauses keep their indices; the rows go (k() is 1 after). One upload of the new
+     *  Old clauses keep their ids; the rows go (k() is 1 after). One upload of the new
      *  formula per call, so pass clauses in batches (gpap_engine_add_clauses). */
     void add_clauses(const std::vector<std::vector<std::int32_t>> &clauses) {
-        if (clauses.empty()) return;
-        std::vector<std::int32_t> flat, lens;
-        lens.reserve(clauses.size());
-        for (const auto &c : clauses) {
-            lens.push_back(static_cast<std::int32_t>(c.size()));
-            flat.insert(flat.end(), c.begin(), c.end());
-        }
-        check(gpap_engine_add_clauses(h_, flat.data(), lens.data(),
-                                      static_cast<std::int32_t>(clauses.size())),
+        const FlatClauses f(clauses);
+        check(gpap_engine_add_clauses(h_, f.lits.data(), f.lens.data(), f.count()),
               "gpap_engine_add_clauses");
+    }
+
+    /** Remove the clauses with the ids `remove` and add the DIMACS clauses `add`, in one step and
+     *  one upload; either may be empty. The engine then answers as one built on the clauses that
+     *  stay and the new ones would, every literal its baseline had fixed still assumed
+     *  (gpap_engine_update_clauses, which says what a removal costs a sampler). */
+    void update_clauses(const std::vector<std::int64_t> &remove,
+                        const std::vector<std::vector<std::int32_t>> &add) {
+        const FlatClauses f(add);
+        check(gpap_engine_update_clauses(h_, remove.data(),
+                                         static_cast<std::int32_t>(remove.size()), f.lits.data(),
+                                         f.lens.data(), f.count()),
+              "gpap_engine_update_clauses");
+    }
+    /** The ids of the engine's clauses, ascending: the order of every per-clause readout. An id
+     *  never changes and is never given again (gpap_engine_clause_ids). */
+    std::vector<std::int64_t> clause_ids() const {
+        std::vector<std::int64_t> ids(static_cast<std::size_t>(num_clauses()));
+        check(gpap_engine_clause_ids(h_, ids.data(), nullptr), "gpap_engine_clause_ids");
+        return ids;
+    }
+    /** The id the next added clause will take; those after it follow in the order given. */
+    std::int64_t next_clause_id() const {
+        std::int64_t next = 0;
+        check(gpap_engine_clause_ids(h_, nullptr, &next), "gpap_engine_clause_ids");
+        return next;
     }
 
     /** Which kernel a batch of `K` rows runs: a pure query; reset() resolves Auto on its own.
@@ -815,8 +841,8 @@ class CheckResults {
         return out;
     }
 
-    /** Literals of clause `clause` (0-based, in input order) that `row` has not made false; 0
-     *  means the row falsified it. */
+    /** Literals of clause `clause` that `row` has not made false; 0 means the row falsified it.
+     *  0-based, in the order of Engine::clause_ids at the call: input order until a removal. */
     std::int32_t sat_count(std::size_t row, std::size_t clause) const {
         if (sat_.empty())
             throw Error::own(GPAP_ERR_ARG, "sat counts were not requested: pass sat_count=true");
@@ -1156,8 +1182,15 @@ class Prober {
         engine_.add_clauses(clauses);
     }
 
-    /** The formula this Prober was built from; add_clauses grows the engine's, whose counts
-     *  engine().num_clauses() gives. */
+    /** Remove clauses by id and add entailed ones in one step (Engine::update_clauses). What a
+     *  later sweep proves still follows from the formula that had the removed clauses. */
+    void update_clauses(const std::vector<std::int64_t> &remove,
+                        const std::vector<std::vector<std::int32_t>> &add) {
+        engine_.update_clauses(remove, add);
+    }
+
+    /** The formula this Prober was built from; add_clauses and update_clauses change the
+     *  engine's, whose counts engine().num_clauses() gives. */
     const Formula &formula() const { return formula_; }
     Engine &engine() { return engine_; }
 
