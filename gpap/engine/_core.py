@@ -157,9 +157,10 @@ class ProbeOptions(ctypes.Structure):
 
 
 class VivifyOptions(ctypes.Structure):
-    """Mirror of `gpap_vivify_options`; every 0 is a default."""
+    """Mirror of `gpap_vivify_options`; every 0 is a default, and a NULL `replace` puts nothing
+    back."""
     _fields_ = [("seconds", ctypes.c_double), ("window", c_int32), ("prefix", c_int32),
-                ("mark", c_int32)]
+                ("mark", c_int32), ("replace", POINTER(c_int64))]
 
 
 #: What a clause of one or two literals reads in `Engine.clause_marks` (GPAP_MARK_NONE): it
@@ -809,8 +810,9 @@ class Engine:
 
     def clause_marks(self) -> np.ndarray:
         """The mark of each of this engine's clauses, int32 in the order of `clause_ids`: the
-        `mark` of the last vivify call that used the clause, 0 when none has since it was added,
-        MARK_NONE for a clause of one or two literals, which carries none."""
+        `mark` of the last vivify call that used the clause, or the one it replaced (`replace`), 0
+        when none has since it was added, MARK_NONE for a clause of one or two literals, which
+        carries none."""
         out = np.empty(self.num_clauses, dtype=np.int32)
         check(load().gpap_engine_clause_marks(self._h, _p(out, c_int32)), "clause marks")
         return out
@@ -964,21 +966,29 @@ class Engine:
         return conflict.astype(bool), prop, assign, sat
 
     def vivify(self, lits, offsets, *, window: int = 0, prefix: bool = False,
-               seconds: float = 0.0, mark: int = 0) -> "tuple[np.ndarray, VivifyStats]":
+               seconds: float = 0.0, mark: int = 0,
+               replace=()) -> "tuple[np.ndarray, VivifyStats]":
         """Shorten clauses the formula implies (`gpap_vivify`, cpp/src/check.cpp): `lits` the
         clauses flattened as DIMACS literals, `offsets` (n+1,) int64. Returns (keep
         (offsets[-1],) bool, stats): keep[i] says whether literal i stays in its clause. The
         defaults are the core's: the walk with `window` 8 (0 = the default; 1 = no sharing; the
         flags are the same at every window), `prefix` True runs the prefix rule instead, and
         `seconds` > 0 is a budget, after which the clauses not walked keep every literal.
-        `mark` > 0 is put on the clauses the call uses (`clause_marks`)."""
+        `mark` > 0 is put on the clauses the call uses (`clause_marks`), and `replace`, one id a
+        clause (`clause_ids`) or -1, has each named clause that lost a literal replaced in the
+        engine's formula by what is left of it; empty, the call only reports."""
         lits = np.ascontiguousarray(lits, dtype=np.int32).reshape(-1)
         off = np.ascontiguousarray(offsets, dtype=np.int64).reshape(-1)
         n = int(off.size) - 1
         if n > 0 and int(off[-1]) > lits.size:
             raise ValueError(f"offsets[-1]={int(off[-1])} exceeds len(lits)={lits.size}")
         keep = np.ones(int(off[-1]) if n > 0 else 0, dtype=np.int8)
-        opts = VivifyOptions(float(seconds), int(window), int(prefix), int(mark))
+        ids = np.fromiter(replace, dtype=np.int64)
+        if ids.size and ids.size != max(n, 0):
+            raise ValueError(f"replace names {ids.size} clauses, the call has {max(n, 0)}: one id "
+                             f"a clause, -1 for a clause that is not the engine's")
+        opts = VivifyOptions(float(seconds), int(window), int(prefix), int(mark),
+                             _p(ids, c_int64) if ids.size else None)
         stats = VivifyStats()
         check(load().gpap_vivify(self._h, _p(lits, c_int32), _p(off, c_int64), max(n, 0),
                                  byref(opts), _p(keep, c_int8), byref(stats)), "gpap_vivify")

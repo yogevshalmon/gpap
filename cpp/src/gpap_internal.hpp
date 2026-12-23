@@ -163,6 +163,12 @@ int64_t engine_transient_room(gpap_engine *e, int64_t reuse);
  * its sizing counted, so its short last chunk does not give them back for the next call to take
  * again. gpap_engine_reset is this with keep = K. */
 gpap_status engine_reset_keeping(gpap_engine *e, int32_t K, int32_t keep);
+/* gpap_engine_update_clauses for clauses that each stand for the one they replace: remove the `n`
+ * clauses `ids` and add `n`, clause i in place of ids[i], whose mark it takes. For gpap_vivify's
+ * `replace`, which has checked the ids; `what` names it in an error. n == 0 does nothing. */
+gpap_status engine_replace_clauses(gpap_engine *e, const char *what, const int64_t *ids,
+                                   const int32_t *flat_lits, const int32_t *clause_lens,
+                                   int32_t n);
 
 /* ---- The job queue (engine.cpp): entry point 1 for many sets on few rows. A row takes the next
  * set as it finishes one and puts back the words it touched, so a launch does not wait for its
@@ -566,6 +572,9 @@ struct FormulaState {
         return ids_are_positions() ? c : clause_ids[(size_t)c];
     }
     int32_t clause_at(int64_t id) const;      /* its position, or -1: never given, or removed */
+    /* Whether the `n` literals (DIMACS) are clause c's, each once, in any order: read off the
+     * host copy's occurrence lists, so its cost is the clause's and not the formula's. */
+    bool clause_is(int32_t c, const int32_t *lits, int64_t n) const;
     /* The formula as built (no packed initial words), kept for a change of its clauses, which
      * rebuilds it from those that stay and the new ones instead of downloading the lists, and read
      * by gpap_probe_fixpoint's chase, which builds its clause table from these occurrence lists:
@@ -619,14 +628,21 @@ struct FormulaChange {
  * the device. `what` names the entry point in a refusal. The clauses go through the builder alone
  * first, so each is taken as the formula's own clauses were (its distinct literals, an empty one
  * flagged). GPAP_ERR_ARG for an id no clause has or one listed twice, and for a bad literal or
- * length; GPAP_ERR_ENVELOPE for a clause longer than the state's packed word counts. */
+ * length; GPAP_ERR_ENVELOPE for a clause longer than the state's packed word counts. With
+ * `in_place` new clause i stands for the clause remove[i] (as many of each, none empty) and takes
+ * its mark; without, a new clause's mark is 0. */
 gpap_status formula_change_plan(const FormulaState &old, const char *what, const int64_t *remove,
                                 int32_t n_remove, const int32_t *flat_lits,
-                                const int32_t *clause_lens, int32_t n_add, FormulaChange *g);
+                                const int32_t *clause_lens, int32_t n_add, bool in_place,
+                                FormulaChange *g);
 /* Upload the planned formula as a new state on old's device, its baseline the planned one. On
  * failure nothing of it is left. The caller makes the device current. */
 gpap_status formula_change_upload(const FormulaState &old, FormulaChange *g);
 
+/* Check the `n` ids a caller named, and mark their clauses in `gone` (num_clauses,): an id no
+ * clause has is refused, and so is one listed twice. */
+gpap_status formula_mark_ids(const FormulaState &F, const char *what, const int64_t *ids,
+                             int64_t n, std::vector<char> *gone);
 /* Device bytes formula_marks_ready will take: 0 once the marks exist. */
 int64_t formula_marks_bytes(const FormulaState &F);
 /* The marks, all 0 where no call has marked yet. A queued call counts formula_marks_bytes in its

@@ -652,20 +652,21 @@ class FormulaSwap {
 
 }  // namespace
 
-/* The one path that changes an engine's clauses, for both calls below, which have checked the
- * arguments' shape. Plan on the host, build the new formula beside the old one, propagate what
- * the new clauses force on top of the old baseline, and swap. The old formula is never written,
- * so every failure leaves it in place (gpap.h). */
+/* The one path that changes an engine's clauses, for the calls below, which have checked the
+ * arguments' shape; `in_place` is formula_change_plan's. Plan on the host, build the new formula
+ * beside the old one, propagate what the new clauses force on top of the old baseline, and swap.
+ * The old formula is never written, so every failure leaves it in place (gpap.h). */
 static gpap_status change_formula(gpap_engine *e, const char *what, const int64_t *remove,
                                   int32_t n_remove, const int32_t *flat_lits,
-                                  const int32_t *clause_lens, int32_t n_add) {
+                                  const int32_t *clause_lens, int32_t n_add,
+                                  bool in_place = false) {
     return gpap::guard_entry(what, [&]() -> gpap_status {
         GPAP_TRY(use_ctx(e));
         /* 1. Check the ids and the clauses and plan the changed formula on the host, reading the
          *    baseline once: a refusal changes nothing. */
         gpap::FormulaChange change;
         GPAP_TRY(gpap::formula_change_plan(*e->fs, what, remove, n_remove, flat_lits, clause_lens,
-                                           n_add, &change));
+                                           n_add, in_place, &change));
         /* 2. The rows go: they have the old shape (a row holds a word per long clause), and the
          *    new formula is built in the room they leave. */
         GPAP_TRY(gpap_engine_trim(e));
@@ -744,6 +745,14 @@ extern "C" gpap_status gpap_engine_update_clauses(gpap_engine *e, const int64_t 
     if (n_remove == 0 && n_add == 0) return GPAP_OK;       /* nothing changes, the rows stay */
     GPAP_TRY(refuse_while_queued(e, what));
     return change_formula(e, what, remove, n_remove, flat_lits, clause_lens, n_add);
+}
+
+gpap_status gpap::engine_replace_clauses(gpap_engine *e, const char *what, const int64_t *ids,
+                                         const int32_t *flat_lits, const int32_t *clause_lens,
+                                         int32_t n) {
+    if (n == 0) return GPAP_OK;
+    GPAP_TRY(refuse_while_queued(e, what));
+    return change_formula(e, what, ids, n, flat_lits, clause_lens, n, /*in_place=*/true);
 }
 
 extern "C" gpap_status gpap_engine_clause_ids(const gpap_engine *e, int64_t *ids_out,

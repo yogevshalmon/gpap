@@ -365,6 +365,11 @@ typedef struct {
                         * rounds, say), put on every clause of 3 or more literals the call uses:
                         * one that is the first to set a literal, or that conflicts
                         * (gpap_engine_clause_marks reads them). 0 = no marks */
+    const int64_t *replace;  /* (n,) the id of the engine's clause that each clause is
+                        * (gpap_engine_clause_ids), or -1 for one that is not the engine's: when
+                        * the call ends, each named clause that lost a literal is replaced in the
+                        * engine's formula by what is left of it. NULL = results are only
+                        * reported */
 } gpap_vivify_options;
 
 /** What a call did. */
@@ -399,7 +404,19 @@ typedef struct {
  *  GPAP_ERR_KERNEL, the one cause named in the message, where the backend lacks the kernel or
  *  the queue does not engage: the call has no chunked path, so it is refused under
  *  $GPAP_QUEUE=0 or $GPAP_CLEAN=0, and where the formula's own units conflict or it has an
- *  empty clause. */
+ *  empty clause.
+ *
+ *  With `replace` the call ends with one gpap_engine_update_clauses, if any named clause was
+ *  shortened: it removes those ids and adds what is left of each clause, in the call's order, so
+ *  they take the next ids in that order. That is always safe, a sampler's models included: what
+ *  is left follows from the formula and the units given to gpap_assume_units, and implies the
+ *  clause it replaces. So it stands for that clause from then on, with its mark: a caller that
+ *  must keep a clause (one the others do not imply) must keep its replacement. GPAP_ERR_ARG,
+ *  before anything runs, for an id no clause has, one named twice, or a clause whose literals are
+ *  not the named one's, each once, in any order. Where the update fails (GPAP_ERR_MEMORY, say) the
+ *  call returns its status, the formula stays as it was, and keep_out and stats_out hold the
+ *  results. A caller with more to change saves an upload by leaving `replace` NULL and making one
+ *  update of its own, whose new clauses start with the mark 0, whatever they stand for. */
 gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t n,
                         const gpap_vivify_options *opts, int8_t *keep_out,
                         gpap_vivify_stats *stats_out);
@@ -410,9 +427,11 @@ gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offs
 
 /** The marks of the engine's clauses, one per clause in the order of gpap_engine_clause_ids: the
  *  number of the last vivify call that marked the clause (gpap_vivify_options::mark), 0 when none
- *  has since it was added. A mark stays with its clause when others are removed or added.
+ *  has since it was added. A mark stays with its clause when others are removed or added, and goes
+ *  to the clause that gpap_vivify_options::replace puts in its place.
  *  What a call found needs only the clauses it marked and those that carry no mark: remove the
- *  others (gpap_engine_update_clauses), and the same call gives the same flags. Of two
+ *  others (gpap_engine_update_clauses), and every propagation of the call that conflicted still
+ *  does; where the call replaced nothing, it gives the same flags again. Of two
  *  clauses that would set the same literal the first marks, and which is first can change from run
  *  to run. A clause vivified while it is in the formula can mark itself. The first marking call
  *  takes 4 bytes a clause of 3 or more literals on the device, which the engine keeps. */

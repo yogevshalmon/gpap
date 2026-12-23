@@ -159,7 +159,8 @@ class BCPEngine:
                                      sat_count=sat_count)
 
     def vivify(self, lits, offsets, *, window: int = 0, prefix: bool = False,
-               seconds: float = 0.0, mark: int = 0) -> "tuple[np.ndarray, _core.VivifyStats]":
+               seconds: float = 0.0, mark: int = 0,
+               replace=()) -> "tuple[np.ndarray, _core.VivifyStats]":
         """Shorten clauses the formula implies (a solver's learned clauses, say): any number of
         clauses, flattened DIMACS literals + (n+1,) offsets as `check_sets` takes sets, run by
         the CORE (`gpap_vivify`, cpp/src/check.cpp, one loop for every face). Returns `(keep,
@@ -176,11 +177,16 @@ class BCPEngine:
         the engine as a flags-only `check_sets` does. It raises where the queue cannot engage:
         GPAP_QUEUE=0, GPAP_CLEAN=0, or a formula whose own units conflict.
 
-        `mark`, a number above 0 of the caller's, goes on every clause of three or more literals
-        the call used: `clause_marks` reads them, for a caller that drops with `update_clauses`
-        what no call uses any more."""
+        Two options act on the engine's own clauses, which `clause_ids` names. `mark`, a number
+        above 0 of the caller's, goes on every clause of three or more literals the call used:
+        `clause_marks` reads them, for a caller that drops with `update_clauses` what no call uses
+        any more. `replace`, one id a clause (-1 for one that is not the engine's), has each named
+        clause that lost a literal replaced by what is left of it when the call ends: the new ones
+        take the next ids in the call's order, and each the mark of the clause it stands for, which
+        it implies, so keep it where you would have kept that one. Empty, the formula does not
+        change."""
         return self._core.vivify(lits, offsets, window=window, prefix=prefix, seconds=seconds,
-                                 mark=mark)
+                                 mark=mark, replace=replace)
 
     def clause_ids(self) -> np.ndarray:
         """The ids of the engine's clauses, ascending, which is their order in every per-clause
@@ -195,8 +201,9 @@ class BCPEngine:
 
     def clause_marks(self) -> np.ndarray:
         """The mark of each clause, int32 in the order of `clause_ids`: the `mark` of the last
-        `vivify` call that used it, 0 when none has since it was added, and MARK_NONE, the largest
-        number, for a clause of one or two literals, which carries none."""
+        `vivify` call that used it, or the clause it replaced (`replace`), 0 when none has since it
+        was added, and MARK_NONE, the largest number, for a clause of one or two literals, which
+        carries none."""
         return self._core.clause_marks()
 
     def update_clauses(self, remove=(), add=()) -> None:

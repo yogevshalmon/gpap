@@ -150,7 +150,7 @@ class VivifyResults;
 
 /** How Engine::vivify shortens clauses: gpap_vivify_options, field for field. Every field's
  *  zero is its default, as on the C struct, so a default `VivifyOptions` is the C ABI's `{0}`:
- *  the walk, the core's default window, no budget, no marks. */
+ *  the walk, the core's default window, no budget, no marks, the formula as it was. */
 struct VivifyOptions {
     /** Wall-clock budget in seconds, 0 = none. A call the budget cuts ends with the clauses it
      *  finished, the longest ones, and every other clause keeps every literal
@@ -167,13 +167,20 @@ struct VivifyOptions {
     /** A number of the caller's, above 0, for the clauses of three or more literals the call uses:
      *  Engine::clause_marks reads them. 0 = no marks. */
     std::int32_t mark = 0;
+    /** The id of the engine's clause that each clause is (Engine::clause_ids), -1 for one that is
+     *  not the engine's: each named clause that lost a literal is then replaced in the engine's
+     *  formula by what is left of it, which takes its mark (gpap.h says how). One a clause, or
+     *  empty: the call only reports. */
+    std::vector<std::int64_t> replace;
 
+    /** The C struct, whose `replace` points into this object: use it while this one lives. */
     gpap_vivify_options raw() const {
         gpap_vivify_options o{};        /* value-initialized: a field this struct lacks is 0 */
         o.seconds = seconds;
         o.window = window;
         o.prefix = prefix ? 1 : 0;
         o.mark = mark;
+        o.replace = replace.empty() ? nullptr : replace.data();
         return o;
     }
 };
@@ -257,8 +264,9 @@ class Engine {
         return ids;
     }
     /** Each clause's mark, in the order of clause_ids: the VivifyOptions::mark of the last vivify
-     *  call that used it; 0 when none has since it was added; GPAP_MARK_NONE, the largest number,
-     *  for a clause of one or two literals, which carries none (gpap_engine_clause_marks). */
+     *  call that used it, or the clause it replaced (VivifyOptions::replace); 0 when none has since
+     *  it was added; GPAP_MARK_NONE, the largest number, for a clause of one or two literals, which
+     *  carries none (gpap_engine_clause_marks). */
     std::vector<std::int32_t> clause_marks() const {
         std::vector<std::int32_t> marks(static_cast<std::size_t>(num_clauses()));
         std::int32_t none = 0;          /* a formula with no clause: no storage to point at */
@@ -945,6 +953,10 @@ inline VivifyResults Engine::vivify(const std::int32_t *lits, std::size_t num_li
         if (offsets[n_clauses] > 0)
             r.keep_.assign(static_cast<std::size_t>(offsets[n_clauses]), 1);
     }
+    if (!opts.replace.empty() && opts.replace.size() != n_clauses)
+        throw Error::own(GPAP_ERR_ARG, "Engine::vivify: replace names " +
+                                           std::to_string(opts.replace.size()) +
+                                           " clauses, the call has " + std::to_string(n_clauses));
     /* The core runs with no clause too: it still checks the options and fills the stats. It
      * takes no NULL flag buffer, and a vector with no flag (clauses that are all empty) has
      * no storage to point at: it then gets this byte, which it never writes. */

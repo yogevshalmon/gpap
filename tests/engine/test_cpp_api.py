@@ -818,6 +818,82 @@ def test_the_cpp_vivify_wrapper_checks_what_only_it_can(tmp_path):
     assert bad.startswith("bad window rejected: ") and "window must be >= 0" in bad, bad
 
 
+_ROUND_SRC = r"""
+#include <gpap/gpap.hpp>
+#include <cstdio>
+static void show(const char *when, const gpap::Engine &e) {
+    std::printf("%s ids=", when);
+    for (const std::int64_t i : e.clause_ids()) std::printf("%lld,", (long long)i);
+    std::printf(" marks=");
+    for (const std::int32_t m : e.clause_marks()) std::printf("%d,", m);
+    std::printf(" next=%lld\n", (long long)e.next_clause_id());
+}
+int main(int, char **argv) {
+    gpap::Engine e(gpap::Formula::from_dimacs(argv[1]));
+    const std::vector<std::int32_t> lits = {LITS};
+    const std::vector<std::int64_t> offsets = {OFFSETS};
+    show("created", e);
+    gpap::VivifyOptions o;
+    o.mark = 5;
+    std::printf("assumed %lld\n", (long long)e.vivify(lits, offsets, o).stats().assumed);
+    show("marked", e);
+    o.mark = 6;
+    o.replace = {IDS};
+    const gpap::VivifyResults r = e.vivify(lits, offsets, o);
+    std::printf("shortened %lld\n", (long long)r.stats().shortened);
+    show("replaced", e);
+    o.replace.pop_back();
+    try { e.vivify(lits, offsets, o); std::printf("too few accepted\n"); }
+    catch (const gpap::Error &x) { std::printf("too few: %s|\n", x.what()); }
+    e.update_clauses(e.clause_ids(), {});
+    std::printf("empty %zu\n", e.clause_marks().size());
+    std::printf("build %s\n", gpap::build_id().c_str());
+}
+"""
+
+
+def test_the_cpp_engine_marks_and_replaces_as_python_does(tmp_path):
+    """`VivifyOptions::mark` and `replace` and `Engine::clause_marks` give what the Python face
+    gives for the same calls: the ids, the marks and the literals assumed after a marking call,
+    then after one that also puts its results back. A `replace` that does not name every clause is
+    refused by the wrapper, which alone knows its length, and an engine left with no clause has no
+    marks."""
+    import numpy as np
+
+    from gpap.engine import _core
+
+    nv, clauses = 7, [[1, 2, 3], [-1, 2], [-2, 3, 7], [-7, 2, 3], [3, 4, 5], [-4, 5, 6], [2, 3, 6]]
+    lits = np.array([3, 2, 1, 6, 3, 2, 1, 4, 5], dtype=np.int32)
+    offsets = np.array([0, 3, 6, 9], dtype=np.int64)
+    ids = [0, 6, -1]
+    fill = {"LITS": lits.tolist(), "OFFSETS": offsets.tolist(), "IDS": ids}
+    src = _ROUND_SRC
+    for name, values in fill.items():
+        src = src.replace("{" + name + "}", "{" + ", ".join(map(str, values)) + "}")
+    exe = _build_program(tmp_path, "round", src)
+    cnf = _write_cnf(tmp_path / "f.cnf", nv, clauses)
+    out = subprocess.run([str(exe), str(cnf)], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    e = _core.Engine(_core.Formula.from_clauses(nv, clauses))
+    want = []
+
+    def show(when):
+        want.append(f"{when} ids={''.join(f'{i},' for i in e.clause_ids())} "
+                    f"marks={''.join(f'{m},' for m in e.clause_marks())} next={e.next_clause_id}")
+
+    show("created")
+    want.append(f"assumed {e.vivify(lits, offsets, mark=5)[1].assumed}")
+    show("marked")
+    st = e.vivify(lits, offsets, mark=6, replace=ids)[1]
+    want.append(f"shortened {st.shortened}")
+    show("replaced")
+    want += ["too few: Engine::vivify: replace names 2 clauses, the call has 3|", "empty 0",
+             f"build {_core.build_id()}"]
+    assert out.stdout.splitlines() == want
+    assert "5," in want[2] and "6," in want[4] and st.shortened > 0
+    assert e.clause_ids().tolist() != list(range(len(clauses)))
+
+
 _APPLY_SRC = r"""
 #include <gpap/gpap.hpp>
 #include <cstdint>
