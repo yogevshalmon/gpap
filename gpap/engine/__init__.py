@@ -46,7 +46,7 @@ from gpap.engine.bcp_engine import (
     core_available,
     make_assumption_matrix,
 )
-from gpap.engine._core import LibraryVersionError, VivifyStats, packed_shift
+from gpap.engine._core import MARK_NONE, LibraryVersionError, VivifyStats, packed_shift
 from gpap.engine.checker import AssumptionChecker
 from gpap.engine.device import device_count, device_info
 from gpap.engine.probe import FixpointResult, LiteralProbe, ProbeBudget, ProbeResult
@@ -60,7 +60,7 @@ __all__ = [
     "CnfFormula", "read_dimacs", "BCPEngine", "make_assumption_matrix", "core_available",
     "device_count", "device_info",
     "AssumptionChecker", "LiteralProbe", "ProbeBudget", "ProbeResult", "FixpointResult",
-    "VivifyStats", "LibraryVersionError",
+    "VivifyStats", "MARK_NONE", "LibraryVersionError",
     "kernel_available", "set_mem_limit", "set_mem_reserve", "memory", "reset_peak",
     "packed_shift",
     "ext_lit_to_lit_index", "lit_index_to_ext_lit", "lit_index_negation",

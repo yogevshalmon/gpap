@@ -313,16 +313,18 @@ class QueuedCall {
      * row-major int32 with -1 padding, n * L within kQueueMaxLits unless one clause alone is
      * wider) on the vivify kernel (bcp.py, _bcp_vivify_kernel). Each clause must be implied by
      * the formula. keep_out (n * L,) int8: 1 = the literal stays, 0 = it goes or is padding; the
-     * walk is exact, so the flags depend only on each clause and the baseline. `tests_out`, which
-     * may be NULL, receives the tests the launch ran. `window` > 0 runs the windowed kernel
+     * walk is exact, so the flags depend only on each clause and the baseline. `assumed_out`,
+     * which may be NULL, gets the literals the launch assumed added to it, which are the prefix
+     * rule's tests. `stamp` > 0 goes on the clauses the launch used (FormulaState::clause_marks,
+     * which must be ready); 0 marks nothing. `window` > 0 runs the windowed kernel
      * (_bcp_vivify_win_kernel: a base shared by each window's tests, two rows a program) and
      * gives the same flags; `window` < 0 runs the prefix rule (_bcp_vivify_prefix_kernel), which
      * is weaker. `seconds_left` and `*done_out` as in `launch`: the flags are written for the
      * `done` clauses that finished, a prefix. Every row is at the baseline after the launch, as
      * after `launch`. Only where can_vivify(). */
     gpap_status launch_vivify(const int32_t *jobs, int64_t n, int32_t L, int8_t *keep_out,
-                              int64_t *tests_out, int32_t window, double seconds_left,
-                              int64_t *done_out);
+                              int64_t *assumed_out, int32_t window, int32_t stamp,
+                              double seconds_left, int64_t *done_out);
     /* The call is engaged and the plug has the vivify kernel (both builds where the call's
      * launches stop themselves). */
     bool can_vivify() const;
@@ -514,7 +516,8 @@ struct Device {
 /* What a formula puts on the device, and its host side: the occurrence lists, the baseline
  * after the unit flush, the soundness pairs and the readout maps. Counted (std::shared_ptr), and
  * NEVER WRITTEN ONCE AN ENGINE RUNS ON IT, except its baseline by gpap_assume_units,
- * gpap_engine_recache_flush and a fixpoint's fold (QueuedCall::fold), which touch only the
+ * gpap_engine_recache_flush and a fixpoint's fold (QueuedCall::fold), and its clauses' marks,
+ * which no propagation reads, by a vivify call that marks; each touches only the
  * engine that owns it: a change of its clauses (change_formula, engine.cpp)
  * builds a new one beside it and swaps. Its buffers go on its own holder, under the same device
  * account as its engine's, so a formula is counted once, whoever runs on it. */
@@ -544,6 +547,10 @@ struct FormulaState {
      * binary/unit pass reads. */
     FormulaBuf occ_off, occ_mid, occ_cls, packed_init, packed_flushed, abits_flushed;
     FormulaBuf pair_check;
+    /* Each long clause's mark (gpap_engine_clause_marks), an int32 at its packed word's index.
+     * None until a vivify call marks (formula_marks_ready), and then every clause's, carried
+     * through a change of the formula. */
+    FormulaBuf clause_marks;
 
     /* Host side of the original-order readout synthesis (the engine drops the formula). */
     std::vector<int32_t> sat_src_host, pair_host;
@@ -603,6 +610,7 @@ struct FormulaChange {
      * as the kernels keep them), and its bitmap unchanged. */
     std::vector<int32_t> words;
     std::vector<int32_t> bits;
+    std::vector<int32_t> marks;    /* FormulaState::clause_marks for `built`, empty without any */
     std::vector<int32_t> forced;   /* literals a new clause forces under the old baseline */
     bool conflict = false;         /* a new clause is false under it, or empty */
     std::shared_ptr<FormulaState> state;   /* set by formula_change_upload */
@@ -618,6 +626,12 @@ gpap_status formula_change_plan(const FormulaState &old, const char *what, const
 /* Upload the planned formula as a new state on old's device, its baseline the planned one. On
  * failure nothing of it is left. The caller makes the device current. */
 gpap_status formula_change_upload(const FormulaState &old, FormulaChange *g);
+
+/* Device bytes formula_marks_ready will take: 0 once the marks exist. */
+int64_t formula_marks_bytes(const FormulaState &F);
+/* The marks, all 0 where no call has marked yet. A queued call counts formula_marks_bytes in its
+ * sizing and calls this after begin, whose refit makes the room. */
+gpap_status formula_marks_ready(FormulaState &F);
 
 }  // namespace gpap
 

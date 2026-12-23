@@ -29,9 +29,9 @@ MemAccount *mem_account(const GpuDriver *driver, int device);
 void mem_note_total(MemAccount *a, int64_t total);
 
 /* What a buffer holds, which decides the count it goes on. FORMULA: what is built once and kept
- * until it is freed: a formula state's lists, flush cache and soundness pairs, and an engine's
- * counters, scratch and pair masks. ROWS: everything that grows with a batch or a call. Two
- * counts, not one, because the two have different sizes and lifetimes: gpap_engine_trim gives
+ * until it is freed: a formula state's lists, flush cache, soundness pairs and marks, and an
+ * engine's counters, scratch and pair masks. ROWS: everything that grows with a batch or a call.
+ * Two counts, not one, because the two have different sizes and lifetimes: gpap_engine_trim gives
  * back every row byte and keeps every formula byte. ROWS is the default, so a new buffer is a
  * row buffer unless it says otherwise, and a trim that misses it shows. */
 enum class MemKind : uint8_t { ROWS = 0, FORMULA = 1 };

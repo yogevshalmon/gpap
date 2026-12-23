@@ -159,14 +159,14 @@ class BCPEngine:
                                      sat_count=sat_count)
 
     def vivify(self, lits, offsets, *, window: int = 0, prefix: bool = False,
-               seconds: float = 0.0) -> "tuple[np.ndarray, _core.VivifyStats]":
+               seconds: float = 0.0, mark: int = 0) -> "tuple[np.ndarray, _core.VivifyStats]":
         """Shorten clauses the formula implies (a solver's learned clauses, say): any number of
         clauses, flattened DIMACS literals + (n+1,) offsets as `check_sets` takes sets, run by
         the CORE (`gpap_vivify`, cpp/src/check.cpp, one loop for every face). Returns `(keep,
         stats)`: `keep` is (offsets[-1],) bool in input order, False where the literal goes, and
-        `stats` a `VivifyStats` (clauses asked and walked, tests, literals removed, clauses
-        shortened, seconds, `stopped`). A literal goes when "it true, every other literal still
-        in the clause false" propagates to a conflict (the walk, in the order given), so a
+        `stats` a `VivifyStats` (clauses asked and walked, tests, literals assumed and removed,
+        clauses shortened, seconds, `stopped`). A literal goes when "it true, every other literal
+        still in the clause false" propagates to a conflict (the walk, in the order given), so a
         clause less those literals is still implied, and it keeps at least one. The defaults
         are the core's: `window` 0 is its default window (the walk's tests share one base
         propagation among that many positions; 1 = none shared; the flags are the same at
@@ -174,8 +174,37 @@ class BCPEngine:
         weaker result, also sound; on one clause either rule may keep fewer literals), and `seconds` > 0 is a budget: the clauses it did not reach keep
         every literal and `stats.stopped` is "deadline". The call runs on the queue and leaves
         the engine as a flags-only `check_sets` does. It raises where the queue cannot engage:
-        GPAP_QUEUE=0, GPAP_CLEAN=0, or a formula whose own units conflict."""
-        return self._core.vivify(lits, offsets, window=window, prefix=prefix, seconds=seconds)
+        GPAP_QUEUE=0, GPAP_CLEAN=0, or a formula whose own units conflict.
+
+        `mark`, a number above 0 of the caller's, goes on every clause of three or more literals
+        the call used: `clause_marks` reads them, for a caller that drops with `update_clauses`
+        what no call uses any more."""
+        return self._core.vivify(lits, offsets, window=window, prefix=prefix, seconds=seconds,
+                                 mark=mark)
+
+    def clause_ids(self) -> np.ndarray:
+        """The ids of the engine's clauses, ascending, which is their order in every per-clause
+        readout. A clause of the formula the engine was built from has its position there, each
+        added one the next id, and an id never changes and is never given again."""
+        return self._core.clause_ids()
+
+    @property
+    def next_clause_id(self) -> int:
+        """The id the next added clause will take; those after it follow in the order given."""
+        return self._core.next_clause_id
+
+    def clause_marks(self) -> np.ndarray:
+        """The mark of each clause, int32 in the order of `clause_ids`: the `mark` of the last
+        `vivify` call that used it, 0 when none has since it was added, and MARK_NONE, the largest
+        number, for a clause of one or two literals, which carries none."""
+        return self._core.clause_marks()
+
+    def update_clauses(self, remove=(), add=()) -> None:
+        """Remove the engine's clauses whose ids are in `remove` and add the DIMACS clauses `add`,
+        in one step and one upload (`gpap_engine_update_clauses`, which says what a removal means
+        for a sampler). The engine then answers as one built on the clauses it now has, every
+        literal its baseline had fixed still assumed; the rows go."""
+        self._core.update_clauses(remove, add)
 
     def reset_stats(self) -> "tuple[int, int]":
         """(full, lite) resets of this engine, as gpap_engine_reset_stats counts them: a lite

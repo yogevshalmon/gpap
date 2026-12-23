@@ -150,7 +150,7 @@ class VivifyResults;
 
 /** How Engine::vivify shortens clauses: gpap_vivify_options, field for field. Every field's
  *  zero is its default, as on the C struct, so a default `VivifyOptions` is the C ABI's `{0}`:
- *  the walk, the core's default window, no budget. */
+ *  the walk, the core's default window, no budget, no marks. */
 struct VivifyOptions {
     /** Wall-clock budget in seconds, 0 = none. A call the budget cuts ends with the clauses it
      *  finished, the longest ones, and every other clause keeps every literal
@@ -164,12 +164,16 @@ struct VivifyOptions {
      *  result, also sound (on one clause either rule may keep fewer literals). `window` is not
      *  used then, but must still be >= 0. */
     bool prefix = false;
+    /** A number of the caller's, above 0, for the clauses of three or more literals the call uses:
+     *  Engine::clause_marks reads them. 0 = no marks. */
+    std::int32_t mark = 0;
 
     gpap_vivify_options raw() const {
         gpap_vivify_options o{};        /* value-initialized: a field this struct lacks is 0 */
         o.seconds = seconds;
         o.window = window;
         o.prefix = prefix ? 1 : 0;
+        o.mark = mark;
         return o;
     }
 };
@@ -251,6 +255,16 @@ class Engine {
         std::vector<std::int64_t> ids(static_cast<std::size_t>(num_clauses()));
         check(gpap_engine_clause_ids(h_, ids.data(), nullptr), "gpap_engine_clause_ids");
         return ids;
+    }
+    /** Each clause's mark, in the order of clause_ids: the VivifyOptions::mark of the last vivify
+     *  call that used it; 0 when none has since it was added; GPAP_MARK_NONE, the largest number,
+     *  for a clause of one or two literals, which carries none (gpap_engine_clause_marks). */
+    std::vector<std::int32_t> clause_marks() const {
+        std::vector<std::int32_t> marks(static_cast<std::size_t>(num_clauses()));
+        std::int32_t none = 0;          /* a formula with no clause: no storage to point at */
+        check(gpap_engine_clause_marks(h_, marks.empty() ? &none : marks.data()),
+              "gpap_engine_clause_marks");
+        return marks;
     }
     /** The id the next added clause will take; those after it follow in the order given. */
     std::int64_t next_clause_id() const {
@@ -900,7 +914,7 @@ class VivifyResults {
     bool keep(std::size_t i) const { return keep_[i] != 0; }
     /** The flags as gpap_vivify wrote them, 1 = the literal stays. */
     const std::vector<std::int8_t> &flags() const noexcept { return keep_; }
-    /** Clauses asked and walked, tests, literals removed, clauses shortened, seconds
+    /** Clauses asked and walked, tests, literals assumed and removed, clauses shortened, seconds
      *  (gpap_vivify_stats). `walked` is below `clauses` only where the budget cut the call. */
     const gpap_vivify_stats &stats() const noexcept { return stats_; }
     /** GPAP_PROBE_COMPLETE, or GPAP_PROBE_DEADLINE where the budget cut the call: the clauses

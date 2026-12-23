@@ -43,3 +43,49 @@ def ref_prefix(formula, clause):
         if ref_bcp(formula, [lit_idx(-x) for x in kept])[0]:
             return kept, len(kept)
     return (kept or list(clause[:1])), len(kept)
+
+
+def ref_assumed(formula, clause, window=1):
+    """The literals the walk sets by assumption on one clause (`gpap_vivify_stats::assumed`): a
+    test's own literals that the state it starts from has not set, up to the first whose negation
+    that state holds. A test starts from the formula's own root, or, with a `window` of 2 or more,
+    from the window's base, whose literals (every kept one outside the window, false) count once a
+    window. A base that conflicts takes its window's literals off with no test of its own."""
+    root = ref_bcp(formula, [])[1]
+    kept, assumed = [True] * len(clause), 0
+
+    def seed(state, lits):
+        new = set()
+        for l in map(lit_idx, lits):
+            if l ^ 1 in state or l ^ 1 in new:
+                return len(new), True
+            if l not in state:
+                new.add(l)
+        return len(new), False
+
+    step = window if window >= 2 else max(len(clause), 1)
+    for lo in range(0, len(clause), step):
+        hi = min(lo + step, len(clause))
+        if sum(kept) < 2:
+            break
+        if not any(kept[lo:hi]):
+            continue
+        outside = [-l for j, l in enumerate(clause) if kept[j] and not lo <= j < hi]
+        n, conflict = seed(root, outside)
+        assumed += n
+        base = root
+        if not conflict:
+            conflict, base = ref_bcp(formula, [lit_idx(l) for l in outside])
+        for p in range(lo, hi):
+            if not kept[p] or sum(kept) < 2:
+                continue
+            if conflict:
+                kept[p] = False
+                continue
+            inside = [l if j == p else -l for j, l in enumerate(clause)
+                      if kept[j] and lo <= j < hi]
+            n, clash = seed(base, inside)
+            assumed += n
+            if clash or ref_bcp(formula, [lit_idx(l) for l in outside + inside])[0]:
+                kept[p] = False
+    return assumed
