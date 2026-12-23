@@ -159,15 +159,14 @@ runs one row per set. Probing (`gpap::Prober`) runs on the queue too, and so doe
 `engine.vivify(lits, offsets)` (C `gpap_vivify`), which takes clauses the formula implies in the
 same flat shape and returns which literals each can lose: [`examples/vivify.cpp`](examples/vivify.cpp),
 and [`docs/findings/VIVIFY_FINDINGS.md`](../docs/findings/VIVIFY_FINDINGS.md) §9 for which rule to
-choose.
+choose. `VivifyOptions::mark` numbers the engine's clauses the call used, which
+`engine.clause_marks()` reads ([`docs/ENGINE.md`](../docs/ENGINE.md) §3).
 
 `prober.add_clauses(found)` adds clauses a sweep proved to the formula in place, instead of
 building a new engine, and `prober.update_clauses(ids, found)` also removes some, by the ids that
-`engine.clause_ids()` lists (C `gpap_engine_add_clauses`, `gpap_engine_update_clauses`): later
-sweeps see what a Prober built on the changed formula would, every assumed unit still assumed. One
-upload of the formula per call, so change clauses in batches
-([`docs/ENGINE.md`](../docs/ENGINE.md) §3); [`examples/probe.cpp`](examples/probe.cpp) adds them
-when given `add`.
+`engine.clause_ids()` lists: later sweeps see what a Prober built on the changed formula would,
+every assumed unit still assumed. Each call uploads the formula once, so change clauses in batches;
+[`examples/probe.cpp`](examples/probe.cpp) adds them when given `add`.
 
 `prober.fixpoint(budget)` (C `gpap_probe_fixpoint`) runs width 1 to its fixpoint: every free literal
 probed and the negation of each failed one folded in, between launches, until no free literal fails.

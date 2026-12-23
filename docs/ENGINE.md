@@ -96,8 +96,9 @@ from that state, so `reset(K)` is a broadcast of one cached row, never a per-chu
 occurrence lists, the baseline the flush leaves, the soundness pairs) is a formula state of its
 own; the rows are the engine's; and the plug belongs to a device object that every formula
 state and engine holds, so it outlives every buffer (`cpp/src/gpap_internal.hpp`). A formula in
-use is never written, except its baseline, which `gpap_assume_units`,
-`gpap_engine_recache_flush` and the fixpoint's folds move for the one engine that owns it.
+use is never written, except its clauses' marks (below), which no propagation reads, and its
+baseline, which `gpap_assume_units`, `gpap_engine_recache_flush` and the fixpoint's folds move for
+the one engine that owns it.
 `gpap_engine_add_clauses` and `gpap_engine_update_clauses`, which also removes clauses, build
 the changed formula beside it from the engine's host copy, carry the baseline over (the new
 clauses' words read off its assignment, and what they force propagated on row 0), and swap it
@@ -111,6 +112,13 @@ position in the formula the engine was built from, or the next number when it wa
 device the clauses that stay close up, so a row is as wide as the long clauses there are now;
 `gpap_engine_clause_ids` lists the ids in that order, the column order of every per-clause
 readout. The ids live on the host, and only once a clause was removed (GitHub issue 131).
+
+**Clause marks.** The `mark` option of `gpap_vivify`, off by default, puts the caller's number on
+every long clause that was the first to set a literal, or that conflicted (an int32 a long clause
+on the formula's side, which `gpap_engine_clause_marks` reads). Every conflict the call found
+follows from the clauses it marked and the binary ones, so a caller can drop the learned clauses
+no recent call marked; the engine drops none itself. A mark goes with its clause when the formula
+changes.
 
 **Entry point 1 — batched assumption checking.** Each row receives its own assumed literals and
 is propagated to fixpoint in one launch. `check_sets` wraps it for any number of sets (the chunk

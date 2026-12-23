@@ -35,7 +35,8 @@ cmake_minimum_required(VERSION 3.18)
 # relinks would pass a trail cap where the layout goes and read int64 words as int32. The GPU
 # socket moves with it: every kernel that reads a packed word takes the word's split as its
 # last argument, the keys name the word (.p32, .p64) where they named a split (.s16, .s8), and
-# bcp.cl reads the split from its parameter block.
+# bcp.cl reads the split from its parameter block. gpap_vivify's options and stats grew too, and its
+# kernels take the clauses' marks and a stamp (issue 131).
 project(gpap VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)

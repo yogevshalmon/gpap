@@ -228,17 +228,27 @@ gpap_status gpap::formula_change_plan(const FormulaState &old, const char *what,
                                (size_t)old.num_long * pw * sizeof(int32_t)));
     GPAP_TRY(gpu->download(g->bits.data(), old.abits_flushed.ptr, 0,
                            (size_t)old.nw * sizeof(int32_t)));
+    /* The marks go with their clauses, and a new clause has none (0). */
+    if (old.clause_marks.ptr) {
+        g->marks.resize((size_t)old.num_long);
+        GPAP_TRY(gpu->download(g->marks.data(), old.clause_marks.ptr, 0,
+                               (size_t)old.num_long * sizeof(int32_t)));
+    }
     if (kept_long != old.num_long) {
         /* The long clauses that stay, in clause order, as the builder numbers them. */
         size_t to = 0;
         for (int32_t c = 0; c < old.num_clauses; ++c) {
             const int32_t src = h->sat_src[(size_t)c];     /* its word, < 0 where it has none */
             if (src < 0 || gone[(size_t)c]) continue;
-            std::memmove(&g->words[to++ * pw], &g->words[(size_t)src * pw],
+            std::memmove(&g->words[to * pw], &g->words[(size_t)src * pw],
                          pw * sizeof(int32_t));
+            if (!g->marks.empty()) g->marks[to] = g->marks[(size_t)src];
+            ++to;
         }
+        if (!g->marks.empty()) g->marks.resize(to);
     }
     g->words.resize((size_t)g->built->num_long * pw);
+    if (old.clause_marks.ptr) g->marks.resize((size_t)g->built->num_long, 0);
     auto is_true = [&](int32_t l) {
         return (((uint32_t)g->bits[(size_t)(l >> 5)] >> (l & 31)) & 1u) != 0;
     };
@@ -278,6 +288,8 @@ gpap_status gpap::formula_change_upload(const FormulaState &old, FormulaChange *
     if (!g->words.empty())
         GPAP_TRY(put(*F, F->packed_flushed, g->words.data(), g->words.size() * sizeof(int32_t)));
     GPAP_TRY(put(*F, F->abits_flushed, g->bits.data(), g->bits.size() * sizeof(int32_t)));
+    if (!g->marks.empty())
+        GPAP_TRY(put(*F, F->clause_marks, g->marks.data(), g->marks.size() * sizeof(int32_t)));
     F->flush_conflict = (old.flush_conflict || g->conflict) ? 1 : 0;
     F->flush_ready = 1;
     F->host = std::move(g->built);
@@ -285,4 +297,19 @@ gpap_status gpap::formula_change_upload(const FormulaState &old, FormulaChange *
     F->next_clause_id = g->next_clause_id;
     g->state = std::move(F);
     return GPAP_OK;
+}
+
+/* ------------------------------------------------------------------ the clauses' marks */
+
+int64_t gpap::formula_marks_bytes(const FormulaState &F) {
+    return F.clause_marks.ptr ? 0 : (int64_t)F.num_long * (int64_t)sizeof(int32_t);
+}
+
+gpap_status gpap::formula_marks_ready(FormulaState &F) {
+    const int64_t bytes = formula_marks_bytes(F);
+    if (bytes == 0) return GPAP_OK;               /* there, or no clause to mark */
+    GPAP_TRY(F.clause_marks.reserve(F.mem, (size_t)bytes));
+    const gpap_status st = F.clause_marks.zero();
+    if (st != GPAP_OK) F.clause_marks.release();  /* never marks nobody wrote */
+    return st;
 }

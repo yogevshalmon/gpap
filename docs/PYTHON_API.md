@@ -65,16 +65,18 @@ mirrored by the C++ tiers in [`cpp/include/gpap/gpap.hpp`](../cpp/include/gpap/g
 1. **Batched assumption checking** — `reset(K)` + `apply_and_propagate(...)`, or the packaged
    `check_sets(flat_lits, offsets)` whose chunk loop runs in the core (`cpp/src/check.cpp`) so
    every face validates, chunks and pads identically. `vivify(flat_lits, offsets)` takes clauses
-   the formula implies in the same shape and returns which literals each can lose;
-   [findings/VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §9 says which rule to choose.
+   the formula implies in the same shape and returns which literals each can lose
+   ([findings/VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §9: which rule to choose). With
+   `mark=n` it numbers the engine's clauses it used, which `clause_marks()` reads
+   ([ENGINE.md](ENGINE.md) §3).
 2. **Fused trajectory sampling** — `run_trajectory(...)`: the whole randomized
    decide+propagate loop in one launch per chunk.
 
-The formula an engine runs on can change in place: `LiteralProbe.add_clauses(clauses)` adds DIMACS
-clauses, and `update_clauses(remove=ids, add=clauses)` also removes some, by the ids that
-`clause_ids()` lists. The probe then answers as one built on the clauses it now has would, every
-`assume`d unit still assumed. Each call uploads the formula once, so pass clauses in batches
-([ENGINE.md](ENGINE.md) §3).
+The formula can change in place: `update_clauses(remove=ids, add=clauses)`, on `BCPEngine` and
+`LiteralProbe`, removes clauses by the ids `clause_ids()` lists and adds DIMACS ones
+(`LiteralProbe.add_clauses` only adds). The engine then answers as one built on the clauses it now
+has, every `assume`d unit still assumed. Each call uploads the formula once, so pass clauses in
+batches ([ENGINE.md](ENGINE.md) §3).
 
 `LiteralProbe.fixpoint(budget=None)` runs width 1 to its fixpoint in the core
 (`gpap_probe_fixpoint`, the loop the C++ face shares): every free literal probed, the negation of

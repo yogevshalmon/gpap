@@ -1483,8 +1483,8 @@ bool QueuedCall::can_vivify() const {
 }
 
 gpap_status QueuedCall::launch_vivify(const int32_t *jobs, int64_t n, int32_t L, int8_t *keep_out,
-                                      int64_t *tests_out, int32_t window, double seconds_left,
-                                      int64_t *done_out) {
+                                      int64_t *assumed_out, int32_t window, int32_t stamp,
+                                      double seconds_left, int64_t *done_out) {
     gpap_engine *e = e_;
     if (!can_vivify() || !jobs || !keep_out || !done_out || n <= 0 || n > max_jobs_ || L <= 0 ||
         e->K <= 0) {
@@ -1528,6 +1528,9 @@ gpap_status QueuedCall::launch_vivify(const int32_t *jobs, int64_t n, int32_t L,
         return GPAP_ERR_KERNEL;
     }
     const int32_t programs = win ? rows / 2 : rows;
+    /* Where nothing was ever marked the marks are no buffer, which a kernel given stamp 0 does
+     * not read; so is a formula's with no clause to mark. */
+    if (!e->fs->clause_marks.ptr) stamp = 0;
     std::vector<int64_t> sums;
     int64_t done = 0;
     GPAP_TRY(run_jobs(
@@ -1540,26 +1543,29 @@ gpap_status QueuedCall::launch_vivify(const int32_t *jobs, int64_t n, int32_t L,
                                buf(e->fs->occ_off), buf(e->fs->occ_mid), buf(e->fs->occ_cls),
                                buf(e->fs->packed_flushed), buf(e->fs->abits_flushed),
                                buf(e->trail), buf(e->queue_next), buf(e->queue_keep),
-                               buf(e->queue_sums), i32(M), i32(NW), i32(L), i32(cap),
-                               i32((int32_t)n), i32(window), i32(e->fs->shift)});
+                               buf(e->queue_sums), buf(e->fs->clause_marks), i32(M), i32(NW),
+                               i32(L), i32(cap), i32((int32_t)n), i32(window), i32(stamp),
+                               i32(e->fs->shift)});
             return g->run(k, programs, 1,
                           {buf(e->packed), buf(e->abits), buf(e->queue_dec), buf(e->fs->occ_off),
                            buf(e->fs->occ_mid), buf(e->fs->occ_cls), buf(e->fs->packed_flushed),
                            buf(e->fs->abits_flushed), buf(e->trail), buf(e->queue_next),
-                           buf(e->queue_keep), buf(e->queue_sums), i32(M), i32(NW), i32(L),
-                           i32(cap), i32((int32_t)n), i32(e->fs->shift)});
+                           buf(e->queue_keep), buf(e->queue_sums), buf(e->fs->clause_marks),
+                           i32(M), i32(NW), i32(L), i32(cap), i32((int32_t)n), i32(stamp),
+                           i32(e->fs->shift)});
         },
         &sums, &done));
     e->queue_mode = e->mode;
     GPAP_TRY(g->download(keep_out, e->queue_keep.ptr, 0, (size_t)done * (size_t)L));
     /* The programs' sums: a windowed launch writes half the rows', and the rest are not its. */
-    int64_t tests = 0;
+    int64_t assumed = 0;
     for (int32_t r = 0; r < programs; ++r) {
         e->host_ops += sums[(size_t)r * 3];
         e->host_props += sums[(size_t)r * 3 + 1];
-        tests += sums[(size_t)r * 3 + 2];
+        assumed += sums[(size_t)r * 3 + 2];
     }
-    if (tests_out) *tests_out += tests;
+    e->host_decs += assumed;
+    if (assumed_out) *assumed_out += assumed;
     e->packed_clean_rows = clean_prev;
     e->abits_diverged = 0;
     last_ = done;                 /* next_block grows from what ran, which a cut makes smaller */

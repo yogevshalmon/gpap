@@ -322,3 +322,20 @@ extern "C" gpap_status gpap_engine_flushed_assignment(gpap_engine *e, int8_t *ou
         out_host[l] = (int8_t)((words[(size_t)(l >> 5)] >> (l & 31)) & 1u);
     return GPAP_OK;
 }
+
+extern "C" gpap_status gpap_engine_clause_marks(gpap_engine *e, int32_t *marks_out) {
+    if (!e || !marks_out) {
+        set_error("gpap_engine_clause_marks: %s must not be NULL", !e ? "engine" : "marks_out");
+        return GPAP_ERR_ARG;
+    }
+    GPAP_TRY(engine_use_ctx(e));
+    std::vector<int32_t> marks((size_t)e->fs->num_long, 0);
+    if (e->fs->clause_marks.ptr)
+        GPAP_TRY(e->gpu->download(marks.data(), e->fs->clause_marks.ptr, 0,
+                                  marks.size() * sizeof(int32_t)));
+    for (int32_t c = 0; c < e->fs->num_clauses; ++c) {
+        const int32_t src = e->fs->sat_src_host[(size_t)c];
+        marks_out[c] = src >= 0 ? marks[(size_t)src] : GPAP_MARK_NONE;
+    }
+    return GPAP_OK;
+}

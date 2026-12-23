@@ -175,19 +175,20 @@ def kernel_specs():
     # The vivify kernels, a clause a job (QueuedCall::launch_vivify), each built plain and to
     # stop, as the queue kernel is.
     #   _bcp_vivify_kernel(st, ab, dec, occ_off, occ_mid, occ_cls, init, ab_init, trail, next,
-    #   keep, rowsum, M, NW, B, TRAIL_CAP, N_JOBS, SHIFT, WAVE, W, STOP) — the walk;
-    #   _bcp_vivify_win_kernel(... the same ..., N_JOBS, WIN, ...) — the walk with a base shared
-    #   by a window's tests, two rows a program;
+    #   keep, rowsum, use, M, NW, B, TRAIL_CAP, N_JOBS, STAMP, SHIFT, WAVE, W, STOP) — the walk;
+    #   _bcp_vivify_win_kernel(... the same ..., N_JOBS, WIN, STAMP, ...) — the walk with a base
+    #   shared by a window's tests, two rows a program;
     #   _bcp_vivify_prefix_kernel(... as the walk ...) — the prefix rule, one propagation a
     #   clause.
-    for name, fn, n_i32 in (("vivify", "_bcp_vivify_kernel", 5),
-                            ("vivify_win", "_bcp_vivify_win_kernel", 6),
-                            ("vivify_prefix", "_bcp_vivify_prefix_kernel", 5)):
+    for name, fn, n_i32 in (("vivify", "_bcp_vivify_kernel", 6),
+                            ("vivify_win", "_bcp_vivify_win_kernel", 7),
+                            ("vivify_prefix", "_bcp_vivify_prefix_kernel", 6)):
         for stop in (0, 1):
             for tag, pst in WORDS:
                 for wave in (0, 1):
                     out.append((f"{name}{'_stop' if stop else ''}.{tag}.w{wave}", "bcp", fn,
-                                _packed([_PTR_I32] * 10, pst, 0, 6) + [_PTR_I8, _PTR_I64]
+                                _packed([_PTR_I32] * 10, pst, 0, 6)
+                                + [_PTR_I8, _PTR_I64, _PTR_I32]
                                 + ["i32"] * (n_i32 + 1) + [wave, WAVE_W, stop], 1))
     return out
 

@@ -361,6 +361,10 @@ typedef struct {
                         * weaker result, also sound (on one clause either rule may keep fewer
                         * literals). `window` is not used then, but must still be >= 0.
                         * 0 = the walk */
+    int32_t mark;      /* a number of the caller's, 1 to GPAP_MARK_NONE - 1 (its count of calls or
+                        * rounds, say), put on every clause of 3 or more literals the call uses:
+                        * one that is the first to set a literal, or that conflicts
+                        * (gpap_engine_clause_marks reads them). 0 = no marks */
 } gpap_vivify_options;
 
 /** What a call did. */
@@ -370,6 +374,9 @@ typedef struct {
     int64_t tests;     /* the walk's tests, one per literal tested, the same at every window
                         * (a window's shared base is not one); the prefix rule's, one per
                         * literal it sets false and propagates */
+    int64_t assumed;   /* literals set by assumption, a window's base included, so fewer with a
+                        * window; the call adds them to gpap_counters::decs, and every other
+                        * literal it adds to `props` was implied */
     int64_t removed;   /* literals removed, over the clauses walked */
     int64_t shortened; /* clauses that lost a literal */
     int32_t stop;      /* gpap_probe_stop: COMPLETE, or DEADLINE where the budget cut the call */
@@ -396,6 +403,20 @@ typedef struct {
 gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t n,
                         const gpap_vivify_options *opts, int8_t *keep_out,
                         gpap_vivify_stats *stats_out);
+
+/** A clause of 1 or 2 literals carries no mark and reads as this, the largest number, so a rule
+ *  "drop what was last marked before x" never picks one. */
+#define GPAP_MARK_NONE ((int32_t)0x7fffffff)
+
+/** The marks of the engine's clauses, one per clause in the order of gpap_engine_clause_ids: the
+ *  number of the last vivify call that marked the clause (gpap_vivify_options::mark), 0 when none
+ *  has since it was added. A mark stays with its clause when others are removed or added.
+ *  What a call found needs only the clauses it marked and those that carry no mark: remove the
+ *  others (gpap_engine_update_clauses), and the same call gives the same flags. Of two
+ *  clauses that would set the same literal the first marks, and which is first can change from run
+ *  to run. A clause vivified while it is in the formula can mark itself. The first marking call
+ *  takes 4 bytes a clause of 3 or more literals on the device, which the engine keeps. */
+gpap_status gpap_engine_clause_marks(gpap_engine *e, int32_t *marks_out);
 
 /* ------------------------------------------------------------------ probing
  * The combinatorial form of entry point 1 — "which k-subsets of this literal set conflict" —
