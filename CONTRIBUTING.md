@@ -121,7 +121,8 @@ The engine:
   `cpp/src/engine.cpp`) builds a new `FormulaState` beside it and swaps it in, so a failed one
   leaves the old whole. A clause's position moves when others are removed; its id never does.
   Only `gpap_assume_units`, `gpap_engine_recache_flush` and the fixpoint's fold
-  (`QueuedCall::fold`) write a baseline, the engine's own.
+  (`QueuedCall::fold`) write a baseline, the engine's own, and only a vivify call that marks
+  writes the clauses' marks, which no propagation reads.
 - A fixpoint's blocks are fixed counts, never the rows, the batch or a time, and its folds fall
   only between blocks (`cpp/src/fixpoint.cpp`): which literals fail is then a function of the
   formula, and mining's units with it, unless a budget cuts the call; a budget cuts a block,

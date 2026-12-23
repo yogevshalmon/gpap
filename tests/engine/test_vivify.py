@@ -33,7 +33,7 @@ import numpy as np
 import pytest
 
 from gpap.engine import BCPEngine, CnfFormula, VivifyStats, _core
-from tests.reference.vivify import ref_prefix, ref_walk
+from tests.reference.vivify import ref_assumed, ref_prefix, ref_walk
 from tests.support import implied_clauses, long_implied_clauses, random_cnf
 
 pytestmark = pytest.mark.engine
@@ -77,8 +77,9 @@ def _kept(lits, off, keep):
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_vivify_flags_are_the_walks(monkeypatch, seed, mode, shift):
-    """Proves the flags are the walk's, computed with the reference BCP, and `tests` its count,
-    one per literal tested, at every window and in both modes, on the formula's own split and on
+    """Proves the flags are the walk's, computed with the reference BCP, and `tests` and `assumed`
+    its counts, one test per literal tested and the literals the tests and the bases set by
+    assumption, at every window and in both modes, on the formula's own split and on
     the int64 word: a window's shared base is no test, and a base that conflicts counts a test
     for each literal it removes."""
     monkeypatch.delenv("GPAP_SHIFT", raising=False)
@@ -97,6 +98,7 @@ def test_vivify_flags_are_the_walks(monkeypatch, seed, mode, shift):
         keep, st = _run(engine, lits, off, window)
         assert _kept(lits, off, keep) == want, f"window {window}"
         assert st.tests == tests, f"window {window}"
+        assert st.assumed == sum(ref_assumed(formula, c, window) for c in clauses), window
     assert engine.queue_mode() == mode
 
 
@@ -186,7 +188,7 @@ def test_prefix_flags_are_the_references(monkeypatch, seed, mode, shift):
     assert cut > 0 and dropped > 0, "the inputs must end some clauses early and drop inner literals"
     keep, st = _run(engine, lits, off, -1)
     assert _kept(lits, off, keep) == want
-    assert st.tests == sum(t for _, t in ref)
+    assert st.tests == st.assumed == sum(t for _, t in ref)
     assert engine.queue_mode() == mode
 
 
@@ -530,6 +532,7 @@ def test_a_clause_of_300_literals_keeps_what_its_construction_says(mode):
         keep, st = engine.vivify(lits, off, window=window)
         assert _kept(lits, off, keep) == [want], f"window {window}"
         assert (st.walked, st.tests, st.removed, st.shortened) == (1, 300, 30, 1), window
+        assert st.assumed == ref_assumed(formula, clause, window or 8), window
     keep, st = engine.vivify(lits, off, prefix=True)
     assert _kept(lits, off, keep) == [clause[:last + 1]]
     assert (st.tests, st.removed) == (last, 299 - last)
@@ -654,6 +657,26 @@ def test_vivify_is_refused_where_the_queue_cannot_engage(monkeypatch, cause):
         [key == cause for key in causes], str(e.value)
     conflict = engine.check_sets(lits, off)[0]
     assert conflict.tolist() == [cause == "units"] * 2
+
+
+@pytest.mark.parametrize("options", [{}, dict(window=1), dict(prefix=True)], ids=str)
+def test_the_engines_counters_split_a_calls_literals(options):
+    """Proves a vivify call adds the literals it assumed to the engine's decisions, as a check
+    adds its sets', so the literals implied are the assigned ones less those: on a chain whose
+    resolvent keeps every literal, each test ends with every variable of the chain set."""
+    links = 30
+    nv, formula, a, _, _ = _chain(random.Random(2), links, 0)
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
+    lits, off = _flat([a])
+    before = engine.counters()
+    keep, st = engine.vivify(lits, off, **options)
+    after = engine.counters()
+    assert after.decs - before.decs == st.assumed
+    implied = (after.props - before.props) - st.assumed
+    if options == dict(window=1):
+        assert keep.all() and st.assumed == links * links and implied == links * (links - 1)
+    else:
+        assert 0 < implied and st.assumed < links * links
 
 
 def test_an_unpinned_call_reports_its_work_as_the_bound():
