@@ -117,8 +117,9 @@ The engine:
 - Every device buffer the engine allocates is a `DevBuf`, which counts it on the ledger
   (`cpp/src/memory.hpp`) as formula or rows; a buffer a trim keeps is a `FormulaBuf`. A buffer
   that goes round `DevBuf` is invisible to the memory limit.
-- A formula in use is never written: `gpap_engine_add_clauses` builds a new `FormulaState` beside
-  it and swaps it in, so a failed add leaves the old one whole (`cpp/src/formula_state.cpp`).
+- A formula in use is never written: a change of its clauses (`change_formula`,
+  `cpp/src/engine.cpp`) builds a new `FormulaState` beside it and swaps it in, so a failed one
+  leaves the old whole. A clause's position moves when others are removed; its id never does.
   Only `gpap_assume_units`, `gpap_engine_recache_flush` and the fixpoint's fold
   (`QueuedCall::fold`) write a baseline, the engine's own.
 - A fixpoint's blocks are fixed counts, never the rows, the batch or a time, and its folds fall

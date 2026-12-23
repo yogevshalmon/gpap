@@ -98,15 +98,19 @@ own; the rows are the engine's; and the plug belongs to a device object that eve
 state and engine holds, so it outlives every buffer (`cpp/src/gpap_internal.hpp`). A formula in
 use is never written, except its baseline, which `gpap_assume_units`,
 `gpap_engine_recache_flush` and the fixpoint's folds move for the one engine that owns it.
-`gpap_engine_add_clauses`
-builds the grown formula beside it, from the
-clauses the engine keeps on the host plus the new ones, extends the baseline (the new clauses'
-words read off its assignment, and what they force propagated on row 0), and swaps it in. The
-engine then answers as one built on all the clauses would, every assumed unit still assumed:
-old clauses keep their indices and the new ones follow. Its rows go, since a long clause widens
-every row, and a sampler made on it before refuses to run. An add costs one upload of the new
-formula, so it takes clauses in batches: mining adds a width's clauses to its one probe engine
-instead of building another (GitHub issue 65).
+`gpap_engine_add_clauses` and `gpap_engine_update_clauses`, which also removes clauses, build
+the changed formula beside it from the engine's host copy, carry the baseline over (the new
+clauses' words read off its assignment, and what they force propagated on row 0), and swap it
+in. The engine then answers as one built on the clauses it now has would, every literal its
+baseline had fixed still assumed. Its rows go, since a row has a word per long clause, and a
+sampler made on it before refuses to run. Each call costs one upload of the formula, so it takes
+clauses in batches: mining adds a width's clauses to its one probe engine (GitHub issue 65).
+
+**Clause ids.** A clause is removed by its id, which never changes and is never given again: its
+position in the formula the engine was built from, or the next number when it was added. On the
+device the clauses that stay close up, so a row is as wide as the long clauses there are now;
+`gpap_engine_clause_ids` lists the ids in that order, the column order of every per-clause
+readout. The ids live on the host, and only once a clause was removed (GitHub issue 131).
 
 **Entry point 1 — batched assumption checking.** Each row receives its own assumed literals and
 is propagated to fixpoint in one launch. `check_sets` wraps it for any number of sets (the chunk

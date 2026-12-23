@@ -515,7 +515,7 @@ struct Device {
  * after the unit flush, the soundness pairs and the readout maps. Counted (std::shared_ptr), and
  * NEVER WRITTEN ONCE AN ENGINE RUNS ON IT, except its baseline by gpap_assume_units,
  * gpap_engine_recache_flush and a fixpoint's fold (QueuedCall::fold), which touch only the
- * engine that owns it: gpap_engine_add_clauses
+ * engine that owns it: a change of its clauses (change_formula, engine.cpp)
  * builds a new one beside it and swaps. Its buffers go on its own holder, under the same device
  * account as its engine's, so a formula is counted once, whoever runs on it. */
 struct FormulaState {
@@ -547,9 +547,21 @@ struct FormulaState {
 
     /* Host side of the original-order readout synthesis (the engine drops the formula). */
     std::vector<int32_t> sat_src_host, pair_host;
-    /* The formula as built (no packed initial words), kept for gpap_engine_add_clauses, which
-     * rebuilds it with the new clauses appended instead of downloading the lists, and read by
-     * gpap_probe_fixpoint's chase, which builds its clause table from these occurrence lists:
+    /* Each clause's id (gpap_engine_clause_ids), ascending, beside the host copy: kept only once
+     * a clause was removed. Until then a clause's id is its position, and next_clause_id, the id
+     * the next clause takes, equals num_clauses; ids are never given twice, so once they differ
+     * they differ for good. Test that, not whether the list is empty: an engine can lose every
+     * clause. */
+    std::vector<int64_t> clause_ids;
+    int64_t next_clause_id = 0;
+    bool ids_are_positions() const { return next_clause_id == num_clauses; }
+    int64_t clause_id(int32_t c) const {
+        return ids_are_positions() ? c : clause_ids[(size_t)c];
+    }
+    int32_t clause_at(int64_t id) const;      /* its position, or -1: never given, or removed */
+    /* The formula as built (no packed initial words), kept for a change of its clauses, which
+     * rebuilds it from those that stay and the new ones instead of downloading the lists, and read
+     * by gpap_probe_fixpoint's chase, which builds its clause table from these occurrence lists:
      * keeping only the clauses here (issue 83) must keep what the chase reads. */
     std::unique_ptr<gpap_formula> host;
 
@@ -567,39 +579,45 @@ inline std::string rebase_key(const FormulaState &F) { return "rebase." + F.tag(
 /* Upload `f` as a new FormulaState on `dev`, its packed words in the split `shift` (f->shift,
  * or a pin, which must fit f), counted on its own holder under the device's account. In this
  * order: the occurrence CSR, the packed initial words when `with_init`, the soundness pairs; and
- * the host maps. The baseline is not built: the caller flushes (build_flush_cache) or extends
- * one (gpap_engine_add_clauses). */
+ * the host maps. The baseline is not built: the caller flushes (build_flush_cache) or carries
+ * one over (formula_change_upload). */
 gpap_status formula_state_upload(const std::shared_ptr<Device> &dev, const gpap_formula *f,
                                  int32_t shift, bool with_init,
                                  std::shared_ptr<FormulaState> *out);
 
 /* Keep a host copy of `f` in F->host, without its packed initial words: the C ABI lets a caller
- * free the formula after gpap_engine_create, and an add rebuilds from the copy. GPAP_ERR_MEMORY
+ * free the formula after gpap_engine_create, and a change rebuilds from the copy. GPAP_ERR_MEMORY
  * when the host has no room. */
 gpap_status formula_state_keep_host(FormulaState &F, const gpap_formula *f);
 
-/* A formula grown by clauses, for gpap_engine_add_clauses: planned on the host against the old
- * state, then uploaded beside it. The old state is read, never written. */
-struct FormulaGrowth {
-    std::unique_ptr<gpap_formula> built;  /* the old clauses, then the new: a rebuild's formula */
-    /* The new baseline: the old one, with the new long clauses' words computed against its
-     * assignment (count and sum of the literals it has not falsified, as the kernels keep
-     * them), and its bitmap unchanged. */
+/* A formula that lost clauses, took some, or both, for gpap_engine_add_clauses and
+ * gpap_engine_update_clauses: planned on the host against the old state, then uploaded beside it.
+ * The old state is read, never written. */
+struct FormulaChange {
+    std::unique_ptr<gpap_formula> built;  /* the old clauses that stay, then the new: a rebuild's
+                                             formula */
+    std::vector<int64_t> clause_ids;      /* FormulaState's, for `built` */
+    int64_t next_clause_id = 0;
+    /* The new baseline: the old one without the removed long clauses' words, with the new ones'
+     * words computed against its assignment (count and sum of the literals it has not falsified,
+     * as the kernels keep them), and its bitmap unchanged. */
     std::vector<int32_t> words;
     std::vector<int32_t> bits;
     std::vector<int32_t> forced;   /* literals a new clause forces under the old baseline */
     bool conflict = false;         /* a new clause is false under it, or empty */
-    std::shared_ptr<FormulaState> state;   /* set by formula_growth_upload */
+    std::shared_ptr<FormulaState> state;   /* set by formula_change_upload */
 };
-/* Check the new clauses and plan the grown formula; writes nothing on the device. The clauses go
- * through the builder alone first, so each is taken as the formula's own clauses were (its
- * distinct literals, an empty one flagged). GPAP_ERR_ARG for a bad literal or length,
- * GPAP_ERR_ENVELOPE for a clause longer than the state's packed word counts. */
-gpap_status formula_growth_plan(const FormulaState &old, const int32_t *flat_lits,
-                                const int32_t *clause_lens, int32_t n, FormulaGrowth *g);
+/* Check the ids to remove and the new clauses, and plan the changed formula; writes nothing on
+ * the device. `what` names the entry point in a refusal. The clauses go through the builder alone
+ * first, so each is taken as the formula's own clauses were (its distinct literals, an empty one
+ * flagged). GPAP_ERR_ARG for an id no clause has or one listed twice, and for a bad literal or
+ * length; GPAP_ERR_ENVELOPE for a clause longer than the state's packed word counts. */
+gpap_status formula_change_plan(const FormulaState &old, const char *what, const int64_t *remove,
+                                int32_t n_remove, const int32_t *flat_lits,
+                                const int32_t *clause_lens, int32_t n_add, FormulaChange *g);
 /* Upload the planned formula as a new state on old's device, its baseline the planned one. On
  * failure nothing of it is left. The caller makes the device current. */
-gpap_status formula_growth_upload(const FormulaState &old, FormulaGrowth *g);
+gpap_status formula_change_upload(const FormulaState &old, FormulaChange *g);
 
 }  // namespace gpap
 
@@ -619,7 +637,7 @@ struct Selection {
 
 struct gpap_engine {
     int32_t K = 0, trail_cap = 0;
-    /* Moved by gpap_engine_add_clauses only, the one change of the formula's shape: a sampler
+    /* Moved by change_formula (engine.cpp) only, the one change of the formula's shape: a sampler
      * records it and refuses to run once it has moved (its K and buffers are the old shape's). */
     int64_t formula_version = 0;
     /* mode is always RESOLVED; env_mode is $GPAP_KERNEL read once (AUTO = unset); auto_mode = 1

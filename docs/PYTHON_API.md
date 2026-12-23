@@ -70,10 +70,11 @@ mirrored by the C++ tiers in [`cpp/include/gpap/gpap.hpp`](../cpp/include/gpap/g
 2. **Fused trajectory sampling** — `run_trajectory(...)`: the whole randomized
    decide+propagate loop in one launch per chunk.
 
-The formula an engine runs on can grow in place: `LiteralProbe.add_clauses(clauses)` (and the
-private `_core.Engine.add_clauses`) adds DIMACS clauses, and the probe then answers as one built
-on all of them would, every `assume`d unit still assumed. It costs one upload of the grown
-formula per call, so pass clauses in batches ([ENGINE.md](ENGINE.md) §3).
+The formula an engine runs on can change in place: `LiteralProbe.add_clauses(clauses)` adds DIMACS
+clauses, and `update_clauses(remove=ids, add=clauses)` also removes some, by the ids that
+`clause_ids()` lists. The probe then answers as one built on the clauses it now has would, every
+`assume`d unit still assumed. Each call uploads the formula once, so pass clauses in batches
+([ENGINE.md](ENGINE.md) §3).
 
 `LiteralProbe.fixpoint(budget=None)` runs width 1 to its fixpoint in the core
 (`gpap_probe_fixpoint`, the loop the C++ face shares): every free literal probed, the negation of

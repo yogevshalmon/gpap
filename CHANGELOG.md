@@ -23,6 +23,12 @@ libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, 
   its launches: kernel keys name the word (`.p32`, `.p64`), every kernel that reads one takes the
   split last, and `bcp.cl` compiles a second time for the int64 word (`-D GPAP_WORD64`). Measured:
   [docs/findings/PACKED_WORD_FINDINGS.md](docs/findings/PACKED_WORD_FINDINGS.md).
+- `gpap_engine_update_clauses` removes clauses from a live engine and adds others in one step, for
+  one upload, for example to put a shortened clause in place of its original (issue 131). A clause
+  is named by its id, which never changes and is never given again; `gpap_engine_clause_ids` lists
+  them in the column order of the per-clause readouts. `gpap_engine_add_clauses` is unchanged. C++
+  `Engine::update_clauses`, `clause_ids` and `next_clause_id`, and `Prober::update_clauses`; Python
+  `LiteralProbe.update_clauses`, `clause_ids` and `next_clause_id`.
 
 ## 0.5.0 — 2026-12-14
 

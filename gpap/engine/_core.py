@@ -325,6 +325,8 @@ def _declare(lib: ctypes.CDLL, path) -> None:
         ("gpap_engine_batch_bound", [c_void_p], c_int),
         ("gpap_engine_trim", [c_void_p], c_int),
         ("gpap_engine_add_clauses", [c_void_p, _I32P, _I32P, c_int32], c_int),
+        ("gpap_engine_clause_ids", [c_void_p, _I64P, _I64P], c_int),
+        ("gpap_engine_update_clauses", [c_void_p, _I64P, c_int32, _I32P, _I32P, c_int32], c_int),
         ("gpap_resident_warps", [c_int], c_int32),
         ("gpap_dispatch_wave", [c_int32, c_int32, c_int], c_int32),
         ("gpap_probe_combinations",
@@ -375,7 +377,7 @@ def check(status: int, what: str) -> None:
 
 def _flatten_clauses(clauses) -> "tuple[np.ndarray, np.ndarray]":
     """(flat, lens): DIMACS clauses back to back as int32, and their lengths, the layout
-    gpap_formula_from_clauses and gpap_engine_add_clauses take."""
+    gpap_formula_from_clauses and the engine's add and update calls take."""
     lens = np.fromiter((len(c) for c in clauses), dtype=np.int32, count=len(clauses))
     flat = np.empty(int(lens.sum()), dtype=np.int32)
     i = 0
@@ -744,8 +746,8 @@ class Engine:
         self._K = 0
         self._masks: dict = {}
 
-    # The counts come from the ENGINE, never from `self._f`: add_clauses grows the engine's
-    # formula, and every readout sized from a count (check_sets' sat counts, sat_rows,
+    # The counts come from the ENGINE, never from `self._f`: add_clauses and update_clauses change
+    # the engine's formula, and every readout sized from a count (check_sets' sat counts, sat_rows,
     # packed_rows) must match the formula the rows run on.
     @property
     def num_vars(self) -> int:
@@ -764,7 +766,7 @@ class Engine:
         """Add DIMACS clauses to this engine's formula in place of building a new engine: it then
         answers as an engine built on its clauses plus these would, every unit assumed since
         still assumed. Each clause counts as the formula's own do (a unit is a clause); old
-        clauses keep their indices and the new ones follow. The rows go (K is 1 after), and a
+        clauses keep their ids and the new ones follow. The rows go (K is 1 after), and a
         Sampler made on this engine before refuses to run. One upload of the new formula per
         call, so pass clauses in batches. `self._f` stays the formula the engine was built
         from."""
@@ -774,6 +776,33 @@ class Engine:
         flat, lens = _flatten_clauses(clauses)
         check(load().gpap_engine_add_clauses(self._h, _p(flat, c_int32), _p(lens, c_int32),
                                              len(clauses)), "add clauses")
+
+    def update_clauses(self, remove=(), add=()) -> None:
+        """Remove the clauses whose ids are in `remove` and add the DIMACS clauses `add`, in one
+        step and one upload; either may be empty. The engine then answers as one built on the
+        clauses that stay and the new ones would, every literal its baseline had fixed still
+        assumed. gpap.h (gpap_engine_update_clauses) says what a removal means for a sampler;
+        the rest is as for add_clauses."""
+        ids = np.fromiter(remove, dtype=np.int64)
+        flat, lens = _flatten_clauses([list(c) for c in add])
+        check(load().gpap_engine_update_clauses(self._h, _p(ids, c_int64), ids.size,
+                                                _p(flat, c_int32), _p(lens, c_int32), lens.size),
+              "update clauses")
+
+    def clause_ids(self) -> np.ndarray:
+        """The ids of this engine's clauses, ascending: the column order of sat_rows and of
+        check_sets' sat counts. An id never changes and is never given again; until a clause is
+        removed it is the clause's position."""
+        out = np.empty(self.num_clauses, dtype=np.int64)
+        check(load().gpap_engine_clause_ids(self._h, _p(out, c_int64), None), "clause ids")
+        return out
+
+    @property
+    def next_clause_id(self) -> int:
+        """The id the next added clause will take; those after it follow in the order given."""
+        out = c_int64(0)
+        check(load().gpap_engine_clause_ids(self._h, None, byref(out)), "next clause id")
+        return int(out.value)
 
     @property
     def shift(self) -> int:

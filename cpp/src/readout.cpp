@@ -249,8 +249,9 @@ extern "C" gpap_status gpap_num_propagated(gpap_engine *e, int32_t *out_host,
 
 extern "C" gpap_status gpap_sat_rows(gpap_engine *e, const int32_t *rows, int32_t n_rows,
                                      int32_t *out_host) {
-    /* (n, M_TOTAL) in the ORIGINAL clause order. Long clauses read their packed word's count
-     * field; binary and unit clauses have none, so theirs is synthesized from the bitmap. */
+    /* (n, M_TOTAL) in the order of gpap_engine_clause_ids. Long clauses read their packed word's
+     * count field; binary and unit clauses have none, so theirs is synthesized from the
+     * bitmap. */
     if (!e || !rows || !out_host || n_rows < 0) return GPAP_ERR_ARG;
     GPAP_TRY(gpap::engine_reject_if_packed_is_baseline(e, "gpap_sat_rows"));
     GPAP_TRY(engine_use_ctx(e));
