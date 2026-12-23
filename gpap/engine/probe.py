@@ -150,6 +150,25 @@ class LiteralProbe:
         self._engine.add_clauses(clauses)
         self._refresh()
 
+    def update_clauses(self, remove=(), add=()) -> None:
+        """Remove clauses of the probed formula by id (`clause_ids`) and add entailed DIMACS
+        clauses, in one step and one upload (Engine.update_clauses): a shorter clause in place
+        of a longer one, or a clause that is no longer worth its cost. What a later sweep proves
+        still follows from the formula that had the removed clauses; it can prove less."""
+        self._engine.update_clauses(remove, add)
+        self._refresh()
+
+    def clause_ids(self) -> np.ndarray:
+        """The ids of the probed formula's clauses, ascending. A clause of the formula the probe
+        was built from has its position there, each added one the next id, and an id never
+        changes and is never given again."""
+        return self._engine.clause_ids()
+
+    @property
+    def next_clause_id(self) -> int:
+        """The id the next added clause will take; those after it follow in the order given."""
+        return self._engine.next_clause_id
+
     def _refresh(self) -> None:
         self.unsat = bool(self._engine.flush_conflict)
         self._free = self._engine.free_literals()
