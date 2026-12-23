@@ -159,8 +159,9 @@ runs one row per set. Probing (`gpap::Prober`) runs on the queue too, and so doe
 `engine.vivify(lits, offsets)` (C `gpap_vivify`), which takes clauses the formula implies in the
 same flat shape and returns which literals each can lose: [`examples/vivify.cpp`](examples/vivify.cpp),
 and [`docs/findings/VIVIFY_FINDINGS.md`](../docs/findings/VIVIFY_FINDINGS.md) §9 for which rule to
-choose. `VivifyOptions::mark` numbers the engine's clauses the call used, which
-`engine.clause_marks()` reads ([`docs/ENGINE.md`](../docs/ENGINE.md) §3).
+choose. `VivifyOptions::replace` puts the shortened clauses in place of the engine's own, and
+`mark` numbers the clauses the call used, which `engine.clause_marks()` reads
+([`docs/ENGINE.md`](../docs/ENGINE.md) §3).
 
 `prober.add_clauses(found)` adds clauses a sweep proved to the formula in place, instead of
 building a new engine, and `prober.update_clauses(ids, found)` also removes some, by the ids that

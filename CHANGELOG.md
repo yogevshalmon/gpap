@@ -29,14 +29,14 @@ libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, 
   them in the column order of the per-clause readouts. `gpap_engine_add_clauses` is unchanged. C++
   `Engine::update_clauses`, `clause_ids` and `next_clause_id`, and `Prober::update_clauses`; Python
   `LiteralProbe.update_clauses`, `clause_ids` and `next_clause_id`.
-- `gpap_vivify` can mark the engine's clauses it uses (issue 131), off by default: `mark` puts the
-  caller's number on every clause of three or more literals that set a literal first or conflicted,
-  and `gpap_engine_clause_marks` reads it, so a caller can drop the clauses no call uses any more.
-  `gpap_vivify_stats` gains `assumed`, the literals set by assumption, which now also count as
-  `gpap_counters::decs`. Both structs grew, and the vivify kernels take one more buffer and one
-  more scalar, which a host plug passes on. C++ `VivifyOptions::mark`, `Engine::clause_marks`;
-  Python `BCPEngine.vivify(mark=)`, `clause_marks`, `clause_ids`, `next_clause_id` and
-  `update_clauses`.
+- `gpap_vivify` can act on the engine's own clauses (issue 131), off by default: `replace` puts each
+  shortened clause in place of the one it came from, and `mark` puts the caller's number on every
+  clause of three or more literals the call used, which `gpap_engine_clause_marks` reads, so a
+  caller can drop the clauses no call uses any more. `gpap_vivify_stats` gains `assumed`, the
+  literals set by assumption, which now also count as `gpap_counters::decs`. Both structs grew, and
+  the vivify kernels take one more buffer and one more scalar, which a host plug passes on. C++
+  `VivifyOptions::mark` and `replace`, `Engine::clause_marks`; Python `BCPEngine.vivify(mark=,
+  replace=)`, `clause_marks`, `clause_ids`, `next_clause_id` and `update_clauses`.
 
 ## 0.5.0 — 2026-12-14
 

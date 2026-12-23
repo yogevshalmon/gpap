@@ -67,8 +67,8 @@ mirrored by the C++ tiers in [`cpp/include/gpap/gpap.hpp`](../cpp/include/gpap/g
    every face validates, chunks and pads identically. `vivify(flat_lits, offsets)` takes clauses
    the formula implies in the same shape and returns which literals each can lose
    ([findings/VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §9: which rule to choose). With
-   `mark=n` it numbers the engine's clauses it used, which `clause_marks()` reads
-   ([ENGINE.md](ENGINE.md) §3).
+   `replace=ids` it puts each shortened clause in place of the engine's own, and with `mark=n` it
+   numbers the clauses it used, which `clause_marks()` reads ([ENGINE.md](ENGINE.md) §3).
 2. **Fused trajectory sampling** — `run_trajectory(...)`: the whole randomized
    decide+propagate loop in one launch per chunk.
 
