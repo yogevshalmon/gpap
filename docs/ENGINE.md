@@ -113,12 +113,15 @@ device the clauses that stay close up, so a row is as wide as the long clauses t
 `gpap_engine_clause_ids` lists the ids in that order, the column order of every per-clause
 readout. The ids live on the host, and only once a clause was removed (GitHub issue 131).
 
-**Clause marks.** The `mark` option of `gpap_vivify`, off by default, puts the caller's number on
-every long clause that was the first to set a literal, or that conflicted (an int32 a long clause
-on the formula's side, which `gpap_engine_clause_marks` reads). Every conflict the call found
-follows from the clauses it marked and the binary ones, so a caller can drop the learned clauses
-no recent call marked; the engine drops none itself. A mark goes with its clause when the formula
-changes.
+**Vivifying the engine's own clauses.** Two options of `gpap_vivify`, both off by default:
+- `replace` names the clause each vivified one is, and the call ends with one update that puts
+  what is left of each shortened clause in its place. That follows from the formula and the units
+  assumed, and implies the clause it replaces, so this is always sound.
+- `mark` puts the caller's number on every long clause that was the first to set a literal, or
+  that conflicted (an int32 a long clause on the formula's side, which `gpap_engine_clause_marks`
+  reads). Every conflict the call found follows from the clauses it marked and the binary ones, so
+  a caller can drop the learned clauses no recent call marked; the engine drops none itself. A mark
+  goes with its clause when the formula changes, and to the clause that replaces it.
 
 **Entry point 1 — batched assumption checking.** Each row receives its own assumed literals and
 is propagated to fixpoint in one launch. `check_sets` wraps it for any number of sets (the chunk

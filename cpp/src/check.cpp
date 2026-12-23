@@ -292,8 +292,49 @@ gpap_status vivify_on_queue(gpap_engine *e, gpap::QueuedCall &q, const int32_t *
 
 namespace {
 
+/* gpap_vivify_options::replace, checked before anything runs: every id one of the engine's, named
+ * once, and the clause given for it that clause. A replacement is sound because what is left of a
+ * clause subsumes it, which says nothing of a clause it was not cut from. */
+gpap_status check_named(const gpap_engine *e, const int32_t *lits, const int64_t *offsets,
+                        int64_t n, const int64_t *named) {
+    std::vector<int64_t> ids;
+    for (int64_t i = 0; i < n; ++i)
+        if (named[i] != -1) ids.push_back(named[i]);
+    std::vector<char> seen;
+    GPAP_TRY(gpap::formula_mark_ids(*e->fs, "gpap_vivify", ids.data(),
+                                    static_cast<int64_t>(ids.size()), &seen));
+    for (int64_t i = 0; i < n; ++i)
+        if (named[i] != -1 && !e->fs->clause_is(e->fs->clause_at(named[i]), lits + offsets[i],
+                                                offsets[i + 1] - offsets[i])) {
+            set_error("gpap_vivify: clause %lld of the call is not the clause with the id %lld: "
+                      "`replace` takes the literals of the clause it names, each once",
+                      static_cast<long long>(i), static_cast<long long>(named[i]));
+            return GPAP_ERR_ARG;
+        }
+    return GPAP_OK;
+}
+
+/* Put a finished call's results back: one update with what is left of every named clause that lost
+ * a literal, in the call's order. None: no update, and the rows stay. */
+gpap_status put_back(gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t n,
+                     const int64_t *named, const int8_t *keep) {
+    std::vector<int64_t> remove;
+    std::vector<int32_t> flat, lens;
+    for (int64_t i = 0; i < n; ++i) {
+        const int64_t a = offsets[i], b = offsets[i + 1];
+        if (named[i] == -1 || std::find(keep + a, keep + b, int8_t{0}) == keep + b) continue;
+        const size_t before = flat.size();
+        for (int64_t j = a; j < b; ++j)
+            if (keep[j]) flat.push_back(lits[j]);
+        remove.push_back(named[i]);
+        lens.push_back(static_cast<int32_t>(flat.size() - before));
+    }
+    return gpap::engine_replace_clauses(e, "gpap_vivify", remove.data(), flat.data(), lens.data(),
+                                        static_cast<int32_t>(remove.size()));   /* distinct ids */
+}
+
 /* gpap_vivify's call on the queue, its arguments checked. The queue's rows are free again when it
- * returns. */
+ * returns, so that an update may follow. */
 gpap_status run_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t n,
                        int64_t width, const gpap_vivify_options &o, double t0, int8_t *keep_out,
                        VivifyRun *run) {
@@ -337,7 +378,7 @@ gpap_status run_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offse
 }  // namespace
 
 /* Batched vivification: validate everything first, as gpap_check_sets does, then run on the
- * queue, the one path (run_vivify). */
+ * queue, the one path (run_vivify), then put the results back where the caller asked. */
 extern "C" gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets,
                                    int64_t n, const gpap_vivify_options *opts, int8_t *keep_out,
                                    gpap_vivify_stats *stats_out) {
@@ -397,11 +438,14 @@ extern "C" gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const in
                       e->fs->num_vars);
             return GPAP_ERR_ARG;
         }
+    if (o.replace) GPAP_TRY(check_named(e, lits, offsets, n, o.replace));
     std::fill(keep_out, keep_out + total, static_cast<int8_t>(1));
 
     VivifyRun run;
     GPAP_TRY(run_vivify(e, lits, offsets, n, width, o, t0, keep_out, &run));
-    if (stats_out) {
+    const gpap_status st = o.replace ? put_back(e, lits, offsets, n, o.replace, keep_out)
+                                     : GPAP_OK;
+    if (stats_out) {              /* the results stand where putting them back failed */
         stats_out->walked = run.walked;
         stats_out->tests = run.tests;
         stats_out->assumed = run.assumed;
@@ -410,5 +454,5 @@ extern "C" gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const in
         stats_out->stop = run.cut ? GPAP_PROBE_DEADLINE : GPAP_PROBE_COMPLETE;
         stats_out->seconds = steady_seconds() - t0;
     }
-    return GPAP_OK;
+    return st;
 }
