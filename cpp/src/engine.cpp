@@ -668,7 +668,9 @@ static gpap_status change_formula(gpap_engine *e, const char *what, const int64_
         GPAP_TRY(gpap::formula_change_plan(*e->fs, what, remove, n_remove, flat_lits, clause_lens,
                                            n_add, in_place, &change));
         /* 2. The rows go: they have the old shape (a row holds a word per long clause), and the
-         *    new formula is built in the room they leave. */
+         *    new formula is built in the room they leave. With them goes the claim that some hold
+         *    the baseline (packed_clean_rows), false over the new formula even where the shape is
+         *    the same: one long clause in another's place. */
         GPAP_TRY(gpap_engine_trim(e));
         /* 3. The new formula, beside the old one: a failure leaves nothing of it. */
         GPAP_TRY(gpap::formula_change_upload(*e->fs, &change));
