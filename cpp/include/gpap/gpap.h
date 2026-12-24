@@ -352,7 +352,8 @@ typedef struct {
                         * the clause it holds, so a call can end later than the budget, by its
                         * start-up and one clause on each row that runs (issue 108). The call
                         * ends with the clauses that finished (gpap_vivify_stats::walked), the
-                        * longest ones, and every other clause keeps every literal */
+                        * longest ones, and every other clause keeps every literal. The update
+                        * `replace` asks for comes after, on top of the budget */
     int32_t window;    /* the walk's tests share one base propagation among this many
                         * consecutive positions, on two rows a clause; 1 = no sharing, one row a
                         * clause; 0 = the default, 8. The flags are the same at every window */
@@ -409,9 +410,11 @@ typedef struct {
  *  With `replace` the call ends with one gpap_engine_update_clauses, if any named clause was
  *  shortened: it removes those ids and adds what is left of each clause, in the call's order, so
  *  they take the next ids in that order. That is always safe, a sampler's models included: what
- *  is left follows from the formula and the units given to gpap_assume_units, and implies the
- *  clause it replaces. So it stands for that clause from then on, with its mark: a caller that
- *  must keep a clause (one the others do not imply) must keep its replacement. GPAP_ERR_ARG,
+ *  is left follows from the formula, the units given to gpap_assume_units and every literal the
+ *  baseline had fixed (which clauses removed since may have implied: gpap_engine_update_clauses),
+ *  and implies the clause it replaces. So it stands for that clause from then on, with its mark: a
+ *  caller that must keep a clause (one the others do not imply) must keep its replacement. After
+ *  the update the formula's own units may conflict (gpap_engine_flush_conflict). GPAP_ERR_ARG,
  *  before anything runs, for an id no clause has, one named twice, or a clause whose literals are
  *  not the named one's, each once, in any order. Where the update fails (GPAP_ERR_MEMORY, say) the
  *  call returns its status, the formula stays as it was, and keep_out and stats_out hold the
