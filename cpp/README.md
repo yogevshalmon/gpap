@@ -164,8 +164,8 @@ choose.
 `prober.add_clauses(found)` adds clauses a sweep proved to the formula in place, instead of
 building a new engine, and `prober.update_clauses(ids, found)` also removes some, by the ids that
 `engine.clause_ids()` lists (C `gpap_engine_add_clauses`, `gpap_engine_update_clauses`): later
-sweeps see what a Prober built on the changed formula would, every assumed unit still assumed. One
-upload of the formula per call, so change clauses in batches
+sweeps see what a Prober built on the changed formula would, with every literal fixed before still
+assumed. One upload of the formula per call, so change clauses in batches
 ([`docs/ENGINE.md`](../docs/ENGINE.md) §3); [`examples/probe.cpp`](examples/probe.cpp) adds them
 when given `add`.
 

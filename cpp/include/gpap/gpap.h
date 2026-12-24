@@ -160,10 +160,10 @@ gpap_status gpap_engine_trim(gpap_engine *e);
 /* Add `n` clauses (DIMACS literals, `flat_lits` the n clauses back to back, `clause_lens` their
  * lengths; flat_lits may be NULL when every clause is empty) to the engine's formula, in place of
  * building a new engine: the engine then answers as a new engine on its clauses and these would,
- * with every unit given to gpap_assume_units since still assumed. Each clause is taken as the
- * formula's own were (a unit is a clause, a repeated literal counts once, an empty clause makes the
- * formula unsat). Old clauses keep their ids (gpap_engine_clause_ids), and the new ones
- * follow; read the counts back from gpap_engine_num_clauses and gpap_engine_num_long. The rows go
+ * with every literal its baseline had fixed still assumed (units given to gpap_assume_units, and
+ * what clauses removed since had implied). Each clause is taken as the formula's own were (a unit
+ * is a clause, a repeated literal counts once, an empty clause makes the formula unsat). Old
+ * clauses keep their ids (gpap_engine_clause_ids), and the new ones follow; read the counts back from gpap_engine_num_clauses and gpap_engine_num_long. The rows go
  * (a long clause widens every row): afterwards K is 1, as after create. A sampler created on the
  * engine before the add refuses to run or to take a batch (gpap_sampler_set_k). It costs one upload
  * of the new formula per call, however many clauses it adds, so add clauses in batches, not one
@@ -181,12 +181,12 @@ gpap_status gpap_engine_add_clauses(gpap_engine *e, const int32_t *flat_lits,
 
 /* Every clause of an engine's formula has an id, which never changes and is never given to another
  * clause. A clause of the formula the engine was created from has its position there (from 0,
- * empty clauses not counted); each clause added later takes the next id, in the order given. So
- * until a clause is removed, an id is the clause's position. `ids_out` gets the ids of the clauses
- * the engine has now (gpap_engine_num_clauses of them), ascending, which is their order in every
- * per-clause readout: gpap_sat_rows and gpap_check_sets have a column for each, gpap_packed_rows
- * one for each of 3 or more literals. `next_out` gets the id the next added clause will take.
- * Either may be NULL. */
+ * empty clauses not counted); each clause added later takes the next id, in the order given (an
+ * empty one takes none). So until a clause is removed, an id is the clause's position. `ids_out`
+ * gets the ids of the clauses the engine has now (gpap_engine_num_clauses of them), ascending,
+ * which is their order in every per-clause readout: gpap_sat_rows and gpap_check_sets have a
+ * column for each, gpap_packed_rows one for each of 3 or more literals. `next_out` gets the id the
+ * next added clause will take. Either may be NULL. */
 gpap_status gpap_engine_clause_ids(const gpap_engine *e, int64_t *ids_out, int64_t *next_out);
 
 /* Remove the `n_remove` clauses whose ids are in `remove`, in any order, and add `n_add` clauses

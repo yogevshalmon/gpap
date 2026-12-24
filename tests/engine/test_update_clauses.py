@@ -108,6 +108,20 @@ def test_ids_never_change_and_are_never_given_again():
                  _sets(rng, nv, 150))
 
 
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_one_long_clause_in_anothers_place_leaves_no_stale_words(mode):
+    """A check that restores its rows leaves the engine claiming that they hold the baseline's
+    words. A long clause in another's place keeps the rows' size, so only the update itself can
+    drop that claim. Fails if it does not: the check after it reads the old clause's words and
+    misses the conflict."""
+    e = _engine(8, [[1, 2, 3], [4, 5, 6]], mode=mode)
+    e.assume_units(np.array([-7], np.int32))
+    lits, off = _flat([[-1, -2]])
+    assert not e.check_sets(lits, off, chunk=1, assignments=True)[0].any()
+    e.update_clauses(remove=[0], add=[[1, 2, 7]])
+    assert e.check_sets(lits, off, chunk=1, assignments=True)[0].all()
+
+
 def test_an_engine_can_lose_every_clause_and_take_new_ones():
     """With no clause left the engine propagates nothing but its baseline, and the clauses added
     next get the ids after the removed ones, not the first positions again. A removed id stays

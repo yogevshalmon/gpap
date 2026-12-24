@@ -72,9 +72,9 @@ mirrored by the C++ tiers in [`cpp/include/gpap/gpap.hpp`](../cpp/include/gpap/g
 
 The formula an engine runs on can change in place: `LiteralProbe.add_clauses(clauses)` adds DIMACS
 clauses, and `update_clauses(remove=ids, add=clauses)` also removes some, by the ids that
-`clause_ids()` lists. The probe then answers as one built on the clauses it now has would, every
-`assume`d unit still assumed. Each call uploads the formula once, so pass clauses in batches
-([ENGINE.md](ENGINE.md) §3).
+`clause_ids()` lists. The probe then answers as one built on the clauses it now has would, with
+every literal fixed before still assumed, whatever clause had fixed it. Each call uploads the
+formula once, so pass clauses in batches ([ENGINE.md](ENGINE.md) §3).
 
 `LiteralProbe.fixpoint(budget=None)` runs width 1 to its fixpoint in the core
 (`gpap_probe_fixpoint`, the loop the C++ face shares): every free literal probed, the negation of
