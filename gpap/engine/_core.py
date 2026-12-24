@@ -157,17 +157,27 @@ class ProbeOptions(ctypes.Structure):
 
 
 class VivifyOptions(ctypes.Structure):
-    _fields_ = [("seconds", ctypes.c_double), ("window", c_int32), ("prefix", c_int32)]
+    """Mirror of `gpap_vivify_options`; every 0 is a default, and a NULL `replace` puts nothing
+    back."""
+    _fields_ = [("seconds", ctypes.c_double), ("window", c_int32), ("prefix", c_int32),
+                ("mark", c_int32), ("replace", POINTER(c_int64))]
+
+
+#: What a clause of one or two literals reads in `Engine.clause_marks` (GPAP_MARK_NONE): it
+#: carries no mark, and the number is the largest, so "last marked before x" never picks it.
+MARK_NONE = 0x7FFFFFFF
 
 
 class VivifyStats(ctypes.Structure):
     """What a vivify call did (`gpap_vivify_stats`): clauses asked and walked, tests (the walk's:
     one per literal tested, the same at every window; the prefix rule's: one per literal it
-    propagates), literals removed, clauses shortened, why it stopped (0 complete, 2 the budget),
-    seconds. `BCPEngine.vivify` returns it and `gpap.engine` exports it, so it reads without
-    this module: `stopped` gives `stop` in words."""
-    _fields_ = [("clauses", c_int64), ("walked", c_int64), ("tests", c_int64), ("removed", c_int64),
-                ("shortened", c_int64), ("stop", c_int32), ("seconds", ctypes.c_double)]
+    propagates), literals set by assumption (fewer with a window), literals removed, clauses
+    shortened, why it stopped (0 complete, 2 the budget), seconds. `BCPEngine.vivify` returns it
+    and `gpap.engine` exports it, so it reads without this module: `stopped` gives `stop` in
+    words."""
+    _fields_ = [("clauses", c_int64), ("walked", c_int64), ("tests", c_int64),
+                ("assumed", c_int64), ("removed", c_int64), ("shortened", c_int64),
+                ("stop", c_int32), ("seconds", ctypes.c_double)]
 
     @property
     def stopped(self) -> str:
@@ -326,6 +336,7 @@ def _declare(lib: ctypes.CDLL, path) -> None:
         ("gpap_engine_trim", [c_void_p], c_int),
         ("gpap_engine_add_clauses", [c_void_p, _I32P, _I32P, c_int32], c_int),
         ("gpap_engine_clause_ids", [c_void_p, _I64P, _I64P], c_int),
+        ("gpap_engine_clause_marks", [c_void_p, _I32P], c_int),
         ("gpap_engine_update_clauses", [c_void_p, _I64P, c_int32, _I32P, _I32P, c_int32], c_int),
         ("gpap_resident_warps", [c_int], c_int32),
         ("gpap_dispatch_wave", [c_int32, c_int32, c_int], c_int32),
@@ -797,6 +808,15 @@ class Engine:
         check(load().gpap_engine_clause_ids(self._h, _p(out, c_int64), None), "clause ids")
         return out
 
+    def clause_marks(self) -> np.ndarray:
+        """The mark of each of this engine's clauses, int32 in the order of `clause_ids`: the
+        `mark` of the last vivify call that used the clause, or the one it replaced (`replace`), 0
+        when none has since it was added, MARK_NONE for a clause of one or two literals, which
+        carries none."""
+        out = np.empty(self.num_clauses, dtype=np.int32)
+        check(load().gpap_engine_clause_marks(self._h, _p(out, c_int32)), "clause marks")
+        return out
+
     @property
     def next_clause_id(self) -> int:
         """The id the next added clause will take; those after it follow in the order given."""
@@ -946,20 +966,30 @@ class Engine:
         return conflict.astype(bool), prop, assign, sat
 
     def vivify(self, lits, offsets, *, window: int = 0, prefix: bool = False,
-               seconds: float = 0.0) -> "tuple[np.ndarray, VivifyStats]":
+               seconds: float = 0.0, mark: int = 0,
+               replace=()) -> "tuple[np.ndarray, VivifyStats]":
         """Shorten clauses the formula implies (`gpap_vivify`, cpp/src/check.cpp): `lits` the
         clauses flattened as DIMACS literals, `offsets` (n+1,) int64. Returns (keep
         (offsets[-1],) bool, stats): keep[i] says whether literal i stays in its clause. The
         defaults are the core's: the walk with `window` 8 (0 = the default; 1 = no sharing; the
         flags are the same at every window), `prefix` True runs the prefix rule instead, and
-        `seconds` > 0 is a budget, after which the clauses not walked keep every literal."""
+        `seconds` > 0 is a budget, after which the clauses not walked keep every literal.
+        `mark` > 0 is put on the clauses the call uses (`clause_marks`), and `replace`, one id a
+        clause (`clause_ids`) or -1, has each named clause that lost a literal replaced in the
+        engine's formula by what is left of it; empty, the call only reports. Where that update
+        fails this raises, and the results go with it."""
         lits = np.ascontiguousarray(lits, dtype=np.int32).reshape(-1)
         off = np.ascontiguousarray(offsets, dtype=np.int64).reshape(-1)
         n = int(off.size) - 1
         if n > 0 and int(off[-1]) > lits.size:
             raise ValueError(f"offsets[-1]={int(off[-1])} exceeds len(lits)={lits.size}")
         keep = np.ones(int(off[-1]) if n > 0 else 0, dtype=np.int8)
-        opts = VivifyOptions(float(seconds), int(window), int(prefix))
+        ids = np.fromiter(replace, dtype=np.int64)
+        if ids.size and ids.size != max(n, 0):
+            raise ValueError(f"replace names {ids.size} clauses, the call has {max(n, 0)}: one id "
+                             f"a clause, -1 for a clause that is not the engine's")
+        opts = VivifyOptions(float(seconds), int(window), int(prefix), int(mark),
+                             _p(ids, c_int64) if ids.size else None)
         stats = VivifyStats()
         check(load().gpap_vivify(self._h, _p(lits, c_int32), _p(off, c_int64), max(n, 0),
                                  byref(opts), _p(keep, c_int8), byref(stats)), "gpap_vivify")

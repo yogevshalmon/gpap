@@ -96,21 +96,43 @@ int32_t gpap::FormulaState::clause_at(int64_t id) const {
     return it != clause_ids.end() && *it == id ? (int32_t)(it - clause_ids.begin()) : -1;
 }
 
-/* gone[c] = 1 for every clause c whose id is in `remove`. An id no clause has is refused, and so
- * is one listed twice: either is a caller that lost track of its ids. */
-static gpap_status mark_removed(const gpap::FormulaState &old, const char *what,
-                                const int64_t *remove, int32_t n, std::vector<char> *gone) {
-    gone->assign((size_t)old.num_clauses, 0);
-    for (int32_t i = 0; i < n; ++i) {
-        const int32_t c = old.clause_at(remove[i]);
+bool gpap::FormulaState::clause_is(int32_t c, const int32_t *lits, int64_t n) const {
+    if (n != host->clause_sizes[(size_t)c]) return false;
+    std::vector<int32_t> given((size_t)n);
+    for (int64_t i = 0; i < n; ++i)
+        given[(size_t)i] = (int32_t)lit_index_from_dimacs(lits[i], num_vars);
+    std::sort(given.begin(), given.end());
+    if (std::adjacent_find(given.begin(), given.end()) != given.end()) return false;
+    const int32_t word = host->sat_src[(size_t)c];
+    if (word < 0) {                              /* a unit (u, u) or a binary, in order */
+        const int32_t *pair = &pair_host[(size_t)(2 * (-word - 1))];
+        return given.front() == pair[0] && given.back() == pair[1];
+    }
+    /* As many distinct literals as the clause has, each one of its own: the long part of the list
+     * a literal's negation walks holds the clauses the literal is in, ascending. */
+    for (const int32_t l : given) {
+        const auto list = host->occ_clauses.begin();
+        if (!std::binary_search(list + host->occ_mid[(size_t)(l ^ 1)],
+                                list + host->occ_offsets[(size_t)(l ^ 1) + 1], word))
+            return false;
+    }
+    return true;
+}
+
+/* An id refused here is a caller's that lost track of its ids. */
+gpap_status gpap::formula_mark_ids(const FormulaState &F, const char *what, const int64_t *ids,
+                                   int64_t n, std::vector<char> *gone) {
+    gone->assign((size_t)F.num_clauses, 0);
+    for (int64_t i = 0; i < n; ++i) {
+        const int32_t c = F.clause_at(ids[i]);
         if (c < 0) {
-            const bool given = remove[i] >= 0 && remove[i] < old.next_clause_id;
+            const bool given = ids[i] >= 0 && ids[i] < F.next_clause_id;
             set_error(given ? "%s: the clause with the id %lld was removed before"
-                            : "%s: no clause has the id %lld", what, (long long)remove[i]);
+                            : "%s: no clause has the id %lld", what, (long long)ids[i]);
             return GPAP_ERR_ARG;
         }
         if ((*gone)[(size_t)c]) {
-            set_error("%s: the id %lld is listed twice", what, (long long)remove[i]);
+            set_error("%s: the id %lld is listed twice", what, (long long)ids[i]);
             return GPAP_ERR_ARG;
         }
         (*gone)[(size_t)c] = 1;
@@ -121,14 +143,14 @@ static gpap_status mark_removed(const gpap::FormulaState &old, const char *what,
 gpap_status gpap::formula_change_plan(const FormulaState &old, const char *what,
                                       const int64_t *remove, int32_t n_remove,
                                       const int32_t *flat_lits, const int32_t *clause_lens,
-                                      int32_t n_add, FormulaChange *g) {
+                                      int32_t n_add, bool in_place, FormulaChange *g) {
     const gpap_formula *h = old.host.get();
     if (!h || !old.flush_ready) {
         set_error("%s: the engine has no built formula to change", what);
         return GPAP_ERR_ARG;
     }
     std::vector<char> gone;
-    GPAP_TRY(mark_removed(old, what, remove, n_remove, &gone));
+    GPAP_TRY(formula_mark_ids(old, what, remove, n_remove, &gone));
     /* The new clauses alone through the builder: every literal checked, each clause taken as the
      * set of its literals and an empty one flagged, exactly as the formula's own were. */
     gpap_formula *raw = nullptr;
@@ -228,17 +250,34 @@ gpap_status gpap::formula_change_plan(const FormulaState &old, const char *what,
                                (size_t)old.num_long * pw * sizeof(int32_t)));
     GPAP_TRY(gpu->download(g->bits.data(), old.abits_flushed.ptr, 0,
                            (size_t)old.nw * sizeof(int32_t)));
+    /* The marks go with their clauses. A new clause has none (0), or, in place of an old one, that
+     * clause's: it says more, so whatever the old one was used for it does too. */
+    std::vector<int32_t> new_marks;
+    if (old.clause_marks.ptr) {
+        g->marks.resize((size_t)old.num_long);
+        GPAP_TRY(gpu->download(g->marks.data(), old.clause_marks.ptr, 0,
+                               (size_t)old.num_long * sizeof(int32_t)));
+        for (int32_t c = 0; c < add->num_clauses; ++c) {
+            if (!is_long_clause(add->clause_sizes[(size_t)c])) continue;
+            const int32_t src = in_place ? h->sat_src[(size_t)old.clause_at(remove[c])] : -1;
+            new_marks.push_back(src >= 0 ? g->marks[(size_t)src] : 0);
+        }
+    }
     if (kept_long != old.num_long) {
         /* The long clauses that stay, in clause order, as the builder numbers them. */
         size_t to = 0;
         for (int32_t c = 0; c < old.num_clauses; ++c) {
             const int32_t src = h->sat_src[(size_t)c];     /* its word, < 0 where it has none */
             if (src < 0 || gone[(size_t)c]) continue;
-            std::memmove(&g->words[to++ * pw], &g->words[(size_t)src * pw],
+            std::memmove(&g->words[to * pw], &g->words[(size_t)src * pw],
                          pw * sizeof(int32_t));
+            if (!g->marks.empty()) g->marks[to] = g->marks[(size_t)src];
+            ++to;
         }
+        if (!g->marks.empty()) g->marks.resize(to);
     }
     g->words.resize((size_t)g->built->num_long * pw);
+    g->marks.insert(g->marks.end(), new_marks.begin(), new_marks.end());
     auto is_true = [&](int32_t l) {
         return (((uint32_t)g->bits[(size_t)(l >> 5)] >> (l & 31)) & 1u) != 0;
     };
@@ -278,6 +317,8 @@ gpap_status gpap::formula_change_upload(const FormulaState &old, FormulaChange *
     if (!g->words.empty())
         GPAP_TRY(put(*F, F->packed_flushed, g->words.data(), g->words.size() * sizeof(int32_t)));
     GPAP_TRY(put(*F, F->abits_flushed, g->bits.data(), g->bits.size() * sizeof(int32_t)));
+    if (!g->marks.empty())
+        GPAP_TRY(put(*F, F->clause_marks, g->marks.data(), g->marks.size() * sizeof(int32_t)));
     F->flush_conflict = (old.flush_conflict || g->conflict) ? 1 : 0;
     F->flush_ready = 1;
     F->host = std::move(g->built);
@@ -285,4 +326,19 @@ gpap_status gpap::formula_change_upload(const FormulaState &old, FormulaChange *
     F->next_clause_id = g->next_clause_id;
     g->state = std::move(F);
     return GPAP_OK;
+}
+
+/* ------------------------------------------------------------------ the clauses' marks */
+
+int64_t gpap::formula_marks_bytes(const FormulaState &F) {
+    return F.clause_marks.ptr ? 0 : (int64_t)F.num_long * (int64_t)sizeof(int32_t);
+}
+
+gpap_status gpap::formula_marks_ready(FormulaState &F) {
+    const int64_t bytes = formula_marks_bytes(F);
+    if (bytes == 0) return GPAP_OK;               /* there, or no clause to mark */
+    GPAP_TRY(F.clause_marks.reserve(F.mem, (size_t)bytes));
+    const gpap_status st = F.clause_marks.zero();
+    if (st != GPAP_OK) F.clause_marks.release();  /* never marks nobody wrote */
+    return st;
 }

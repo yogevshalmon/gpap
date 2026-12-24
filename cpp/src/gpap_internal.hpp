@@ -163,6 +163,12 @@ int64_t engine_transient_room(gpap_engine *e, int64_t reuse);
  * its sizing counted, so its short last chunk does not give them back for the next call to take
  * again. gpap_engine_reset is this with keep = K. */
 gpap_status engine_reset_keeping(gpap_engine *e, int32_t K, int32_t keep);
+/* gpap_engine_update_clauses for clauses that each stand for the one they replace: remove the `n`
+ * clauses `ids` and add `n`, clause i in place of ids[i], whose mark it takes. For gpap_vivify's
+ * `replace`, which has checked the ids; `what` names it in an error. n == 0 does nothing. */
+gpap_status engine_replace_clauses(gpap_engine *e, const char *what, const int64_t *ids,
+                                   const int32_t *flat_lits, const int32_t *clause_lens,
+                                   int32_t n);
 
 /* ---- The job queue (engine.cpp): entry point 1 for many sets on few rows. A row takes the next
  * set as it finishes one and puts back the words it touched, so a launch does not wait for its
@@ -313,16 +319,18 @@ class QueuedCall {
      * row-major int32 with -1 padding, n * L within kQueueMaxLits unless one clause alone is
      * wider) on the vivify kernel (bcp.py, _bcp_vivify_kernel). Each clause must be implied by
      * the formula. keep_out (n * L,) int8: 1 = the literal stays, 0 = it goes or is padding; the
-     * walk is exact, so the flags depend only on each clause and the baseline. `tests_out`, which
-     * may be NULL, receives the tests the launch ran. `window` > 0 runs the windowed kernel
+     * walk is exact, so the flags depend only on each clause and the baseline. `assumed_out`,
+     * which may be NULL, gets the literals the launch assumed added to it, which are the prefix
+     * rule's tests. `stamp` > 0 goes on the clauses the launch used (FormulaState::clause_marks,
+     * which must be ready); 0 marks nothing. `window` > 0 runs the windowed kernel
      * (_bcp_vivify_win_kernel: a base shared by each window's tests, two rows a program) and
      * gives the same flags; `window` < 0 runs the prefix rule (_bcp_vivify_prefix_kernel), which
      * is weaker. `seconds_left` and `*done_out` as in `launch`: the flags are written for the
      * `done` clauses that finished, a prefix. Every row is at the baseline after the launch, as
      * after `launch`. Only where can_vivify(). */
     gpap_status launch_vivify(const int32_t *jobs, int64_t n, int32_t L, int8_t *keep_out,
-                              int64_t *tests_out, int32_t window, double seconds_left,
-                              int64_t *done_out);
+                              int64_t *assumed_out, int32_t window, int32_t stamp,
+                              double seconds_left, int64_t *done_out);
     /* The call is engaged and the plug has the vivify kernel (both builds where the call's
      * launches stop themselves). */
     bool can_vivify() const;
@@ -514,7 +522,8 @@ struct Device {
 /* What a formula puts on the device, and its host side: the occurrence lists, the baseline
  * after the unit flush, the soundness pairs and the readout maps. Counted (std::shared_ptr), and
  * NEVER WRITTEN ONCE AN ENGINE RUNS ON IT, except its baseline by gpap_assume_units,
- * gpap_engine_recache_flush and a fixpoint's fold (QueuedCall::fold), which touch only the
+ * gpap_engine_recache_flush and a fixpoint's fold (QueuedCall::fold), and its clauses' marks,
+ * which no propagation reads, by a vivify call that marks; each touches only the
  * engine that owns it: a change of its clauses (change_formula, engine.cpp)
  * builds a new one beside it and swaps. Its buffers go on its own holder, under the same device
  * account as its engine's, so a formula is counted once, whoever runs on it. */
@@ -544,6 +553,10 @@ struct FormulaState {
      * binary/unit pass reads. */
     FormulaBuf occ_off, occ_mid, occ_cls, packed_init, packed_flushed, abits_flushed;
     FormulaBuf pair_check;
+    /* Each long clause's mark (gpap_engine_clause_marks), an int32 at its packed word's index.
+     * None until a vivify call marks (formula_marks_ready), and then every clause's, carried
+     * through a change of the formula. */
+    FormulaBuf clause_marks;
 
     /* Host side of the original-order readout synthesis (the engine drops the formula). */
     std::vector<int32_t> sat_src_host, pair_host;
@@ -559,6 +572,9 @@ struct FormulaState {
         return ids_are_positions() ? c : clause_ids[(size_t)c];
     }
     int32_t clause_at(int64_t id) const;      /* its position, or -1: never given, or removed */
+    /* Whether the `n` literals (DIMACS) are clause c's, each once, in any order: read off the
+     * host copy's occurrence lists, so its cost is the clause's and not the formula's. */
+    bool clause_is(int32_t c, const int32_t *lits, int64_t n) const;
     /* The formula as built (no packed initial words), kept for a change of its clauses, which
      * rebuilds it from those that stay and the new ones instead of downloading the lists, and read
      * by gpap_probe_fixpoint's chase, which builds its clause table from these occurrence lists:
@@ -603,6 +619,7 @@ struct FormulaChange {
      * as the kernels keep them), and its bitmap unchanged. */
     std::vector<int32_t> words;
     std::vector<int32_t> bits;
+    std::vector<int32_t> marks;    /* FormulaState::clause_marks for `built`, empty without any */
     std::vector<int32_t> forced;   /* literals a new clause forces under the old baseline */
     bool conflict = false;         /* a new clause is false under it, or empty */
     std::shared_ptr<FormulaState> state;   /* set by formula_change_upload */
@@ -611,13 +628,26 @@ struct FormulaChange {
  * the device. `what` names the entry point in a refusal. The clauses go through the builder alone
  * first, so each is taken as the formula's own clauses were (its distinct literals, an empty one
  * flagged). GPAP_ERR_ARG for an id no clause has or one listed twice, and for a bad literal or
- * length; GPAP_ERR_ENVELOPE for a clause longer than the state's packed word counts. */
+ * length; GPAP_ERR_ENVELOPE for a clause longer than the state's packed word counts. With
+ * `in_place` new clause i stands for the clause remove[i] (as many of each, none empty) and takes
+ * its mark; without, a new clause's mark is 0. */
 gpap_status formula_change_plan(const FormulaState &old, const char *what, const int64_t *remove,
                                 int32_t n_remove, const int32_t *flat_lits,
-                                const int32_t *clause_lens, int32_t n_add, FormulaChange *g);
+                                const int32_t *clause_lens, int32_t n_add, bool in_place,
+                                FormulaChange *g);
 /* Upload the planned formula as a new state on old's device, its baseline the planned one. On
  * failure nothing of it is left. The caller makes the device current. */
 gpap_status formula_change_upload(const FormulaState &old, FormulaChange *g);
+
+/* Check the `n` ids a caller named, and mark their clauses in `gone` (num_clauses,): an id no
+ * clause has is refused, and so is one listed twice. */
+gpap_status formula_mark_ids(const FormulaState &F, const char *what, const int64_t *ids,
+                             int64_t n, std::vector<char> *gone);
+/* Device bytes formula_marks_ready will take: 0 once the marks exist. */
+int64_t formula_marks_bytes(const FormulaState &F);
+/* The marks, all 0 where no call has marked yet. A queued call counts formula_marks_bytes in its
+ * sizing and calls this after begin, whose refit makes the room. */
+gpap_status formula_marks_ready(FormulaState &F);
 
 }  // namespace gpap
 

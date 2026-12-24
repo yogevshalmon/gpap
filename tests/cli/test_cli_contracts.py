@@ -527,17 +527,18 @@ def test_the_vivify_faces_agree_on_their_options():
                flags=re.S)
     m = re.search(r"typedef struct \{([^{}]*)\}\s*gpap_vivify_options;", h)
     assert m, "gpap_vivify_options not found in gpap.h — did it move?"
-    fields = re.findall(r"\b(?:double|int32_t)\s+(\w+)\s*;", m.group(1))
+    fields = re.findall(r"\b(?:double|int32_t|const int64_t)\s+\*?(\w+)\s*;", m.group(1))
     assert fields and len(fields) == m.group(1).count(";"), ("a field the pattern missed", m[1])
 
     hpp = (Path(REPO_ROOT) / "cpp/include/gpap/gpap.hpp").read_text()
     m = re.search(r"struct VivifyOptions \{(.*?)gpap_vivify_options raw\(\) const \{(.*?)return o;",
                   hpp, re.S)
     assert m, "gpap::VivifyOptions and its raw() not found in gpap.hpp — did they move?"
-    cpp = dict(re.findall(r"^\s*(?:double|std::int32_t|bool)\s+(\w+)\s*=\s*([^;]+?)\s*;",
-                          m.group(1), re.M))
+    cpp = dict(re.findall(r"^\s*(?:double|std::int32_t|bool|std::vector<std::int64_t>)\s+(\w+)"
+                          r"(?:\s*=\s*([^;]+?))?\s*;", m.group(1), re.M))
     assert list(cpp) == fields, "gpap::VivifyOptions does not list the C struct's fields"
-    assert set(cpp.values()) <= {"0", "0.0", "false"}, ("a C++ default that is not zero", cpp)
+    # "" is a vector with no initializer: empty, which raw() makes a NULL pointer.
+    assert set(cpp.values()) <= {"0", "0.0", "false", ""}, ("a C++ default that is not zero", cpp)
     for name in fields:
         assert re.search(rf"\bo\.{name}\s*=\s*{name}\b", m.group(2)), f"raw() drops {name}"
 

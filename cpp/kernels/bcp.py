@@ -81,13 +81,13 @@ def _fields(st_row, SHIFT):
 
 @triton.jit
 def _propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-               head, tail, conflict, nops, TRAIL_CAP, SHIFT):
+               head, tail, conflict, nops, TRAIL_CAP, SHIFT, use_ptr=None, STAMP=None):
     """Pop literals off the trail and BCP to fixpoint (or conflict) on the packed row. Inlined by
     both kernels; returns the updated (head, tail, conflict, nops). Each occ[lit] segment is
     [BINARY | LONG], split at occ_mid[lit], and a binary entry's payload IS the forced literal —
     the clause (~lit | payload) just lost ~lit — so its whole update is the bitmap push, with no
     clause word. Binaries run first for cheap fail-fast; confluence makes the order
-    unobservable on surviving rows."""
+    unobservable on surviving rows. `use_ptr` and `STAMP` are _wave_propagate's."""
     sh, SAT_MASK, SUM_MASK = _fields(st_row, SHIFT)
     while (head < tail) & (conflict == 0):
         lit = tl.load(trail_row + head)
@@ -115,6 +115,7 @@ def _propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
         o = mid
         while (o < end) & (conflict == 0):          # long suffix: packed clause words
             c = tl.load(occ_cls_ptr + o).to(tl.int64)
+            before = tail
             st = tl.load(st_row + c) - 1 - (neg.to(sh.dtype) << sh)
             tl.store(st_row + c, st)
             sat = st & SAT_MASK
@@ -133,6 +134,9 @@ def _propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
                         tail += 1
                     else:
                         conflict = 1
+            if use_ptr is not None:
+                if (STAMP != 0) & ((tail != before) | (conflict != 0)):
+                    tl.store(use_ptr + c, STAMP)
             o += 1
     return head, tail, conflict, nops
 
@@ -160,7 +164,7 @@ def _seg_lookup(cum_v, adj_v, t_v, lanes, W: tl.constexpr):
 @triton.jit
 def _wave_propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
                     head, tail, conflict, nops, TRAIL_CAP,
-                    SHIFT, W: tl.constexpr):
+                    SHIFT, W: tl.constexpr, use_ptr=None, STAMP=None):
     """Warp-wide wavefront BCP (WAVE=1): pop up to W trail literals at once, flatten the union of
     their occ segments, and process W clause updates per step with masked vector ops — one
     warp-wide gather instead of a serial dependent chain. Both state updates are one atomic whose
@@ -175,7 +179,14 @@ def _wave_propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls
       in one step serialize in the L2 atomic unit, so exactly one sees the other's bit.
     `occ_mid_ptr` is unused (the split is read from the payload tag) but stays in the signature so
     both variants take the same arguments. Order differs from the scalar kernel, but fixpoints
-    are confluent, so non-conflicted rows reach the identical one."""
+    are confluent, so non-conflicted rows reach the identical one.
+
+    `use_ptr`, where a kernel passes it (the vivify kernels), is an int32 a long clause, shared by
+    the rows, and a STAMP other than 0 goes on every clause that set a literal first or
+    conflicted. So every literal the row holds, and the conflict it ends on, came from a stamped
+    clause or a binary one: without the other long clauses it would get there all the same. Rows
+    store it blind and never read it: they all write one value, and a load first costs what it
+    saves. A kernel that passes none compiles to the code it had without it."""
     sh, SAT_MASK, SUM_MASK = _fields(st_row, SHIFT)
     lanes = tl.arange(0, W)
     while (head < tail) & (conflict == 0):
@@ -225,6 +236,8 @@ def _wave_propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls
             tl.store(trail_row + pos_v, forced_v, mask=keep)
             tail += tl.sum(k32, 0)
             conflict = conflict | (tl.sum(conf_v.to(tl.int32), 0) > 0)
+            if use_ptr is not None:
+                tl.store(use_ptr + c_v, STAMP, mask=lngm & (keep | conf_v) & (STAMP != 0))
             t0 += W
     tl.debug_barrier()              # the atomics before what follows: a scan, a risk, a restore
     return head, tail, conflict, nops
@@ -232,18 +245,18 @@ def _wave_propagate(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls
 @triton.jit
 def _propagate_any(st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
                    head, tail, conflict, nops, TRAIL_CAP,
-                   SHIFT, WAVE: tl.constexpr, W: tl.constexpr):
+                   SHIFT, WAVE: tl.constexpr, W: tl.constexpr, use_ptr=None, STAMP=None):
     """The kernel's own propagate, wave or scalar: every kernel propagates through one call
     of this, so a WAVE kernel holds _wave_propagate's two barriers once, which
     tests/engine/test_kernel_table.py counts against the scalar twin."""
     if WAVE:
         head, tail, conflict, nops = _wave_propagate(
             st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-            head, tail, conflict, nops, TRAIL_CAP, SHIFT, W)
+            head, tail, conflict, nops, TRAIL_CAP, SHIFT, W, use_ptr, STAMP)
     else:
         head, tail, conflict, nops = _propagate(
             st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-            head, tail, conflict, nops, TRAIL_CAP, SHIFT)
+            head, tail, conflict, nops, TRAIL_CAP, SHIFT, use_ptr, STAMP)
     return head, tail, conflict, nops
 
 
@@ -916,8 +929,11 @@ def _bcp_vivify_kernel(
     next_ptr,      # (4,) int32 the launch's header (_claim)
     keep_ptr,      # (N_JOBS, B) int8 out: 1 = the literal stays in its clause, 0 = it goes (or
                    #   padding)
-    rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, tests run
+    rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, and those of
+                   #   them the tests assumed
+    use_ptr,       # (M,) int32 out, shared by the rows: STAMP at the clauses used
     M, NW, B, TRAIL_CAP, N_JOBS,
+    STAMP,         #   (_wave_propagate); 0 = no stamps, and use_ptr is not read
     SHIFT,
     WAVE: tl.constexpr,
     W: tl.constexpr,
@@ -950,7 +966,7 @@ def _bcp_vivify_kernel(
     trail_row = trail_ptr + k * TRAIL_CAP
     sum_ops = k * 0
     sum_props = k * 0
-    sum_tests = k * 0
+    sum_decs = k * 0
     lanes = tl.arange(0, W)
     start, deadline = _header(next_ptr, STOP)
     job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
@@ -983,14 +999,14 @@ def _bcp_vivify_kernel(
                             tl.store(ab_row + (s >> 5), w | (1 << (s & 31)))
                             tl.store(trail_row + tail, s)
                             tail += 1
+                sum_decs += tail
                 head = B * 0
                 nops = B * 0
                 head, tail, conflict, nops = _propagate_any(
                     st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-                    head, tail, conflict, nops, TRAIL_CAP, SHIFT, WAVE, W)
+                    head, tail, conflict, nops, TRAIL_CAP, SHIFT, WAVE, W, use_ptr, STAMP)
                 sum_ops += nops
                 sum_props += tail
-                sum_tests += 1
                 if conflict != 0:
                     tl.store(row_keep + p, (B * 0).to(tl.int8))
                     alive -= 1
@@ -999,7 +1015,7 @@ def _bcp_vivify_kernel(
         job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
     tl.store(rowsum_ptr + k * 3, sum_ops)
     tl.store(rowsum_ptr + k * 3 + 1, sum_props)
-    tl.store(rowsum_ptr + k * 3 + 2, sum_tests)
+    tl.store(rowsum_ptr + k * 3 + 2, sum_decs)
 
 
 @triton.jit
@@ -1047,8 +1063,10 @@ def _bcp_vivify_win_kernel(
     trail_ptr,     # (2R, TRAIL_CAP) int32 workspace, one per row
     next_ptr,      # (4,) int32 the launch's header (_claim)
     keep_ptr,      # (N_JOBS, B) int8 out: 1 = the literal stays in its clause
-    rowsum_ptr,    # (R, 3) int64 out: the program's occ entries walked, literals set, tests run
+    rowsum_ptr,    # (R, 3) int64 out: the program's occ entries walked, literals set, assumed
+    use_ptr,       # (M,) int32 out: STAMP at the clauses used, as the walk's
     M, NW, B, TRAIL_CAP, N_JOBS, WIN,
+    STAMP,
     SHIFT,
     WAVE: tl.constexpr,
     W: tl.constexpr,
@@ -1088,7 +1106,7 @@ def _bcp_vivify_win_kernel(
     tr_b = trail_ptr + (2 * k + 1) * TRAIL_CAP
     sum_ops = k * 0
     sum_props = k * 0
-    sum_tests = k * 0
+    sum_decs = k * 0
     lanes = tl.arange(0, W)
     start, deadline = _header(next_ptr, STOP)
     job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
@@ -1123,11 +1141,13 @@ def _bcp_vivify_win_kernel(
                         # literal true and the window's other kept literals false
                         t, c = _seed_set(ab_r, tr_r, row_dec, row_keep, lo, hi,
                                          p * (1 - base) - base, nl, B * 0)
+                        sum_decs += t
                         h = B * 0
                         nops = B * 0
                         h, t, c, nops = _propagate_any(st_r, ab_r, tr_r, occ_off_ptr,
                                                        occ_mid_ptr, occ_cls_ptr, h, t, c, nops,
-                                                       TRAIL_CAP, SHIFT, WAVE, W)
+                                                       TRAIL_CAP, SHIFT, WAVE, W, use_ptr,
+                                                       STAMP)
                         sum_ops += nops
                         sum_props += t
                         if base != 0:
@@ -1141,7 +1161,6 @@ def _bcp_vivify_win_kernel(
                                     if (lj >= 0) & (kj != 0) & (alive >= 2):
                                         tl.store(row_keep + j, (B * 0).to(tl.int8))
                                         alive -= 1
-                                        sum_tests += 1
                                 _restore_row(st_b, ab_b, init_ptr, ab_init_ptr, tr_b, occ_off_ptr,
                                              occ_mid_ptr, occ_cls_ptr, tb, M, NW, W)
                                 live = live * 0
@@ -1150,7 +1169,6 @@ def _bcp_vivify_win_kernel(
                                 _restore_row(st_w, ab_w, st_b, ab_b, tr_b, occ_off_ptr,
                                              occ_mid_ptr, occ_cls_ptr, tb, M, NW, W)
                         else:
-                            sum_tests += 1
                             if c != 0:
                                 tl.store(row_keep + p, (B * 0).to(tl.int8))
                                 alive -= 1
@@ -1168,7 +1186,7 @@ def _bcp_vivify_win_kernel(
         job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
     tl.store(rowsum_ptr + k * 3, sum_ops)
     tl.store(rowsum_ptr + k * 3 + 1, sum_props)
-    tl.store(rowsum_ptr + k * 3 + 2, sum_tests)
+    tl.store(rowsum_ptr + k * 3 + 2, sum_decs)
 
 
 @triton.jit
@@ -1181,8 +1199,11 @@ def _bcp_vivify_prefix_kernel(
     trail_ptr,     # (R, TRAIL_CAP) int32 workspace
     next_ptr,      # (4,) int32 the launch's header (_claim)
     keep_ptr,      # (N_JOBS, B) int8 out: 1 = the literal stays in its clause
-    rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, propagations
+    rowsum_ptr,    # (R, 3) int64 out: the row's occ entries walked, literals set, and those of
+                   #   them assumed, one a propagation
+    use_ptr,       # (M,) int32 out: STAMP at the clauses used, as the walk's
     M, NW, B, TRAIL_CAP, N_JOBS,
+    STAMP,
     SHIFT,
     WAVE: tl.constexpr,
     W: tl.constexpr,
@@ -1216,7 +1237,7 @@ def _bcp_vivify_prefix_kernel(
     trail_row = trail_ptr + k * TRAIL_CAP
     sum_ops = k * 0
     sum_props = k * 0
-    sum_tests = k * 0
+    sum_decs = k * 0
     lanes = tl.arange(0, W)
     start, deadline = _header(next_ptr, STOP)
     job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
@@ -1244,9 +1265,9 @@ def _bcp_vivify_prefix_kernel(
                     nops = B * 0
                     head, tail, conflict, nops = _propagate_any(
                         st_row, ab_row, trail_row, occ_off_ptr, occ_mid_ptr, occ_cls_ptr,
-                        head, tail, conflict, nops, TRAIL_CAP, SHIFT, WAVE, W)
+                        head, tail, conflict, nops, TRAIL_CAP, SHIFT, WAVE, W, use_ptr, STAMP)
                     sum_ops += nops
-                    sum_tests += 1
+                    sum_decs += 1
                     kp = kp + 1
                     if conflict != 0:
                         done = done + 1
@@ -1260,4 +1281,4 @@ def _bcp_vivify_prefix_kernel(
         job = _claim(next_ptr, start, deadline, lanes, N_JOBS, STOP)
     tl.store(rowsum_ptr + k * 3, sum_ops)
     tl.store(rowsum_ptr + k * 3 + 1, sum_props)
-    tl.store(rowsum_ptr + k * 3 + 2, sum_tests)
+    tl.store(rowsum_ptr + k * 3 + 2, sum_decs)
