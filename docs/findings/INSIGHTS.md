@@ -189,14 +189,15 @@ again before relying on it, or before calling the direction closed.
 
 - **Dropping learned clauses the walk stopped using (2026-12-24, intermediate):** on 24 recorded
   runs an A100 vivifies 2.6 times as fast, changes of the formula included, and finds 104% as many
-  new clauses, when clauses unused for three calls leave the formula; 0.7x and 1.0x on a formula
-  of 1.2 million clauses. The runs are a mildly favourable part of the recordings the rule was
-  tuned on. [VIVIFY](VIVIFY_FINDINGS.md), §11
+  new clauses, when after each call its clauses go in as shortened and those unused for three
+  calls leave; 0.7x and 1.0x on a formula of 1.2 million clauses. The runs are a mildly favourable
+  part of the recordings the rule was tuned on. [VIVIFY](VIVIFY_FINDINGS.md), §11
 
 - **Vivification of short clauses in rounds, on a growing formula (2026-12-23,
   intermediate):** on 98 recorded runs an A100 does the walk's exact work 5.2 times as fast as
   one EPYC 7742 core (3.8 at about 1,000 clauses a call, 7.2 at 3,800). Kissat's own
-  vivification on that core takes about the A100's time for 49% to 60% of the new clauses.
+  vivification on that core takes about the A100's time and finds 77% and 52% of the new clauses
+  in all (60% and 49% as means over runs).
   Keeping clauses as shortened instead of as shared makes the walk 1.4 times as fast.
   [VIVIFY](VIVIFY_FINDINGS.md), §10
 

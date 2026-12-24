@@ -6,6 +6,7 @@ or it conflicted. Which of two clauses that would set the same literal comes fir
 the kernel's order, so no test here asks for one of them by name; what holds in every order is that
 the marked clauses are enough for everything the call found, and that each of them could act.
 """
+import os
 import random
 
 import numpy as np
@@ -109,6 +110,31 @@ def test_the_marked_clauses_are_enough_for_what_the_call_found(monkeypatch, mode
     assert np.array_equal(_run(e, lits, off, rule)[0], keep)
     other.update_clauses(remove=used)
     assert not np.array_equal(_run(other, lits, off, rule)[0], keep)
+
+
+@pytest.mark.parametrize("stop", ["clock", "between"])
+def test_the_marks_of_a_cut_call_are_enough_for_the_clauses_it_walked(monkeypatch, stop):
+    """A call its budget cuts has marked what the clauses it finished needed: with every other long
+    clause removed, those clauses get the same flags. Each needs a whole chain, so one finished
+    clause tells. Under both stopping rules
+    (tests.engine.test_vivify.test_vivify_budget_ends_with_the_clauses_that_finished)."""
+    if os.environ.get("OCLGRIND_LOG"):
+        pytest.skip("10,000 clauses are past what Oclgrind simulates in a laptop's memory")
+    nv, formula, two, _ = _two_chains(random.Random("cut"), 20)
+    clauses = [two[i % 2] for i in range(10000)]
+    lits, off = _flat(clauses)
+    e = _engine(nv, formula)
+    _run(e, lits, off, 4)                                       # sized, and its kernels loaded
+    monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1" if stop == "clock" else "0")
+    keep, st = _or_skip_without_a_clock(e, lambda: e.vivify(lits, off, window=4, mark=1,
+                                                            seconds=1e-6))
+    assert st.stop == 2 and 0 < st.walked < len(clauses) and not keep.all()
+    done = sorted(range(len(clauses)), key=lambda i: off[i] - off[i + 1])[:st.walked]
+    unused = e.clause_ids()[e.clause_marks() == 0]
+    assert unused.size > 5
+    e.update_clauses(remove=unused)
+    again, _ = _run(e, *_flat([clauses[i] for i in done]), 4)
+    assert np.array_equal(again, np.concatenate([keep[off[i]:off[i + 1]] for i in done]))
 
 
 def _can_act(formula, assumed):

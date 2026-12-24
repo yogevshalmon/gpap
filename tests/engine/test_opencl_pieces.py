@@ -276,8 +276,10 @@ def _vivify_workload(mode: str, shift: int) -> dict:
     runs work row 2k and base row 2k + 1) and the prefix rule, on 300 clauses the formula
     implies: its own clauses padded with other literals, and the negations of sets that
     propagate to a conflict (the pure-Python reference, so both sides vivify the same clauses).
-    Per rule: the keep flags, the rows the call ran on and the kernel it ran. And the rows one
-    buffer holds of the packed words and of the trail under the limit."""
+    Per rule: the keep flags, the rows the call ran on and the kernel it ran; and, since the call
+    marks, how many long clauses it left unmarked and whether an engine without them gives the
+    same flags. And the rows one buffer holds of the packed words and of the trail under the
+    limit."""
     import random
 
     import numpy as np
@@ -309,10 +311,16 @@ def _vivify_workload(mode: str, shift: int) -> dict:
            "trail_rows": _limit(shift) // (4 * _core.trail_cap(nv))}
     for rule, kw in (("walk", dict(window=1)), ("window", dict(window=8)),
                      ("prefix", dict(prefix=True))):
-        keep, _ = e.vivify(lits, off, **kw)
+        call = len(out)
+        keep, _ = e.vivify(lits, off, mark=call, **kw)
         out[rule] = keep.astype(int).tolist()
         out[rule + "_rows"] = e.K
         out[rule + "_kernel"] = e.queue_mode()
+        unused = e.clause_ids()[e.clause_marks() < call]        # an earlier rule's mark too
+        rest = _core.Engine(_core.Formula.from_clauses(nv, formula), mode=mode, force_shift=shift)
+        rest.update_clauses(remove=unused)
+        out[rule + "_unmarked"] = int(unused.size)
+        out[rule + "_enough"] = bool(np.array_equal(rest.vivify(lits, off, **kw)[0], keep))
     return out
 
 
@@ -484,6 +492,7 @@ def test_vivify_keeps_in_pieces_what_it_keeps_in_one_buffer(mode, shift, tmp_pat
         assert split[rule + "_kernel"] == whole[rule + "_kernel"] == mode, rule
         assert split[rule] == whole[rule], rule
         assert 0 < whole[rule].count(0) < len(whole[rule]), rule
+        assert split[rule + "_unmarked"] > 0 and split[rule + "_enough"], rule
     assert whole["walk"] == whole["window"]
 
 
@@ -517,6 +526,7 @@ def _assert_same_answers(workload: str, split: dict, whole: dict) -> None:
         for rule in ("walk", "window", "prefix"):
             assert split[rule] == whole[rule], rule
             assert split[rule + "_kernel"] == whole[rule + "_kernel"], rule
+            assert split[rule + "_enough"] and whole[rule + "_enough"], rule
     else:
         for key in whole:
             if key not in ("auto_batch", "check_queued_launches", "probe2_launches"):

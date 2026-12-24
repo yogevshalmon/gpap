@@ -170,7 +170,8 @@ struct VivifyOptions {
     /** The id of the engine's clause that each clause is (Engine::clause_ids), -1 for one that is
      *  not the engine's: each named clause that lost a literal is then replaced in the engine's
      *  formula by what is left of it, which takes its mark (gpap.h says how). One a clause, or
-     *  empty: the call only reports. */
+     *  empty: the call only reports. Where that update fails, Engine::vivify throws and the
+     *  results go with it; the C call still fills them in. */
     std::vector<std::int64_t> replace;
 
     /** The C struct, whose `replace` points into this object: use it while this one lives. */
