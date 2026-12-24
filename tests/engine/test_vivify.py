@@ -584,12 +584,14 @@ def _learned_case():
     return nv, formula, learned, walk, prefix, apart
 
 
-@pytest.mark.parametrize("how", ["built", "added"])
+@pytest.mark.parametrize("how", ["built", "added", "updated"])
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 def test_clauses_that_are_in_the_formula_get_the_references_flags(how, mode):
     """Proves vivification where the clauses to shorten are also clauses of the engine's
     formula, as a solver's learned clauses are, whether the engine was built on them or took
-    them since (gpap_engine_add_clauses): the flags and `tests` are the reference's on the
+    them since (gpap_engine_add_clauses), or took them in place of others
+    (gpap_engine_update_clauses, here of the first two literals of each, which would change
+    the flags if they stayed): the flags and `tests` are the reference's on the
     formula with them, for the walk at windows 0, 1 and 4 and for the prefix rule, in both
     modes. The inputs make the loading matter: some clauses follow from the formula only by
     case analysis, so that the loaded clause alone lets the walk shorten its supersets, and
@@ -600,6 +602,10 @@ def test_clauses_that_are_in_the_formula_get_the_references_flags(how, mode):
     full = formula + learned
     if how == "built":
         engine = _core.Engine(_core.Formula.from_clauses(nv, full), mode=mode)
+    elif how == "updated":
+        stronger = [c[:2] for c in learned]
+        engine = _core.Engine(_core.Formula.from_clauses(nv, stronger + formula), mode=mode)
+        engine.update_clauses(remove=range(len(stronger)), add=learned)
     else:
         engine = _core.Engine(_core.Formula.from_clauses(nv, formula), mode=mode)
         engine.add_clauses(learned)

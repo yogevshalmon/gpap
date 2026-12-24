@@ -276,7 +276,7 @@ static gpap_status engine_init(gpap_engine *e, const gpap_formula *f,
          * engine's row 0: the order every engine has allocated in, so the batch is unchanged. */
         st = gpap::formula_state_upload(e->dev, f, shift, /*with_init=*/true, &e->fs);
         if (st != GPAP_OK) break;
-        st = gpap::formula_state_keep_host(*e->fs, f);   /* for gpap_engine_add_clauses */
+        st = gpap::formula_state_keep_host(*e->fs, f);   /* for change_formula */
         if (st != GPAP_OK) break;
         st = e->acc_ops.reserve(e->mem, 8);
         if (st == GPAP_OK) st = e->acc_props.reserve(e->mem, 8);
@@ -573,12 +573,13 @@ extern "C" gpap_status gpap_engine_recache_flush(gpap_engine *e) {
     return GPAP_OK;
 }
 
-/* ------------------------------------------------------------------ adding clauses */
+/* ------------------------------------------------------------------ changing the clauses */
 
 namespace {
 
-/* The counters an add leaves alone: its flush is bookkeeping, as create's is, so a caller's
- * counts (mining's implications and resets) read as if a new engine had been built. */
+/* The counters a change of the clauses leaves alone: its flush is bookkeeping, as create's is,
+ * so a caller's counts (mining's implications and resets) read as if a new engine had been
+ * built. */
 struct CounterState {
     int64_t acc[3] = {0, 0, 0};
     int64_t host_ops = 0, host_props = 0, host_decs = 0, launches = 0;
@@ -621,9 +622,9 @@ namespace {
  * failure set. */
 class FormulaSwap {
   public:
-    FormulaSwap(gpap_engine *e, std::shared_ptr<gpap::FormulaState> grown)
+    FormulaSwap(gpap_engine *e, std::shared_ptr<gpap::FormulaState> changed)
         : e_(e), old_(std::move(e->fs)), mode_(e->mode) {
-        e_->fs = std::move(grown);
+        e_->fs = std::move(changed);
     }
     void commit() {                       /* the old formula goes */
         committed_ = true;
@@ -651,50 +652,35 @@ class FormulaSwap {
 
 }  // namespace
 
-/* Validate and plan on the host, then build the new formula beside the old one, propagate what
+/* The one path that changes an engine's clauses, for both calls below, which have checked the
+ * arguments' shape. Plan on the host, build the new formula beside the old one, propagate what
  * the new clauses force on top of the old baseline, and swap. The old formula is never written,
  * so every failure leaves it in place (gpap.h). */
-extern "C" gpap_status gpap_engine_add_clauses(gpap_engine *e, const int32_t *flat_lits,
-                                               const int32_t *clause_lens, int32_t n) {
-    if (!e || n < 0 || (n > 0 && !clause_lens)) {
-        set_error("gpap_engine_add_clauses: %s", !e      ? "engine must not be NULL"
-                                                 : n < 0 ? "n must not be negative"
-                                                         : "clause_lens must not be NULL");
-        return GPAP_ERR_ARG;
-    }
-    if (n == 0) return GPAP_OK;    /* as gpap_assume_units with no literal: nothing changes */
-    GPAP_TRY(refuse_while_queued(e, "gpap_engine_add_clauses"));
-    /* Only empty clauses have no literal to point at, so a NULL flat_lits is theirs: the
-     * builder wants a pointer, and reads nothing through it. */
-    static const int32_t kNoLiteral = 0;
-    if (!flat_lits) {
-        for (int32_t i = 0; i < n; ++i)
-            if (clause_lens[i] != 0) {
-                set_error("gpap_engine_add_clauses: flat_lits is NULL, but clause %d has %d "
-                          "literal(s)", i, clause_lens[i]);
-                return GPAP_ERR_ARG;
-            }
-        flat_lits = &kNoLiteral;
-    }
-    return gpap::guard_entry("gpap_engine_add_clauses", [&]() -> gpap_status {
+static gpap_status change_formula(gpap_engine *e, const char *what, const int64_t *remove,
+                                  int32_t n_remove, const int32_t *flat_lits,
+                                  const int32_t *clause_lens, int32_t n_add) {
+    return gpap::guard_entry(what, [&]() -> gpap_status {
         GPAP_TRY(use_ctx(e));
-        /* 1. Check the clauses and plan the grown formula on the host, reading the baseline
-         *    once: a refusal changes nothing. */
-        gpap::FormulaGrowth grow;
-        GPAP_TRY(gpap::formula_growth_plan(*e->fs, flat_lits, clause_lens, n, &grow));
-        /* 2. The rows go: they have the old shape (a new long clause widens every row), and the
-         *    new formula is built in the room they leave. */
+        /* 1. Check the ids and the clauses and plan the changed formula on the host, reading the
+         *    baseline once: a refusal changes nothing. */
+        gpap::FormulaChange change;
+        GPAP_TRY(gpap::formula_change_plan(*e->fs, what, remove, n_remove, flat_lits, clause_lens,
+                                           n_add, &change));
+        /* 2. The rows go: they have the old shape (a row holds a word per long clause), and the
+         *    new formula is built in the room they leave. With them goes the claim that some hold
+         *    the baseline (packed_clean_rows), false over the new formula even where the shape is
+         *    the same: one long clause in another's place. */
         GPAP_TRY(gpap_engine_trim(e));
         /* 3. The new formula, beside the old one: a failure leaves nothing of it. */
-        GPAP_TRY(gpap::formula_growth_upload(*e->fs, &grow));
+        GPAP_TRY(gpap::formula_change_upload(*e->fs, &change));
         /* 4. Propagate what the new clauses force on row 0 over the new formula and make the
          *    fixpoint its baseline (gpap_assume_units' path), with the counters put back. */
         CounterState saved;
         GPAP_TRY(counters_save(e, &saved));
-        FormulaSwap swap(e, std::move(grow.state));
+        FormulaSwap swap(e, std::move(change.state));
         gpap_status st = gpap::engine_reset_keeping(e, 1, 1);
-        if (st == GPAP_OK && !e->fs->flush_conflict && !grow.forced.empty()) {
-            st = gpap_engine_apply(e, grow.forced.data(), (int32_t)grow.forced.size());
+        if (st == GPAP_OK && !e->fs->flush_conflict && !change.forced.empty()) {
+            st = gpap_engine_apply(e, change.forced.data(), (int32_t)change.forced.size());
             if (st == GPAP_OK) st = gpap_engine_recache_flush(e);
         }
         if (st != GPAP_OK) {
@@ -709,6 +695,69 @@ extern "C" gpap_status gpap_engine_add_clauses(gpap_engine *e, const int32_t *fl
         e->formula_version++;
         return GPAP_OK;
     });
+}
+
+/* Only empty clauses have no literal to point at, so a NULL *flat_lits is theirs: the builder
+ * wants a pointer, and reads nothing through the one it gets here. */
+static gpap_status check_new_clauses(const char *what, const int32_t **flat_lits,
+                                     const int32_t *clause_lens, int32_t n) {
+    static const int32_t kNoLiteral = 0;
+    if (n < 0 || (n > 0 && !clause_lens)) {
+        set_error("%s: %s", what, n < 0 ? "the number of clauses to add must not be negative"
+                                        : "clause_lens must not be NULL");
+        return GPAP_ERR_ARG;
+    }
+    if (*flat_lits) return GPAP_OK;
+    for (int32_t i = 0; i < n; ++i)
+        if (clause_lens[i] != 0) {
+            set_error("%s: flat_lits is NULL, but clause %d has %d literal(s)", what, i,
+                      clause_lens[i]);
+            return GPAP_ERR_ARG;
+        }
+    *flat_lits = &kNoLiteral;
+    return GPAP_OK;
+}
+
+extern "C" gpap_status gpap_engine_add_clauses(gpap_engine *e, const int32_t *flat_lits,
+                                               const int32_t *clause_lens, int32_t n) {
+    static const char *const what = "gpap_engine_add_clauses";
+    if (!e) {
+        set_error("%s: engine must not be NULL", what);
+        return GPAP_ERR_ARG;
+    }
+    GPAP_TRY(check_new_clauses(what, &flat_lits, clause_lens, n));
+    if (n == 0) return GPAP_OK;    /* as gpap_assume_units with no literal: nothing changes */
+    GPAP_TRY(refuse_while_queued(e, what));
+    return change_formula(e, what, nullptr, 0, flat_lits, clause_lens, n);
+}
+
+extern "C" gpap_status gpap_engine_update_clauses(gpap_engine *e, const int64_t *remove,
+                                                  int32_t n_remove, const int32_t *flat_lits,
+                                                  const int32_t *clause_lens, int32_t n_add) {
+    static const char *const what = "gpap_engine_update_clauses";
+    if (!e || n_remove < 0 || (n_remove > 0 && !remove)) {
+        set_error("%s: %s", what,
+                  !e             ? "engine must not be NULL"
+                  : n_remove < 0 ? "the number of clauses to remove must not be negative"
+                                 : "remove must not be NULL");
+        return GPAP_ERR_ARG;
+    }
+    GPAP_TRY(check_new_clauses(what, &flat_lits, clause_lens, n_add));
+    if (n_remove == 0 && n_add == 0) return GPAP_OK;       /* nothing changes, the rows stay */
+    GPAP_TRY(refuse_while_queued(e, what));
+    return change_formula(e, what, remove, n_remove, flat_lits, clause_lens, n_add);
+}
+
+extern "C" gpap_status gpap_engine_clause_ids(const gpap_engine *e, int64_t *ids_out,
+                                              int64_t *next_out) {
+    if (!e) {
+        set_error("gpap_engine_clause_ids: engine must not be NULL");
+        return GPAP_ERR_ARG;
+    }
+    if (ids_out)
+        for (int32_t c = 0; c < e->fs->num_clauses; ++c) ids_out[c] = e->fs->clause_id(c);
+    if (next_out) *next_out = e->fs->next_clause_id;
+    return GPAP_OK;
 }
 
 /* ------------------------------------------------------------------ entry point 1 */

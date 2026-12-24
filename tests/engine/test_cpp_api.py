@@ -453,6 +453,72 @@ def test_the_cpp_engine_reports_the_clock_python_reports(tmp_path):
     assert f"clock {eng.clock_hz:.0f}" in lines, (lines, eng.clock_hz)
 
 
+_UPDATE_CNF = "p cnf 6 5\n1 2 0\n-1 3 0\n-2 -3 6 0\n1 3 4 0\n-4 2 5 0\n"
+
+_UPDATE_SRC = r"""
+#include <gpap/gpap.hpp>
+#include <cstdio>
+static void show(const char *when, gpap::Prober &p) {
+    const gpap::Engine &e = p.engine();
+    std::printf("%s ids=", when);
+    for (std::int64_t i : e.clause_ids()) std::printf("%lld,", (long long)i);
+    std::printf(" next=%lld clauses=%d free=%zu\n", (long long)e.next_clause_id(),
+                e.num_clauses(), p.free_literals().size());
+}
+int main(int, char **argv) {
+    gpap::Prober p(argv[1]);
+    std::printf("build %s\n", gpap::build_id().c_str());
+    show("created", p);
+    p.update_clauses({3, 0}, {{3}, {1, 4, 5}});
+    show("both", p);
+    p.engine().update_clauses({1}, {});
+    show("removed", p);
+    p.engine().update_clauses({}, {{-5, 1}});
+    show("added", p);
+    p.update_clauses({}, {});
+    show("nothing", p);
+    try { p.update_clauses({0}, {}); std::printf("accepted\n"); }
+    catch (const gpap::Error &x) { std::printf("refused %d: %s\n", (int)x.status(), x.what()); }
+}
+"""
+
+
+def test_the_cpp_engine_updates_clauses_as_python_does(tmp_path):
+    """`Engine::update_clauses` and `Prober::update_clauses` (gpap_engine_update_clauses) take ids
+    to remove and clauses to add, either of them empty, and `clause_ids` and `next_clause_id`
+    name what is there: after each step the ids, the counts and the free literals are those the
+    Python face gives for the same steps, and a removed id is refused with the core's reason."""
+    from gpap.engine import _core
+    from gpap.engine.probe import LiteralProbe
+
+    exe = _build_program(tmp_path, "update", _UPDATE_SRC)
+    cnf = tmp_path / "f.cnf"
+    cnf.write_text(_UPDATE_CNF)
+    out = subprocess.run([str(exe), str(cnf)], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    lines = out.stdout.splitlines()
+    assert f"build {_core.build_id()}" in lines, "the program ran another libgpap than Python"
+
+    nv, clauses, _ = parse_dimacs(cnf)
+    p = LiteralProbe(nv, clauses)
+    want = []
+
+    def show(when):
+        ids = "".join(f"{i}," for i in p.clause_ids())
+        want.append(f"{when} ids={ids} next={p.next_clause_id} clauses={p.num_clauses} "
+                    f"free={p.free_literals().size}")
+
+    show("created")
+    for when, remove, add in (("both", [3, 0], [[3], [1, 4, 5]]), ("removed", [1], []),
+                              ("added", [], [[-5, 1]]), ("nothing", [], [])):
+        p.update_clauses(remove=remove, add=add)
+        show(when)
+    assert lines[1:6] == want, (lines, want)
+    states = [w.split(" ", 1)[1] for w in want]
+    assert len(set(states[:4])) == 4 and states[4] == states[3], "each step but the last changes it"
+    assert lines[6].startswith("refused 1: ") and "id 0 was removed before" in lines[6], lines
+
+
 _DEVICE_SRC = r"""
 #include <gpap/gpap.hpp>
 #include <cstdio>

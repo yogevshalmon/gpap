@@ -160,10 +160,10 @@ gpap_status gpap_engine_trim(gpap_engine *e);
 /* Add `n` clauses (DIMACS literals, `flat_lits` the n clauses back to back, `clause_lens` their
  * lengths; flat_lits may be NULL when every clause is empty) to the engine's formula, in place of
  * building a new engine: the engine then answers as a new engine on its clauses and these would,
- * with every unit given to gpap_assume_units since still assumed. Each clause is taken as the
- * formula's own were (a unit is a clause, a repeated literal counts once, an empty clause makes the
- * formula unsat). Old clauses keep their indices, so their gpap_sat_rows columns, and the new ones
- * follow; read the counts back from gpap_engine_num_clauses and gpap_engine_num_long. The rows go
+ * with every literal its baseline had fixed still assumed (units given to gpap_assume_units, and
+ * what clauses removed since had implied). Each clause is taken as the formula's own were (a unit
+ * is a clause, a repeated literal counts once, an empty clause makes the formula unsat). Old
+ * clauses keep their ids (gpap_engine_clause_ids), and the new ones follow; read the counts back from gpap_engine_num_clauses and gpap_engine_num_long. The rows go
  * (a long clause widens every row): afterwards K is 1, as after create. A sampler created on the
  * engine before the add refuses to run or to take a batch (gpap_sampler_set_k). It costs one upload
  * of the new formula per call, however many clauses it adds, so add clauses in batches, not one
@@ -178,6 +178,31 @@ gpap_status gpap_engine_trim(gpap_engine *e);
  * gpap_engine_set_mode(e, GPAP_MODE_AUTO) first. */
 gpap_status gpap_engine_add_clauses(gpap_engine *e, const int32_t *flat_lits,
                                     const int32_t *clause_lens, int32_t n);
+
+/* Every clause of an engine's formula has an id, which never changes and is never given to another
+ * clause. A clause of the formula the engine was created from has its position there (from 0,
+ * empty clauses not counted); each clause added later takes the next id, in the order given (an
+ * empty one takes none). So until a clause is removed, an id is the clause's position. `ids_out`
+ * gets the ids of the clauses the engine has now (gpap_engine_num_clauses of them), ascending,
+ * which is their order in every per-clause readout: gpap_sat_rows and gpap_check_sets have a
+ * column for each, gpap_packed_rows one for each of 3 or more literals. `next_out` gets the id the
+ * next added clause will take. Either may be NULL. */
+gpap_status gpap_engine_clause_ids(const gpap_engine *e, int64_t *ids_out, int64_t *next_out);
+
+/* Remove the `n_remove` clauses whose ids are in `remove`, in any order, and add `n_add` clauses
+ * as gpap_engine_add_clauses takes them, in one step and for one upload; either count may be 0.
+ * The engine then answers as a new engine on the clauses that stay and the new ones would, with
+ * every literal its baseline had fixed (its units, those given to gpap_assume_units, and what they
+ * imply) still assumed; so an unsat formula stays unsat. To replace a clause by a shorter one,
+ * remove its id and add the shorter. Without a removed clause the engine can find less, but what
+ * it finds (a conflict, a failed literal, a literal gpap_vivify takes off) still follows from the
+ * formula that had it. A sampler is the exception: its models satisfy the clauses that stay, so
+ * they can violate a removed one that these do not imply. The rows, samplers created before, the
+ * cost, the refusals and the failures are as for gpap_engine_add_clauses; GPAP_ERR_ARG also for an
+ * id no clause has, or one listed twice. */
+gpap_status gpap_engine_update_clauses(gpap_engine *e, const int64_t *remove, int32_t n_remove,
+                                       const int32_t *flat_lits, const int32_t *clause_lens,
+                                       int32_t n_add);
 
 /* The GPU backend. The engine reaches the device through one interface (gpap/gpu_api.hpp) with
  * a plug per GPU library: "cuda" (the reference and the fast path, and the default but in a build
@@ -687,9 +712,9 @@ gpap_status gpap_flags(gpap_engine *e, int8_t *active_out, int8_t *conflict_out,
 /* (K,) int32 unit-propagation implications of the last launch (assigned minus decisions).
  * `capacity` as above. */
 gpap_status gpap_num_propagated(gpap_engine *e, int32_t *out_host, int32_t capacity);
-/* (rows, M) int32 sat_count (= non-falsified literal count) per ORIGINAL clause, for `n_rows`
- * explicit row indices — inspection/tests. Long clauses read their packed word; binary and unit
- * clauses are synthesized from the row's assignment bitmap. */
+/* (rows, M) int32 sat_count (= non-falsified literal count) per clause, in the order of
+ * gpap_engine_clause_ids, for `n_rows` explicit row indices — inspection/tests. Long clauses read
+ * their packed word; binary and unit clauses are synthesized from the row's assignment bitmap. */
 gpap_status gpap_sat_rows(gpap_engine *e, const int32_t *rows, int32_t n_rows, int32_t *out_host);
 
 /* (rows, num_long) RAW packed words (sat_count | sum << SHIFT), unmasked, LONG clauses only —

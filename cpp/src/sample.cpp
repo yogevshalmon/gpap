@@ -83,8 +83,8 @@ double seconds_between(std::chrono::steady_clock::time_point a,
 struct gpap_sampler {
     gpap_engine *e = nullptr;
     /* The engine's formula version at create: the kernel it pins is chosen for that formula's
-     * clause count and a set_k batch for its rows, so a run refuses once
-     * gpap_engine_add_clauses has moved it (gpap_engine::formula_version). */
+     * clause count and a set_k batch for its rows, so a run refuses once the
+     * engine's clauses changed (gpap_engine::formula_version). */
     int64_t formula_version = 0;
     gpap_sampler_options opt{};          /* the current run's knobs */
     int32_t k_cap = 0;
@@ -124,13 +124,14 @@ namespace {
  * switch kernels mid-measurement — but only when the choice is ours: an explicit pin is never
  * overridden, and once WE pinned, engine_auto goes 0 so re-pins key off we_pinned_mode. */
 /* A sampler set itself up for the formula its engine had at create (the kernel it pins, a
- * set_k batch): once gpap_engine_add_clauses has moved it, every call that acts on that
- * set-up refuses, re-pinning the engine's kernel included. */
+ * set_k batch): once the engine's clauses changed, every call that acts on that set-up
+ * refuses, re-pinning the engine's kernel included. */
 gpap_status refuse_if_stale(const gpap_sampler *s, const char *what) {
     if (s->e->formula_version == s->formula_version) return GPAP_OK;
-    set_error("%s: the engine took clauses (gpap_engine_add_clauses) after this sampler was "
-              "created, which set itself up for the old formula: create a new sampler (after "
-              "gpap_engine_set_mode(AUTO), if this one pinned the kernel)", what);
+    set_error("%s: the engine's clauses changed (gpap_engine_add_clauses, "
+              "gpap_engine_update_clauses) after this sampler was created, which set itself up "
+              "for the old formula: create a new sampler (after gpap_engine_set_mode(AUTO), if "
+              "this one pinned the kernel)", what);
     return GPAP_ERR_ARG;
 }
 

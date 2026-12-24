@@ -161,11 +161,13 @@ same flat shape and returns which literals each can lose: [`examples/vivify.cpp`
 and [`docs/findings/VIVIFY_FINDINGS.md`](../docs/findings/VIVIFY_FINDINGS.md) §9 for which rule to
 choose.
 
-`prober.add_clauses(found)` (over `engine.add_clauses`, C `gpap_engine_add_clauses`) adds clauses
-a sweep proved to the formula in place, instead of building a new engine: later sweeps see what a
-Prober built on the grown formula would, every assumed unit still assumed. One upload of the
-grown formula per call, so add clauses in batches ([`docs/ENGINE.md`](../docs/ENGINE.md) §3);
-[`examples/probe.cpp`](examples/probe.cpp) does it when given `add`.
+`prober.add_clauses(found)` adds clauses a sweep proved to the formula in place, instead of
+building a new engine, and `prober.update_clauses(ids, found)` also removes some, by the ids that
+`engine.clause_ids()` lists (C `gpap_engine_add_clauses`, `gpap_engine_update_clauses`): later
+sweeps see what a Prober built on the changed formula would, with every literal fixed before still
+assumed. One upload of the formula per call, so change clauses in batches
+([`docs/ENGINE.md`](../docs/ENGINE.md) §3); [`examples/probe.cpp`](examples/probe.cpp) adds them
+when given `add`.
 
 `prober.fixpoint(budget)` (C `gpap_probe_fixpoint`) runs width 1 to its fixpoint: every free literal
 probed and the negation of each failed one folded in, between launches, until no free literal fails.
@@ -225,7 +227,7 @@ C names are these prefixed `gpap_`; implementation [src/readout.cpp](src/readout
 `include/gpap/gpap.h` is the C ABI, the stable boundary and all a C consumer needs;
 `include/gpap/gpap.hpp` is tier 1 over tier 2. Each rule has one home in `src/`: `formula.cpp`
 (DIMACS, occurrence CSR, packed word), `formula_state.cpp` (the formula on the device, and
-how an add grows it), `engine.cpp` (state, the two entry points), `sample.cpp`
+how its clauses change), `engine.cpp` (state, the two entry points), `sample.cpp`
 (the sampling loop), `check.cpp` (the checker's chunk loop), `probe.cpp` (paged k-subset probing),
 `calibrate.cpp` (memory model, K sizing, wave/scalar dispatch), `readout.cpp` (selections),
 `gpu_cuda.cpp` and `gpu_opencl.cpp` (the CUDA and OpenCL plugs of `include/gpap/gpu_api.hpp`),
