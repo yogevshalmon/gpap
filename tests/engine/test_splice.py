@@ -22,19 +22,20 @@ pytestmark = pytest.mark.engine
 
 #: name -> (variables, clauses, their lengths): long lists over few literals; many literals, most
 #: of whose lists are short or empty, past one block of a kernel; no long clause; no binary one.
-_SHAPES = {"dense": (30, 2500, [1, 2, 2, 3, 3, 4]), "wide": (3000, 4000, [2, 3, 3, 5, 40]),
-           "binary": (200, 1500, [1, 2]), "long": (150, 3000, [3, 4, 9])}
+_SHAPES = {"dense": (30, 2500, [2, 2, 3, 3, 4]), "wide": (3000, 4000, [2, 3, 3, 5, 40]),
+           "binary": (200, 1500, [2]), "long": (150, 3000, [3, 4, 9])}
 
 
-def _odd(rng, nv, book, lens):
+def _odd(rng, nv, book, lens, model):
     """A clause with what a caller may pass: a copy of one the engine has, a literal twice, a
-    literal and its negation, or none of these."""
-    c = [rng.choice([-1, 1]) * v for v in rng.sample(range(1, nv + 1), rng.choice(lens))]
+    literal and its negation, or none of these. The model satisfies every one."""
     kind = rng.randrange(5)
     if kind == 0 and book:
         c = list(rng.choice(list(book.values())))
         rng.shuffle(c)
-    elif kind == 1:
+        return c
+    c = _planted(rng, nv, 1, lens, model)[0]
+    if kind == 1:
         c.append(rng.choice(c))
     elif kind == 2:
         c.append(-rng.choice(c))
@@ -45,35 +46,76 @@ def _odd(rng, nv, book, lens):
 @pytest.mark.parametrize("shape", list(_SHAPES))
 def test_the_device_builds_the_arrays_the_builder_builds(monkeypatch, shape, shift):
     """Ten changes in a row, each on the arrays the last one left: a few clauses out, many, all of
-    them, only the ones added before, none; copies, repeated literals and tautologies in; with
-    marks from the third on. Every one compares the lists, the baseline, the pairs and the marks
-    with a rebuild's. The ids and the columns of gpap_sat_rows stay those of a dict kept beside."""
+    them, only the ones added before, none; copies, repeated literals and tautologies in, and
+    units from the seventh change on; with marks from the third on. Every one compares the lists,
+    the baseline, the pairs and the marks with a rebuild's. The ids and the columns of
+    gpap_sat_rows stay those of a dict kept beside. The run would prove less if the formula ever
+    conflicted, if no mark was carried over or if no unit forced a literal: it checks each."""
     monkeypatch.setenv("GPAP_SPLICE", "check")
     rng = random.Random(f"splice-{shape}-{shift}")
     nv, n, lens = _SHAPES[shape]
-    f0 = _planted(rng, nv, n, lens, _model(rng, nv))
+    model = _model(rng, nv)
+    f0 = _planted(rng, nv, n, lens, model)
     e = _engine(nv, f0, force_shift=shift)
-    book, following = dict(enumerate(f0)), n
+    book, following, marked, fixed = dict(enumerate(f0)), n, 0, 0
     for step in range(10):
         ids = sorted(book)
         out = {0: [ids[0], ids[-1]], 1: [i for i in ids if i >= n], 2: [], 6: ids}.get(
             step, rng.sample(ids, min(len(ids), rng.choice([1, 30, len(ids) // 3]))))
-        new = [] if step == 3 else [_odd(rng, nv, book, lens) for _ in range(rng.choice([1, 40, 600]))]
-        if step >= 2 and e.num_long and not e.flush_conflict:      # marks to carry over
+        new = [] if step == 3 else [_odd(rng, nv, book, lens, model)
+                                    for _ in range(rng.choice([1, 40, 600]))]
+        if step >= 7:
+            new += _planted(rng, nv, 2, [1], model)
+        if step >= 2 and e.num_long:
             some = [c for c in book.values() if len(set(c)) > 2][:200]
             e.vivify(*_flat(some), mark=step)
+            marks = e.clause_marks()
+            marked += int(((marks > 0) & (marks != _core.MARK_NONE)).sum())
+        before = len(_root(e))
         e.update_clauses(remove=rng.sample(out, len(out)), add=new)
         for i in out:
             del book[i]
         book.update({following + j: c for j, c in enumerate(new)})
         following += len(new)
         assert (e.clause_ids().tolist(), e.next_clause_id) == (sorted(book), following), step
-        if e.flush_conflict:
-            continue
+        assert not e.flush_conflict, step
         root = set(_root(e))
+        fixed += len(root) - before
         e.reset(1)
         want = [sum(-lit not in root for lit in set(book[i])) for i in sorted(book)]
         assert e.sat_rows([0])[0].tolist() == want, step
+    assert fixed > 0 and (marked > 0 or shape == "binary")
+
+
+def test_a_long_life_of_adds_and_removals_keeps_the_added_clauses(monkeypatch):
+    """The host keeps the literals of the clauses added since the engine was created, and drops
+    those of removed ones once they are most of what it holds. Here clauses of nine literals come
+    and go until several times what is alive has gone through, a few staying each time; then the
+    survivors are removed or named in `replace`, which needs their own literals. Every change is
+    compared with a rebuild."""
+    monkeypatch.setenv("GPAP_SPLICE", "check")
+    rng = random.Random(44)
+    nv = 3000
+    model = _model(rng, nv)
+    f0 = _planted(rng, nv, 50, [3], model)
+    e = _engine(nv, f0)
+    book, last = {}, []
+    for _ in range(12):
+        new = _planted(rng, nv, 3000, [9], model)
+        first = e.next_clause_id
+        e.update_clauses(remove=last, add=new)
+        stay = set(rng.sample(range(len(new)), 20))
+        last = [first + j for j in range(len(new)) if j not in stay]
+        book.update({first + j: new[j] for j in stay})
+    e.update_clauses(remove=last)
+    left = sorted(book)
+    e.update_clauses(remove=left[::2])
+    for i in left[1::2]:
+        e.vivify(*_flat([book[i][::-1]]), replace=[i])
+        with pytest.raises(_core.GpapError, match=f"not the clause with the id {i}"):
+            e.vivify(*_flat([[-book[i][0], *book[i][1:]]]), replace=[i])
+    kept = f0 + [book[i] for i in left[1::2]]
+    _assert_same(e, _engine(nv, kept), _sets(rng, nv, 100))
 
 
 def test_a_change_that_would_not_fit_beside_its_own_upload_is_rebuilt():
@@ -100,8 +142,8 @@ def test_a_change_that_would_not_fit_beside_its_own_upload_is_rebuilt():
 
 
 def test_the_fixpoint_after_a_change_is_a_fresh_engines():
-    """gpap_probe_fixpoint orders its probes by the occurrence lists, which only the device has
-    once the clauses changed. After a change that removes early clauses, so that every later one
+    """gpap_probe_fixpoint orders its probes after a fold by the occurrence lists, which only the
+    device has once the clauses changed. After a change that removes early clauses, so that every later one
     has another number, the call probes, folds and finds in the same order as on a new engine:
     the same failed literals in the same order and the same counts. The control: on the formula
     before the change they differ."""
@@ -161,7 +203,7 @@ def test_reading_from_an_id_on_is_the_end_of_the_whole_read():
         ids, marks = e.clause_ids(), e.clause_marks()
         assert (marks == _core.MARK_NONE).any() and (marks == change + 1).any()
         for start in (0, 1, 5, 6, 60, len(f0) - 1, len(f0), e.next_clause_id - 1,
-                      e.next_clause_id, e.next_clause_id + 9):
+                      e.next_clause_id, e.next_clause_id + 9, 2 ** 31 - 1, 2 ** 31, 2 ** 63 - 1):
             assert np.array_equal(e.clause_ids(start), ids[ids >= start]), start
             assert np.array_equal(e.clause_marks(start), marks[ids >= start]), start
     with pytest.raises(_core.GpapError, match="never negative"):

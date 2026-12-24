@@ -560,8 +560,6 @@ struct FormulaState {
     /* The clauses, on the host. A change hands the record from the old state to the new one, last
      * of all, so there it is NULL until then. */
     std::unique_ptr<HostClauses> clauses;
-    /* The lists as they are now, read back for the fixpoint's chase (formula_host_lists). */
-    std::unique_ptr<const gpap_formula> lists_read;
 
     FormulaState() = default;
     FormulaState(const FormulaState &) = delete;
@@ -646,8 +644,10 @@ std::shared_ptr<FormulaState> formula_changed_state(const FormulaState &old,
 gpap_status formula_find_ids(const FormulaState &F, const char *what, const int64_t *ids,
                              int64_t n, std::vector<int32_t> *at);
 /* The occurrence lists on the host (num_vars, num_long and the lists of a gpap_formula, nothing
- * else): the ones the engine was created on, or read back from the device once they changed. */
-gpap_status formula_host_lists(FormulaState &F, const gpap_formula **out);
+ * else): the ones the engine was created on, or, once they changed, read back from the device
+ * into `*read`, which then holds them. */
+gpap_status formula_host_lists(const FormulaState &F, std::unique_ptr<gpap_formula> *read,
+                               const gpap_formula **out);
 /* Device bytes formula_marks_ready will take: 0 once the marks exist. */
 int64_t formula_marks_bytes(const FormulaState &F);
 /* The marks, all 0 where no call has marked yet. A queued call counts formula_marks_bytes in its

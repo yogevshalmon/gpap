@@ -95,8 +95,14 @@ class Clock {
  * by design. */
 class Neighbourhood {
   public:
-    explicit Neighbourhood(const gpap_formula &f)
-        : f_(f), seen_(static_cast<size_t>(2) * static_cast<size_t>(f.num_vars), 0) {}
+    explicit Neighbourhood(int32_t num_vars)
+        : seen_(static_cast<size_t>(2) * static_cast<size_t>(num_vars), 0) {}
+
+    /* The formula's occurrence lists, which everything below walks: due before the first ring 0,
+     * and not before, since a call that folds nothing needs none and they may have to be read
+     * back from the device. They must stay until the last walk. */
+    void use(const gpap_formula *lists) { f_ = lists; }
+    bool has_lists() const { return f_ != nullptr; }
 
     /* A new walk: nothing in it has been seen or expanded. */
     void start() {
@@ -132,10 +138,10 @@ class Neighbourhood {
         }
         out.clear();
         for (int32_t t : fixed) {
-            const int32_t lo = f_.occ_mid[static_cast<size_t>(t)];
-            const int32_t hi = f_.occ_offsets[static_cast<size_t>(t) + 1];
+            const int32_t lo = f_->occ_mid[static_cast<size_t>(t)];
+            const int32_t hi = f_->occ_offsets[static_cast<size_t>(t) + 1];
             for (int32_t o = lo; o < hi; ++o) {        /* the long clauses holding ~t */
-                const int32_t c = f_.occ_clauses[static_cast<size_t>(o)];
+                const int32_t c = f_->occ_clauses[static_cast<size_t>(o)];
                 int32_t &cs = cl_seen_[static_cast<size_t>(c)];
                 if (cs == cl_stamp_) continue;
                 cs = cl_stamp_;
@@ -159,8 +165,8 @@ class Neighbourhood {
     bool extend(std::vector<int32_t> &walk, const std::vector<uint8_t> &free_var) {
         if (expanded_ >= walk.size()) return false;
         const size_t nx = static_cast<size_t>(walk[expanded_++] ^ 1);
-        for (int32_t o = f_.occ_offsets[nx]; o < f_.occ_mid[nx]; ++o) {
-            const int32_t l = (f_.occ_clauses[static_cast<size_t>(o)] & ~GPAP_OCC_BIN_TAG) ^ 1;
+        for (int32_t o = f_->occ_offsets[nx]; o < f_->occ_mid[nx]; ++o) {
+            const int32_t l = (f_->occ_clauses[static_cast<size_t>(o)] & ~GPAP_OCC_BIN_TAG) ^ 1;
             if (!free_var[static_cast<size_t>(l >> 1)]) continue;
             int32_t &s = seen_[static_cast<size_t>(l)];
             if (s == stamp_) continue;
@@ -175,24 +181,24 @@ class Neighbourhood {
     void build_table() {
         if (built_) return;
         built_ = true;
-        const size_t n_long = static_cast<size_t>(std::max(f_.num_long, 0));
-        const size_t n_lit = static_cast<size_t>(2) * static_cast<size_t>(f_.num_vars);
+        const size_t n_long = static_cast<size_t>(std::max(f_->num_long, 0));
+        const size_t n_lit = static_cast<size_t>(2) * static_cast<size_t>(f_->num_vars);
         cl_seen_.assign(n_long, 0);
         cl_off_.assign(n_long + 1, 0);
         for (size_t l = 0; l < n_lit; ++l)
-            for (int32_t o = f_.occ_mid[l]; o < f_.occ_offsets[l + 1]; ++o)
-                cl_off_[static_cast<size_t>(f_.occ_clauses[static_cast<size_t>(o)]) + 1] += 1;
+            for (int32_t o = f_->occ_mid[l]; o < f_->occ_offsets[l + 1]; ++o)
+                cl_off_[static_cast<size_t>(f_->occ_clauses[static_cast<size_t>(o)]) + 1] += 1;
         for (size_t c = 0; c < n_long; ++c) cl_off_[c + 1] += cl_off_[c];
         cl_lits_.assign(static_cast<size_t>(cl_off_[n_long]), 0);
         std::vector<int64_t> at(cl_off_.begin(), cl_off_.end() - 1);
         for (size_t l = 0; l < n_lit; ++l)
-            for (int32_t o = f_.occ_mid[l]; o < f_.occ_offsets[l + 1]; ++o) {
-                const size_t c = static_cast<size_t>(f_.occ_clauses[static_cast<size_t>(o)]);
+            for (int32_t o = f_->occ_mid[l]; o < f_->occ_offsets[l + 1]; ++o) {
+                const size_t c = static_cast<size_t>(f_->occ_clauses[static_cast<size_t>(o)]);
                 cl_lits_[static_cast<size_t>(at[c]++)] = static_cast<int32_t>(l) ^ 1;  /* ~l is in c */
             }
     }
 
-    const gpap_formula &f_;
+    const gpap_formula *f_ = nullptr;
     bool built_ = false;
     std::vector<int64_t> cl_off_;
     std::vector<int32_t> cl_lits_;
@@ -206,11 +212,11 @@ class Neighbourhood {
 /* Which literal to probe next: the chase of the last fold first, then the pass. Pure host. */
 class Schedule {
   public:
-    Schedule(const gpap_formula &f, const std::vector<int8_t> &assignment)
-        : n_lit_(2 * f.num_vars), first_(kPassFirst), block_(first_),
+    Schedule(int32_t num_vars, const std::vector<int8_t> &assignment)
+        : n_lit_(2 * num_vars), first_(kPassFirst), block_(first_),
           shown_(static_cast<size_t>(n_lit_), -1),
-          free_var_(static_cast<size_t>(f.num_vars), 0), near_(f) {
-        for (int32_t v = 0; v < f.num_vars; ++v)
+          free_var_(static_cast<size_t>(num_vars), 0), near_(num_vars) {
+        for (int32_t v = 0; v < num_vars; ++v)
             free_var_[static_cast<size_t>(v)] =
                 !(assignment[static_cast<size_t>(2 * v)] || assignment[static_cast<size_t>(2 * v + 1)]);
     }
@@ -280,6 +286,9 @@ class Schedule {
         if (last_chased_ && failed.empty() && ++idle_ >= kChaseIdle) chasing_ = false;
     }
 
+    /* The lists the chase walks: due before the first `folded` (Neighbourhood::use). */
+    Neighbourhood &near() { return near_; }
+
     /* A fold set `fixed` true: the root moved. A new walk starts at the fold's ring 0, and the
      * part of the last walk not yet probed follows it: the root only grew, so it still counts. */
     void folded(const std::vector<int32_t> &fixed) {
@@ -297,6 +306,9 @@ class Schedule {
         idle_ = 0;
         chasing_ = true;
     }
+
+    /* A fold after which no block runs: it counts, and nothing is scheduled from it. */
+    void counted_fold() { ++folds_; }
 
     /* The block next() gave last is a chase block, not a pass block. */
     bool chased_last() const { return last_chased_; }
@@ -435,8 +447,9 @@ class ChunkRows {
  * The schedule is asked before the budget, so a call whose last block ran in full is
  * complete, whatever its budget. */
 template <typename Rows>
-gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Clock &clock,
-                  gpap_probe *out) {
+gpap_status drive(gpap_engine *e, Rows &rows, Schedule &s, const gpap_probe_options &o,
+                  const Clock &clock, gpap_probe *out) {
+    std::unique_ptr<gpap_formula> read;                /* the lists, where the device has them */
     std::vector<int32_t> jobs, failed, fixed, units;
     std::vector<int8_t> flags;
     int64_t left = o.max_tuples > 0 ? o.max_tuples : std::numeric_limits<int64_t>::max();
@@ -503,8 +516,16 @@ gpap_status drive(Rows &rows, Schedule &s, const gpap_probe_options &o, const Cl
             out->stats.stop = GPAP_PROBE_UNSAT;        /* the folded units conflict: unsat */
             break;
         }
+        if (cut) {                                     /* no block follows: no chase to set up */
+            s.counted_fold();
+            break;
+        }
+        if (!s.near().has_lists()) {
+            const gpap_formula *lists = nullptr;
+            GPAP_TRY(gpap::formula_host_lists(*e->fs, &read, &lists));
+            s.near().use(lists);
+        }
         s.folded(fixed);
-        if (cut) break;
     }
     return GPAP_OK;
 }
@@ -538,9 +559,7 @@ gpap_status fixpoint_call(gpap_engine *e, const gpap_probe_options *opts, gpap_p
     }
     const int32_t batch = gpap::probe_batch(e, 1, n_free, o.batch);
     if (batch <= 0) return e->sizing_status;           /* not one literal fits: engine_batch said why */
-    const gpap_formula *lists = nullptr;                       /* the chase walks them */
-    GPAP_TRY(gpap::formula_host_lists(*e->fs, &lists));
-    Schedule s(*lists, assignment);
+    Schedule s(e->fs->num_vars, assignment);
     bool queued = false;
     if (e->gpu->has_kernel(gpap::rebase_key(*e->fs).c_str())) {
         /* On the queue when it engages; a fold takes at most one block's literals. Its first
@@ -551,12 +570,12 @@ gpap_status fixpoint_call(gpap_engine *e, const gpap_probe_options *opts, gpap_p
         if (q.engaged()) {
             queued = true;
             QueueRows rows(q, e->K);
-            GPAP_TRY(drive(rows, s, o, clock, p.get()));
+            GPAP_TRY(drive(e, rows, s, o, clock, p.get()));
         }
     }
     if (!queued) {
         ChunkRows rows(e, batch);
-        GPAP_TRY(drive(rows, s, o, clock, p.get()));
+        GPAP_TRY(drive(e, rows, s, o, clock, p.get()));
     }
     p->fixpoint.passes = s.passes();
     p->fixpoint.folds = s.folds();

@@ -76,8 +76,8 @@ The formula can change in place: `update_clauses(remove=ids, add=clauses)`, on `
 `LiteralProbe`, removes clauses by the ids `clause_ids()` lists and adds DIMACS ones
 (`LiteralProbe.add_clauses` only adds). The engine then answers as one built on the clauses it now
 has, with every literal fixed before still assumed, whatever clause had fixed it. The rows go with
-each call, so pass clauses in batches ([ENGINE.md](ENGINE.md) §3). `clause_ids(start)` and
-`clause_marks(start)` read only the clauses from an id on.
+each call, so pass clauses in batches ([ENGINE.md](ENGINE.md) §3). `clause_ids(start)`, and on
+`BCPEngine` `clause_marks(start)`, read only the clauses from an id on.
 
 `LiteralProbe.fixpoint(budget=None)` runs width 1 to its fixpoint in the core
 (`gpap_probe_fixpoint`, the loop the C++ face shares): every free literal probed, the negation of
