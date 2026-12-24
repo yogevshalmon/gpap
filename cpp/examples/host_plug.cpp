@@ -12,7 +12,9 @@
  *      engine, keeps the plug's message in gpap_last_error(), and destroys the plug once;
  *   6. the engine checks a host plug's clock as it checks its own: the same clock rate;
  *   7. a plug without the int64 word's kernels (a host that compiles bcp.cl once) refuses a
- *      formula that needs that word when the engine is created, naming the kernel.
+ *      formula that needs that word when the engine is created, naming the kernel;
+ *   8. a change of the clauses uploads the change and not the formula, a plug without its kernels
+ *      gets the same engine from a rebuild, and one whose launch fails keeps the old formula.
  * One line per check; exit status 1 at the first that fails. tests/engine/test_host_plug.py
  * runs it.
  *
@@ -47,6 +49,9 @@ int g_destroyed = 0;            /* Recorder destructors that have run */
 class Recorder final : public gpap::Gpu {
   public:
     std::vector<std::string> calls;     /* "make_current", "alloc", "run <key>" in call order */
+    int64_t uploaded = 0;               /* bytes, since the caller last set it to 0 */
+    std::string lacks;                  /* a kernel this plug says it does not have */
+    std::string fails;                  /* a kernel whose launch this plug refuses */
 
     Recorder(std::unique_ptr<gpap::Gpu> inner, int32_t warps, int fail_alloc, bool clock,
              bool word64)
@@ -73,6 +78,7 @@ class Recorder final : public gpap::Gpu {
     void free(gpap::GpuMem m) override { inner_->free(m); }
     gpap_status zero(gpap::GpuMem m, size_t bytes) override { return inner_->zero(m, bytes); }
     gpap_status upload(gpap::GpuMem dst, const void *src, size_t bytes) override {
+        uploaded += (int64_t)bytes;
         return inner_->upload(dst, src, bytes);
     }
     gpap_status download(void *dst, gpap::GpuMem src, size_t offset, size_t bytes) override {
@@ -86,13 +92,17 @@ class Recorder final : public gpap::Gpu {
     }
 
     bool has_kernel(const char *key) const override {
-        return (word64_ || !std::strstr(key, ".p64")) && inner_->has_kernel(key);
+        return (word64_ || !std::strstr(key, ".p64")) && lacks != key && inner_->has_kernel(key);
     }
     gpap_status run(const char *key, int64_t n0, int64_t n1,
                     std::initializer_list<gpap::GpuArg> args) override {
         calls.push_back(std::string("run ") + key);
         if (!word64_ && std::strstr(key, ".p64")) {
             gpap::set_error("host-recorder: no int64 kernel '%s'", key);
+            return GPAP_ERR_KERNEL;
+        }
+        if (fails == key) {
+            gpap::set_error("host-recorder: launch of '%s' refused (injected)", key);
             return GPAP_ERR_KERNEL;
         }
         return inner_->run(key, n0, n1, args);
@@ -326,6 +336,67 @@ void check_no_word64() {
     ok("7. a plug without the int64 kernels refuses that word at create, by name");
 }
 
+/* A change of the clauses: `n` pseudo-random clauses of three literals over 2,000 variables, one
+ * of them out and the chain (-1 2) (-2 3) (-3 -1) in, so that literal 1 fails afterwards. */
+void check_change() {
+    const int32_t nv = 2000, n = 60000;
+    std::vector<int32_t> lits, lens((size_t)n, 3);
+    uint32_t x = 1;
+    const auto next = [&x](uint32_t below) {
+        x = x * 1664525u + 1013904223u;
+        return (x >> 8) % below;
+    };
+    for (int32_t c = 0; c < n; ++c) {
+        const int32_t a = 1 + (int32_t)next(600), b = 601 + (int32_t)next(600),
+                      d = 1201 + (int32_t)next(800);
+        lits.insert(lits.end(), {a, next(2) ? b : -b, d});          /* never false together */
+    }
+    gpap_formula *f = nullptr;
+    CHECK(gpap_formula_from_clauses(nv, lits.data(), lens.data(), n, &f) == GPAP_OK, "build");
+    const int64_t gone[] = {17};
+    const int32_t in[] = {-1, 2, -2, 3, -3, -1}, in_lens[] = {2, 2, 2};
+    std::vector<std::vector<int32_t>> found[2];
+    int64_t bytes[2];
+    for (const int with : {0, 1}) {
+        std::unique_ptr<Recorder> plug = recorder();
+        Recorder *rec = plug.get();
+        if (!rec->has_kernel("splice")) {
+            std::printf("skip 8. a change of the clauses (no kernels for it here)\n");
+            gpap_formula_free(f);
+            return;
+        }
+        if (!with) rec->lacks = "splice";
+        gpap_engine *e = nullptr;
+        CHECK(gpap::engine_create_on(f, nullptr, std::move(plug), &e) == GPAP_OK, "create");
+        if (with) {
+            rec->fails = "splice";
+            CHECK(gpap_engine_update_clauses(e, gone, 1, in, in_lens, 3) == GPAP_ERR_KERNEL &&
+                      std::strstr(gpap_last_error(), "refused (injected)"),
+                  "8. a refused launch fails the change with the plug's message");
+            int64_t next_id = 0;
+            CHECK(gpap_engine_clause_ids(e, nullptr, &next_id) == GPAP_OK && next_id == n &&
+                      gpap_engine_num_clauses(e) == n,
+                  "8. and leaves the clauses as they were");
+            bool unsat = false;
+            CHECK(sweep(e, 1, &unsat).empty() && !unsat, "8. and the engine usable");
+            rec->fails.clear();
+        }
+        rec->uploaded = 0;
+        CHECK(gpap_engine_update_clauses(e, gone, 1, in, in_lens, 3) == GPAP_OK, "8. the change");
+        bytes[with] = rec->uploaded;
+        bool unsat = false;
+        found[with] = sweep(e, 1, &unsat);
+        gpap_engine_free(e);
+    }
+    gpap_formula_free(f);
+    CHECK(found[0] == found[1] && found[1] == std::vector<std::vector<int32_t>>{{1}},
+          "8. both ways of building it give an engine on which literal 1 fails");
+    std::printf("     %lld bytes uploaded for the change, %lld by a rebuild\n",
+                (long long)bytes[1], (long long)bytes[0]);
+    CHECK(bytes[1] < 4096 && bytes[0] > 3ll * n * 4, "8. a change uploads the change");
+    ok("8. a change of the clauses uploads the change, and a failed one keeps the formula");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -341,6 +412,7 @@ int main(int argc, char **argv) {
     check_kernel_choice();
     check_refusals();
     check_no_word64();
+    check_change();
     std::printf("all checks passed\n");
     return 0;
 }

@@ -5,8 +5,10 @@ The gpap_host_plug example is a plug that forwards to GPAP's own plug for $GPAP_
 records the calls. It checks that an engine on it mines what `gpap_engine_create`'s engine
 mines, reports the plug's backend name, makes the plug current before allocating, chooses its
 kernel from the plug's `resident_warps()`, checks its clock as its own, that a refused create
-frees the plug exactly once, and that a plug without the int64 word's kernels refuses a formula
-that needs that word when the engine is created, naming the kernel.
+frees the plug exactly once, that a plug without the int64 word's kernels refuses a formula
+that needs that word when the engine is created, naming the kernel, and that a change of the
+clauses uploads the change alone, or is a rebuild on a plug without its kernels, and keeps the old
+formula where a launch fails.
 
 The gpap_test_host_memory driver is a plug over host memory that runs no kernel and reports the
 memory it is given, so the batch an engine on a host's plug sizes is checked with no device.

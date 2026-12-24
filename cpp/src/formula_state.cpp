@@ -338,6 +338,11 @@ gpap_status same_array(gpap::Gpu *gpu, const char *name, const gpap::DevBuf &a,
 gpap_status gpap::formula_change_build(const FormulaState &old, Splice how, MemHolder &mem,
                                        FormulaChange *g) {
     Gpu *gpu = old.dev->gpu.get();
+    if (how == Splice::CHECK && !can_splice(*gpu)) {
+        set_error("GPAP_SPLICE=check: the %s backend has no kernels to change a formula with, so "
+                  "there is nothing to compare", gpu->backend());
+        return GPAP_ERR_KERNEL;
+    }
     if (how == Splice::OFF || !can_splice(*gpu)) return formula_change_rebuild(old, g);
     const gpap_status st = formula_change_splice(old, mem, g);
     if (st == GPAP_ERR_MEMORY && how == Splice::ON)        /* the change's own upload took the room */
