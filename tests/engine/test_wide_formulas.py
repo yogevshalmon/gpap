@@ -1,9 +1,10 @@
 """Formulas past the sizes 0.5.0 took (8,388,607 variables, 255 literals a clause) run whole.
 
-A CUDA grid takes at most 65,535 programs along y, and three support kernels tile their columns
+A CUDA grid takes at most 65,535 programs along y, and five support kernels tile their columns
 there: the readout of chosen variables (`var_bits`, 256 columns a program), the byte-a-literal
-assignment (`unpack_rows`, 1,024) and the reset's broadcast of the baseline row (`bcast_rows`,
-1,024 int32: 512 long clauses of the int64 word). Each strides over its column blocks
+assignment (`unpack_rows`, 1,024), the reset's broadcast of the baseline row (`bcast_rows`,
+1,024 int32: 512 long clauses of the int64 word), and the two that write a changed formula's
+lists and their bounds (`splice`, `occ_shift`, 1,024 int32). Each strides over its column blocks
 (cpp/kernels/helpers.py), so the CUDA plug launches it on the cap. The first tests build a
 formula just past one of those widths, propagate rows whose implications land past it with
 both propagate kernels, and read them back: a launch the driver refuses fails a test, and so do
@@ -118,6 +119,40 @@ def test_long_clauses_past_one_launch_propagate(wide_int64, mode, monkeypatch):
         asg = eng.rows_assignment(sorted(true))
         for row, got in zip(sorted(true), asg):
             assert np.flatnonzero(got).tolist() == true[row], (mode, sets, row)
+
+
+def test_a_change_past_one_launch_moves_every_list_and_word(wide_int64, monkeypatch):
+    """A change of a formula with more list entries, and more int32 of words, than one launch of
+    65,535 programs of 1,024 spans. The first clause goes and one comes at the end, so every entry
+    and every word after it moves: the last two clauses, whose entries and words lie past the
+    cap, still force and conflict, and the new one forces from them."""
+    monkeypatch.delenv("GPAP_SHIFT", raising=False)
+    f, n_long = wide_int64
+    eng = _core.Engine(f, force_shift=32)
+    assert 3 * n_long > GRID_Y * 1024 and 2 * n_long > GRID_Y * 1024
+    eng.update_clauses(remove=[0], add=[[-5, -6, 7]])
+    assert (eng.num_long, eng.next_clause_id) == (n_long, n_long + 1)
+    eng.reset(3)
+    eng.apply(decision_matrix([[1, 2, 4], [1, 2, -3], [1, 2, 4, 6]]))
+    assert eng.flags()[1].tolist() == [False, True, False]
+    asg = eng.rows_assignment([0, 2])
+    assert np.flatnonzero(asg[0]).tolist() == [0, 2, 4, 6, 8]                    # 1..5 TRUE
+    assert np.flatnonzero(asg[1]).tolist() == [0, 2, 4, 6, 8, 10, 12]            # 1..7 TRUE
+
+
+def test_a_change_past_one_launch_moves_every_lists_bounds():
+    """A change of a formula of 2^25 variables, whose lists' bounds (2N + 1 of them) are more than
+    one launch spans: a binary clause goes from the first variable's lists and one comes, so the
+    bounds of every list after them move, those of the last variables included."""
+    nv, b = 1 << 25, GRID_Y * 512 + 1
+    clauses, _, _ = _across(nv, b)
+    eng = _core.Engine(_core.Formula.from_clauses(nv, clauses))
+    eng.update_clauses(remove=[2], add=[[-1, 5], [-nv, b + 2]])                  # [-1, b] goes
+    eng.reset(1)
+    eng.apply(decision_matrix([[1, 2]]))
+    assert not eng.flags()[1].any()
+    true = np.flatnonzero(eng.rows_assignment([0])[0]).tolist()
+    assert true == [2 * (v - 1) for v in sorted({1, 2, 5, nv, nv - 1, b + 1, b + 2})]
 
 
 def _host_available() -> int:

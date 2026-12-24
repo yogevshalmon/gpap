@@ -54,7 +54,8 @@ HostClauses::HostClauses(const gpap_formula &f)
 HostClauses::~HostClauses() = default;
 
 int32_t HostClauses::first_from(int64_t id) const {
-    if (id < ids_from_) return (int32_t)std::min<int64_t>(std::max<int64_t>(id, 0), count());
+    if (id >= next_id_) return count();        /* ids_from_ may stand past every id: no list yet */
+    if (id < ids_from_) return (int32_t)std::max<int64_t>(id, 0);
     return ids_from_ + (int32_t)(std::lower_bound(ids_.begin(), ids_.end(), id) - ids_.begin());
 }
 

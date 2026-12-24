@@ -14,7 +14,8 @@
  *   7. a plug without the int64 word's kernels (a host that compiles bcp.cl once) refuses a
  *      formula that needs that word when the engine is created, naming the kernel;
  *   8. a change of the clauses uploads the change and not the formula, a plug without its kernels
- *      gets the same engine from a rebuild, and one whose launch fails keeps the old formula.
+ *      (or GPAP_SPLICE=0) gets the same engine from a rebuild, GPAP_SPLICE=check runs both, and a
+ *      change whose launch fails keeps the old formula.
  * One line per check; exit status 1 at the first that fails. tests/engine/test_host_plug.py
  * runs it.
  *
@@ -355,20 +356,29 @@ void check_change() {
     CHECK(gpap_formula_from_clauses(nv, lits.data(), lens.data(), n, &f) == GPAP_OK, "build");
     const int64_t gone[] = {17};
     const int32_t in[] = {-1, 2, -2, 3, -3, -1}, in_lens[] = {2, 2, 2};
-    std::vector<std::vector<int32_t>> found[2];
-    int64_t bytes[2];
-    for (const int with : {0, 1}) {
+    if (!recorder()->has_kernel("splice")) {
+        std::printf("skip 8. a change of the clauses (no kernels for it here)\n");
+        gpap_formula_free(f);
+        return;
+    }
+    /* On the device; on a plug that lacks a kernel for it; with the switch off; and both ways. */
+    const struct {
+        const char *lacks, *splice;
+        bool spliced, rebuilt;
+    } ways[] = {{"", nullptr, true, false}, {"splice", nullptr, false, true},
+                {"", "0", false, true}, {"", "check", true, true}};
+    const char *const set = std::getenv("GPAP_SPLICE");
+    const std::string before = set ? set : "";
+    for (const auto &way : ways) {
+        if (way.splice) setenv("GPAP_SPLICE", way.splice, 1);
+        else unsetenv("GPAP_SPLICE");
         std::unique_ptr<Recorder> plug = recorder();
         Recorder *rec = plug.get();
-        if (!rec->has_kernel("splice")) {
-            std::printf("skip 8. a change of the clauses (no kernels for it here)\n");
-            gpap_formula_free(f);
-            return;
-        }
-        if (!with) rec->lacks = "splice";
+        rec->lacks = way.lacks;
         gpap_engine *e = nullptr;
         CHECK(gpap::engine_create_on(f, nullptr, std::move(plug), &e) == GPAP_OK, "create");
-        if (with) {
+        bool unsat = false;
+        if (way.spliced && !way.rebuilt) {
             rec->fails = "splice";
             CHECK(gpap_engine_update_clauses(e, gone, 1, in, in_lens, 3) == GPAP_ERR_KERNEL &&
                       std::strstr(gpap_last_error(), "refused (injected)"),
@@ -377,23 +387,26 @@ void check_change() {
             CHECK(gpap_engine_clause_ids(e, nullptr, &next_id) == GPAP_OK && next_id == n &&
                       gpap_engine_num_clauses(e) == n,
                   "8. and leaves the clauses as they were");
-            bool unsat = false;
             CHECK(sweep(e, 1, &unsat).empty() && !unsat, "8. and the engine usable");
             rec->fails.clear();
         }
         rec->uploaded = 0;
+        rec->calls.clear();
         CHECK(gpap_engine_update_clauses(e, gone, 1, in, in_lens, 3) == GPAP_OK, "8. the change");
-        bytes[with] = rec->uploaded;
-        bool unsat = false;
-        found[with] = sweep(e, 1, &unsat);
+        std::printf("     %lld bytes uploaded for the change%s%s%s\n", (long long)rec->uploaded,
+                    *way.lacks ? ", without its kernels" : "",
+                    way.splice ? ", GPAP_SPLICE=" : "", way.splice ? way.splice : "");
+        CHECK((index_of(rec->calls, "run splice") >= 0) == way.spliced,
+              "8. the device builds the change where it should, and only there");
+        CHECK(way.rebuilt ? rec->uploaded > 3ll * n * 4 : rec->uploaded < 4096,
+              "8. a change uploads the change, a rebuild the formula");
+        CHECK(sweep(e, 1, &unsat) == std::vector<std::vector<int32_t>>{{1}},
+              "8. and literal 1 fails afterwards");
         gpap_engine_free(e);
     }
+    if (set) setenv("GPAP_SPLICE", before.c_str(), 1);
+    else unsetenv("GPAP_SPLICE");
     gpap_formula_free(f);
-    CHECK(found[0] == found[1] && found[1] == std::vector<std::vector<int32_t>>{{1}},
-          "8. both ways of building it give an engine on which literal 1 fails");
-    std::printf("     %lld bytes uploaded for the change, %lld by a rebuild\n",
-                (long long)bytes[1], (long long)bytes[0]);
-    CHECK(bytes[1] < 4096 && bytes[0] > 3ll * n * 4, "8. a change uploads the change");
     ok("8. a change of the clauses uploads the change, and a failed one keeps the formula");
 }
 

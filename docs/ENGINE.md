@@ -109,8 +109,9 @@ rows go, since a row has a word per long clause, and a sampler made on it before
 entries out, a few in, and the long clauses' numbers closed up, so the host uploads those alone
 and three support kernels copy the rest (`cpp/src/splice.cpp`). They come out as the builder
 would make them, item for item. On the host a change touches the clauses from the first removed
-one on (`cpp/src/host_clauses.hpp`), after the device has succeeded. What is left to pay is the
-next call's rows, so clauses still go in batches: mining adds a width's clauses to its one probe
+one on (`cpp/src/host_clauses.hpp`), after the device has succeeded. A plug without the three
+kernels, and a change whose own upload does not fit, get a rebuild on the host. What is left to
+pay is the next call's rows, so clauses still go in batches: mining adds a width's clauses to its one probe
 engine (GitHub issues 65 and 131).
 
 **Clause ids.** A clause is removed by its id, which never changes and is never given again: its
@@ -147,7 +148,8 @@ reached:
   nothing, a walk back from it along binary implications. A chain of failed literals, each
   failing only once the last is folded, is followed inside one pass instead of a round per link.
   The clause table this needs is built on the host at the first fold, from the occurrence lists
-  (read back once the clauses have changed): the device holds no clause-to-literal table.
+  (read back from the device where the clauses have changed since the engine was created): the
+  device holds no clause-to-literal table.
 - **Fixed counts.** Blocks are counts, never the rows, the batch or a time, and folds happen
   only between blocks, so the failed literals and their order are a function of the formula,
   unless a budget cuts the call. A block runs in one launch, or, on a device whose long kernels

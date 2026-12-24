@@ -362,23 +362,23 @@ gpap_status gpap::formula_change_build(const FormulaState &old, Splice how, MemH
     return GPAP_OK;
 }
 
-gpap_status gpap::formula_host_lists(FormulaState &F, const gpap_formula **out) {
+gpap_status gpap::formula_host_lists(const FormulaState &F, std::unique_ptr<gpap_formula> *read,
+                                     const gpap_formula **out) {
     *out = F.clauses->lists();
-    if (!*out && !F.lists_read) {
-        std::unique_ptr<gpap_formula> f(new gpap_formula());
-        f->num_vars = F.num_vars;
-        f->num_long = F.num_long;
-        const auto read = [&](std::vector<int32_t> &v, size_t n, const DevBuf &b) -> gpap_status {
-            v.resize(n);
-            return n ? F.dev->gpu->download(v.data(), b.ptr, 0, n * sizeof(int32_t)) : GPAP_OK;
-        };
-        const size_t num_lits = 2 * (size_t)F.num_vars;
-        GPAP_TRY(read(f->occ_offsets, num_lits + 1, F.occ_off));
-        GPAP_TRY(read(f->occ_mid, num_lits, F.occ_mid));
-        GPAP_TRY(read(f->occ_clauses, (size_t)F.clauses->entries(), F.occ_cls));
-        F.lists_read = std::move(f);
-    }
-    if (!*out) *out = F.lists_read.get();
+    if (*out) return GPAP_OK;
+    std::unique_ptr<gpap_formula> f(new gpap_formula());
+    f->num_vars = F.num_vars;
+    f->num_long = F.num_long;
+    const auto fetch = [&](std::vector<int32_t> &v, size_t n, const DevBuf &b) -> gpap_status {
+        v.resize(n);
+        return n ? F.dev->gpu->download(v.data(), b.ptr, 0, n * sizeof(int32_t)) : GPAP_OK;
+    };
+    const size_t num_lits = 2 * (size_t)F.num_vars;
+    GPAP_TRY(fetch(f->occ_offsets, num_lits + 1, F.occ_off));
+    GPAP_TRY(fetch(f->occ_mid, num_lits, F.occ_mid));
+    GPAP_TRY(fetch(f->occ_clauses, (size_t)F.clauses->entries(), F.occ_cls));
+    *read = std::move(f);
+    *out = read->get();
     return GPAP_OK;
 }
 

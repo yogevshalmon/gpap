@@ -158,11 +158,11 @@ class LiteralProbe:
         self._engine.update_clauses(remove, add)
         self._refresh()
 
-    def clause_ids(self) -> np.ndarray:
-        """The ids of the probed formula's clauses, ascending. A clause of the formula the probe
-        was built from has its position there, each added one the next id, and an id never
-        changes and is never given again."""
-        return self._engine.clause_ids()
+    def clause_ids(self, start: int = 0) -> np.ndarray:
+        """The ids of the probed formula's clauses, ascending, from the id `start` on. A clause of
+        the formula the probe was built from has its position there, each added one the next id,
+        and an id never changes and is never given again."""
+        return self._engine.clause_ids(start)
 
     @property
     def next_clause_id(self) -> int:
