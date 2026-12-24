@@ -538,7 +538,9 @@ gpap_status fixpoint_call(gpap_engine *e, const gpap_probe_options *opts, gpap_p
     }
     const int32_t batch = gpap::probe_batch(e, 1, n_free, o.batch);
     if (batch <= 0) return e->sizing_status;           /* not one literal fits: engine_batch said why */
-    Schedule s(*e->fs->host, assignment);
+    const gpap_formula *lists = nullptr;                       /* the chase walks them */
+    GPAP_TRY(gpap::formula_host_lists(*e->fs, &lists));
+    Schedule s(*lists, assignment);
     bool queued = false;
     if (e->gpu->has_kernel(gpap::rebase_key(*e->fs).c_str())) {
         /* On the queue when it engages; a fold takes at most one block's literals. Its first

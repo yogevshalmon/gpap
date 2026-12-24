@@ -258,21 +258,22 @@ class Engine {
               "gpap_engine_update_clauses");
     }
     /** The ids of the engine's clauses, ascending: the order of every per-clause readout. An id
-     *  never changes and is never given again (gpap_engine_clause_ids). */
-    std::vector<std::int64_t> clause_ids() const {
-        std::vector<std::int64_t> ids(static_cast<std::size_t>(num_clauses()));
-        check(gpap_engine_clause_ids(h_, ids.data(), nullptr), "gpap_engine_clause_ids");
+     *  never changes and is never given again (gpap_engine_clause_ids). With `from`, those from
+     *  that id on, at the cost of those (gpap_engine_clauses_from). */
+    std::vector<std::int64_t> clause_ids(std::int64_t from = 0) const {
+        std::vector<std::int64_t> ids(clauses_from(from));
+        check(gpap_engine_clauses_from(h_, from, ids.data(), nullptr, nullptr),
+              "gpap_engine_clauses_from");
         return ids;
     }
     /** Each clause's mark, in the order of clause_ids: the VivifyOptions::mark of the last vivify
      *  call that used it, or the clause it replaced (VivifyOptions::replace); 0 when none has since
      *  it was added; GPAP_MARK_NONE, the largest number, for a clause of one or two literals, which
-     *  carries none (gpap_engine_clause_marks). */
-    std::vector<std::int32_t> clause_marks() const {
-        std::vector<std::int32_t> marks(static_cast<std::size_t>(num_clauses()));
-        std::int32_t none = 0;          /* a formula with no clause: no storage to point at */
-        check(gpap_engine_clause_marks(h_, marks.empty() ? &none : marks.data()),
-              "gpap_engine_clause_marks");
+     *  carries none (gpap_engine_clause_marks). `from` as in clause_ids. */
+    std::vector<std::int32_t> clause_marks(std::int64_t from = 0) const {
+        std::vector<std::int32_t> marks(clauses_from(from));
+        check(gpap_engine_clauses_from(h_, from, nullptr, marks.data(), nullptr),
+              "gpap_engine_clauses_from");
         return marks;
     }
     /** The id the next added clause will take; those after it follow in the order given. */
@@ -449,6 +450,13 @@ class Engine {
     int device() const noexcept { return device_; }
 
   private:
+    /** How many clauses have the id `from` or a later one. */
+    std::size_t clauses_from(std::int64_t from) const {
+        std::int32_t n = 0;
+        check(gpap_engine_clauses_from(h_, from, nullptr, nullptr, &n),
+              "gpap_engine_clauses_from");
+        return static_cast<std::size_t>(n);
+    }
     /** Memory safety: the ABI reads K*L int32s unchecked, and an out-of-range literal index
      *  writes into a later row's bitmap, undetectably. */
     void require_matrix(const std::vector<std::int32_t> &decisions, std::int32_t L,

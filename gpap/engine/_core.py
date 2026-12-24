@@ -337,6 +337,7 @@ def _declare(lib: ctypes.CDLL, path) -> None:
         ("gpap_engine_add_clauses", [c_void_p, _I32P, _I32P, c_int32], c_int),
         ("gpap_engine_clause_ids", [c_void_p, _I64P, _I64P], c_int),
         ("gpap_engine_clause_marks", [c_void_p, _I32P], c_int),
+        ("gpap_engine_clauses_from", [c_void_p, c_int64, _I64P, _I32P, _I32P], c_int),
         ("gpap_engine_update_clauses", [c_void_p, _I64P, c_int32, _I32P, _I32P, c_int32], c_int),
         ("gpap_resident_warps", [c_int], c_int32),
         ("gpap_dispatch_wave", [c_int32, c_int32, c_int], c_int32),
@@ -800,21 +801,28 @@ class Engine:
                                                 _p(flat, c_int32), _p(lens, c_int32), lens.size),
               "update clauses")
 
-    def clause_ids(self) -> np.ndarray:
+    def _clauses_from(self, start: int, ids=None, marks=None) -> int:
+        n = c_int32(0)
+        check(load().gpap_engine_clauses_from(self._h, int(start), ids, marks, byref(n)),
+              "clauses from an id")
+        return int(n.value)
+
+    def clause_ids(self, start: int = 0) -> np.ndarray:
         """The ids of this engine's clauses, ascending: the column order of sat_rows and of
         check_sets' sat counts. An id never changes and is never given again; until a clause is
-        removed it is the clause's position."""
-        out = np.empty(self.num_clauses, dtype=np.int64)
-        check(load().gpap_engine_clause_ids(self._h, _p(out, c_int64), None), "clause ids")
+        removed it is the clause's position. With `start`, the ids from that one on, at the cost
+        of those alone."""
+        out = np.empty(self._clauses_from(start), dtype=np.int64)
+        self._clauses_from(start, ids=_p(out, c_int64))
         return out
 
-    def clause_marks(self) -> np.ndarray:
+    def clause_marks(self, start: int = 0) -> np.ndarray:
         """The mark of each of this engine's clauses, int32 in the order of `clause_ids`: the
         `mark` of the last vivify call that used the clause, or the one it replaced (`replace`), 0
         when none has since it was added, MARK_NONE for a clause of one or two literals, which
-        carries none."""
-        out = np.empty(self.num_clauses, dtype=np.int32)
-        check(load().gpap_engine_clause_marks(self._h, _p(out, c_int32)), "clause marks")
+        carries none. `start` as in `clause_ids`."""
+        out = np.empty(self._clauses_from(start), dtype=np.int32)
+        self._clauses_from(start, marks=_p(out, c_int32))
         return out
 
     @property

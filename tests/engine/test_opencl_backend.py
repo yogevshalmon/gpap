@@ -630,7 +630,7 @@ def test_the_kernel_list_names_the_program_that_defines_each_kernel():
     start = rules.index("kSpecs[] = {")
     rows = {m.group(1): (m.group(2), m.group(4) or "W32")
             for m in re.finditer(_SPEC_ROW, rules[start:rules.index("};", start)])}
-    assert len(rows) == 60, sorted(rows)
+    assert len(rows) == 63, sorted(rows)
     wide = _bcp_cl(tags=("p64",))
     # the kernels bcp.cl defines only where its word has an atomic (GPAP_WAVE_WORD)
     atomic = set()
@@ -649,7 +649,8 @@ def test_the_kernel_list_names_the_program_that_defines_each_kernel():
     # and the kernels that read no word are compiled into the int32 program alone
     src = open(os.path.join(REPO_ROOT, "cpp", "kernels", "bcp.cl")).read()
     for fn in ("gpap_bcast_rows", "gpap_fill_i8", "gpap_complete_mask", "gpap_var_bits",
-               "gpap_unpack_rows", "gpap_sum_i8_to", "gpap_sum_i32_acc", "gpap_clock"):
+               "gpap_unpack_rows", "gpap_sum_i8_to", "gpap_sum_i32_acc", "gpap_occ_runs",
+               "gpap_occ_shift", "gpap_splice", "gpap_clock"):
         before = src[:src.index(f"void {fn}(")]
         opened = [m.group(0) for m in re.finditer(r"^#(?:ifndef GPAP_WORD64|if defined\("
                                                   r"GPAP_HAS_CLOCK\) && !defined\(GPAP_WORD64\)|"
@@ -744,7 +745,8 @@ def test_the_plugs_row_marks_match_bcp_cls_row_parameters():
         # rows per piece from that slot, and gather every row argument it declares.
         assert {n: slot_of.get(n) for n in names} == {n: j for j, n in enumerate(names)}, key
     unmarked = {"fill_i8", "sum_i8_to", "sum_i32_acc",     # flags and sums: no row state,
-                "clock"}                                   #   nor in a stamp of the clock
+                "occ_runs", "occ_shift", "splice",         #   nor in the formula's arrays
+                "clock"}                                   #   or a stamp of the clock
     for key, want in marks.items():
         assert bool(want) == (key not in unmarked), key
 

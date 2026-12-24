@@ -119,6 +119,8 @@ set(GPAP_SOURCES
   src/runtime.cpp
   src/formula.cpp
   src/formula_state.cpp
+  src/host_clauses.cpp
+  src/splice.cpp
   src/engine.cpp
   src/readout.cpp
   src/calibrate.cpp

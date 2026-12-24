@@ -14,6 +14,7 @@
 
 #include "gpap/gpap.h"
 #include "gpu_driver.hpp"
+#include "host_clauses.hpp"
 #include "memory.hpp"
 #include "queue_blocks.hpp"
 
@@ -520,7 +521,8 @@ struct Device {
 };
 
 /* What a formula puts on the device, and its host side: the occurrence lists, the baseline
- * after the unit flush, the soundness pairs and the readout maps. Counted (std::shared_ptr), and
+ * after the unit flush, the soundness pairs and the record of its clauses. Counted
+ * (std::shared_ptr), and its device side is
  * NEVER WRITTEN ONCE AN ENGINE RUNS ON IT, except its baseline by gpap_assume_units,
  * gpap_engine_recache_flush and a fixpoint's fold (QueuedCall::fold), and its clauses' marks,
  * which no propagation reads, by a vivify call that marks; each touches only the
@@ -541,9 +543,6 @@ struct FormulaState {
     int32_t num_long = 0;              /* packed-word (state) clauses; num_clauses stays TOTAL,
                                           n_pairs = soundness pairs (binaries + units as (u,u)) */
     int32_t n_pairs = 0;
-    int32_t num_bin = 0;               /* pair indices below this are binary clauses */
-    int64_t total_lits = 0;
-    int32_t max_clause_len = 0;
     int has_empty_clause = 0;
     int flush_conflict = 0;
     int flush_ready = 0;      /* the post-units cache is built (not packed_flushed.ptr) */
@@ -558,28 +557,11 @@ struct FormulaState {
      * through a change of the formula. */
     FormulaBuf clause_marks;
 
-    /* Host side of the original-order readout synthesis (the engine drops the formula). */
-    std::vector<int32_t> sat_src_host, pair_host;
-    /* Each clause's id (gpap_engine_clause_ids), ascending, beside the host copy: kept only once
-     * a clause was removed. Until then a clause's id is its position, and next_clause_id, the id
-     * the next clause takes, equals num_clauses; ids are never given twice, so once they differ
-     * they differ for good. Test that, not whether the list is empty: an engine can lose every
-     * clause. */
-    std::vector<int64_t> clause_ids;
-    int64_t next_clause_id = 0;
-    bool ids_are_positions() const { return next_clause_id == num_clauses; }
-    int64_t clause_id(int32_t c) const {
-        return ids_are_positions() ? c : clause_ids[(size_t)c];
-    }
-    int32_t clause_at(int64_t id) const;      /* its position, or -1: never given, or removed */
-    /* Whether the `n` literals (DIMACS) are clause c's, each once, in any order: read off the
-     * host copy's occurrence lists, so its cost is the clause's and not the formula's. */
-    bool clause_is(int32_t c, const int32_t *lits, int64_t n) const;
-    /* The formula as built (no packed initial words), kept for a change of its clauses, which
-     * rebuilds it from those that stay and the new ones instead of downloading the lists, and read
-     * by gpap_probe_fixpoint's chase, which builds its clause table from these occurrence lists:
-     * keeping only the clauses here (issue 83) must keep what the chase reads. */
-    std::unique_ptr<gpap_formula> host;
+    /* The clauses, on the host. A change hands the record from the old state to the new one, last
+     * of all, so there it is NULL until then. */
+    std::unique_ptr<HostClauses> clauses;
+    /* The lists as they are now, read back for the fixpoint's chase (formula_host_lists). */
+    std::unique_ptr<const gpap_formula> lists_read;
 
     FormulaState() = default;
     FormulaState(const FormulaState &) = delete;
@@ -594,55 +576,78 @@ inline std::string rebase_key(const FormulaState &F) { return "rebase." + F.tag(
 
 /* Upload `f` as a new FormulaState on `dev`, its packed words in the split `shift` (f->shift,
  * or a pin, which must fit f), counted on its own holder under the device's account. In this
- * order: the occurrence CSR, the packed initial words when `with_init`, the soundness pairs; and
- * the host maps. The baseline is not built: the caller flushes (build_flush_cache) or carries
- * one over (formula_change_upload). */
+ * order: the occurrence CSR, the packed initial words when `with_init`, the soundness pairs.
+ * The baseline is not built: the caller flushes (build_flush_cache) or carries one over
+ * (formula_change_build). Nor is the host's record (FormulaState::clauses). */
 gpap_status formula_state_upload(const std::shared_ptr<Device> &dev, const gpap_formula *f,
                                  int32_t shift, bool with_init,
                                  std::shared_ptr<FormulaState> *out);
 
-/* Keep a host copy of `f` in F->host, without its packed initial words: the C ABI lets a caller
- * free the formula after gpap_engine_create, and a change rebuilds from the copy. GPAP_ERR_MEMORY
- * when the host has no room. */
-gpap_status formula_state_keep_host(FormulaState &F, const gpap_formula *f);
-
-/* A formula that lost clauses, took some, or both, for gpap_engine_add_clauses and
- * gpap_engine_update_clauses: planned on the host against the old state, then uploaded beside it.
- * The old state is read, never written. */
+/* A change of an engine's clauses (some go, some come, or both) for gpap_engine_add_clauses,
+ * gpap_engine_update_clauses and gpap_vivify's `replace`: checked and worked out on the host
+ * against the old state (formula_change_plan), then built beside it (formula_change_build). The
+ * old state is read, never written. */
 struct FormulaChange {
-    std::unique_ptr<gpap_formula> built;  /* the old clauses that stay, then the new: a rebuild's
-                                             formula */
-    std::vector<int64_t> clause_ids;      /* FormulaState's, for `built` */
-    int64_t next_clause_id = 0;
-    /* The new baseline: the old one without the removed long clauses' words, with the new ones'
-     * words computed against its assignment (count and sum of the literals it has not falsified,
-     * as the kernels keep them), and its bitmap unchanged. */
+    /* The clauses to remove, by position, ascending, and their places, by kind (HostClauses). */
+    std::vector<int32_t> gone, gone_long, gone_bin, gone_unit;
+    /* The new clauses, empty ones left out: their lengths and their literals (indices), each
+     * clause its distinct ones in the order given. */
+    std::vector<int32_t> lens, lits;
+    bool has_empty_clause = false;     /* one of the new ones was empty */
+    int32_t new_long = 0;              /* how many of the new ones carry a word */
+    /* What the new clauses are under the old baseline, which stays a fixpoint of the clauses that
+     * stay, so that removing one needs no propagation: their packed words (count and sum of the
+     * literals it has not falsified, as the kernels keep them), the literals they force, and
+     * whether one is false. */
     std::vector<int32_t> words;
-    std::vector<int32_t> bits;
-    std::vector<int32_t> marks;    /* FormulaState::clause_marks for `built`, empty without any */
-    std::vector<int32_t> forced;   /* literals a new clause forces under the old baseline */
-    bool conflict = false;         /* a new clause is false under it, or empty */
-    std::shared_ptr<FormulaState> state;   /* set by formula_change_upload */
+    std::vector<int32_t> forced;
+    bool conflict = false;
+    /* Where the new clauses stand for old ones: the place of the one whose mark each new long
+     * clause takes. Empty: a new clause has no mark (0). */
+    std::vector<int32_t> mark_of;
+    std::shared_ptr<FormulaState> state;   /* set by formula_change_build */
 };
-/* Check the ids to remove and the new clauses, and plan the changed formula; writes nothing on
- * the device. `what` names the entry point in a refusal. The clauses go through the builder alone
- * first, so each is taken as the formula's own clauses were (its distinct literals, an empty one
- * flagged). GPAP_ERR_ARG for an id no clause has or one listed twice, and for a bad literal or
- * length; GPAP_ERR_ENVELOPE for a clause longer than the state's packed word counts. With
- * `in_place` new clause i stands for the clause remove[i] (as many of each, none empty) and takes
- * its mark; without, a new clause's mark is 0. */
+/* Check the ids to remove and the new clauses, and work out the change; writes nothing on the
+ * device, and on the host only takes room (HostClauses::make_room). `what` names the entry point
+ * in a refusal. Each new clause is taken as the builder takes one: the set of its literals, an
+ * empty one flagged. GPAP_ERR_ARG for an id no clause has or one listed twice, and for a bad
+ * literal or length; GPAP_ERR_ENVELOPE for a clause longer than the state's packed word counts.
+ * With `in_place` new clause i stands for the clause remove[i] (as many of each, none empty) and
+ * takes its mark; without, a new clause's mark is 0. */
 gpap_status formula_change_plan(const FormulaState &old, const char *what, const int64_t *remove,
                                 int32_t n_remove, const int32_t *flat_lits,
                                 const int32_t *clause_lens, int32_t n_add, bool in_place,
                                 FormulaChange *g);
-/* Upload the planned formula as a new state on old's device, its baseline the planned one. On
- * failure nothing of it is left. The caller makes the device current. */
-gpap_status formula_change_upload(const FormulaState &old, FormulaChange *g);
 
-/* Check the `n` ids a caller named, and mark their clauses in `gone` (num_clauses,): an id no
- * clause has is refused, and so is one listed twice. */
-gpap_status formula_mark_ids(const FormulaState &F, const char *what, const int64_t *ids,
-                             int64_t n, std::vector<char> *gone);
+/* How a changed formula's device arrays are made ($GPAP_SPLICE, read when an engine is created).
+ * Both ways give the same arrays, item for item. */
+enum class Splice {
+    ON,       /* the device makes them from the old ones and the change (formula_change_splice),
+                 and where it cannot (a plug without the kernels, no room for the change's own
+                 upload), the host does */
+    OFF,      /* 0: the host builds the formula again and uploads it (formula_change_rebuild) */
+    CHECK     /* check: both, and the call fails where an array differs. For tests. */
+};
+/* Build the planned formula as a new state on old's device, its baseline and marks included; a
+ * transient is counted on `mem`, the engine's holder. On failure nothing of it is left. The
+ * caller makes the device current. */
+gpap_status formula_change_build(const FormulaState &old, Splice how, MemHolder &mem,
+                                 FormulaChange *g);
+/* The two ways, for formula_change_build. splice.cpp has the first. */
+bool can_splice(const Gpu &gpu);
+gpap_status formula_change_splice(const FormulaState &old, MemHolder &mem, FormulaChange *g);
+gpap_status formula_change_rebuild(const FormulaState &old, FormulaChange *g);
+/* A state for the changed formula on old's device: its counts and flags set, no buffer yet. */
+std::shared_ptr<FormulaState> formula_changed_state(const FormulaState &old,
+                                                    const FormulaChange &g);
+
+/* Find the clauses with the `n` ids a caller named: their positions, in the caller's order. An id
+ * no clause has is refused, and so is one listed twice. */
+gpap_status formula_find_ids(const FormulaState &F, const char *what, const int64_t *ids,
+                             int64_t n, std::vector<int32_t> *at);
+/* The occurrence lists on the host (num_vars, num_long and the lists of a gpap_formula, nothing
+ * else): the ones the engine was created on, or read back from the device once they changed. */
+gpap_status formula_host_lists(FormulaState &F, const gpap_formula **out);
 /* Device bytes formula_marks_ready will take: 0 once the marks exist. */
 int64_t formula_marks_bytes(const FormulaState &F);
 /* The marks, all 0 where no call has marked yet. A queued call counts formula_marks_bytes in its
@@ -695,6 +700,7 @@ struct gpap_engine {
     /* The fixpoint's probes: $GPAP_MARKS=0 runs them as plain queued jobs, $GPAP_PACK=0 starts
      * every probe from the baseline. Either changes the time and no result: levers for A/Bs. */
     int marks_enabled = 1, pack_enabled = 1;
+    gpap::Splice splice = gpap::Splice::ON;      /* how a change of the clauses is built */
     /* Set while a QueuedCall holds the rows (begin to its end): reset, apply, trajectory,
      * recache_flush, set_mode and another queued call are refused until it is cleared. */
     int queued_call = 0;

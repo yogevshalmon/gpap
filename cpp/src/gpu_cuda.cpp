@@ -99,7 +99,8 @@ const struct {
     const char *key;
     int b0, b1;
 } kBlocks[] = {
-    {"bcast_rows", 1, 1024}, {"fill_i8", 1024, 1}, {"var_bits", 1, 256}, {"unpack_rows", 1, 1024}};
+    {"bcast_rows", 1, 1024}, {"fill_i8", 1024, 1}, {"var_bits", 1, 256}, {"unpack_rows", 1, 1024},
+    {"occ_runs", 128, 1}, {"occ_shift", 1, 1024}, {"splice", 1, 1024}};
 
 struct Kernel {
     CUfunction fn = nullptr;
