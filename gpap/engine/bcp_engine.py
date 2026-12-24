@@ -209,7 +209,7 @@ class BCPEngine:
 
     def update_clauses(self, remove=(), add=()) -> None:
         """Remove the engine's clauses whose ids are in `remove` and add the DIMACS clauses `add`,
-        in one step and one upload (`gpap_engine_update_clauses`, which says what a removal means
+        in one step (`gpap_engine_update_clauses`, which says what a removal means
         for a sampler). The engine then answers as one built on the clauses it now has, every
         literal its baseline had fixed still assumed; the rows go."""
         self._core.update_clauses(remove, add)

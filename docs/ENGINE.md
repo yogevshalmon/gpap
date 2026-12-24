@@ -100,18 +100,24 @@ use is never written, except its clauses' marks (below), which no propagation re
 baseline, which `gpap_assume_units`, `gpap_engine_recache_flush` and the fixpoint's folds move for
 the one engine that owns it.
 `gpap_engine_add_clauses` and `gpap_engine_update_clauses`, which also removes clauses, build
-the changed formula beside it from the engine's host copy, carry the baseline over (the new
-clauses' words read off its assignment, and what they force propagated on row 0), and swap it
-in. The engine then answers as one built on the clauses it now has would, every literal its
-baseline had fixed still assumed. Its rows go, since a row has a word per long clause, and a
-sampler made on it before refuses to run. Each call costs one upload of the formula, so it takes
-clauses in batches: mining adds a width's clauses to its one probe engine (GitHub issue 65).
+the changed formula beside it, carry the baseline over (the new clauses' words read off its
+assignment, and what they force propagated on row 0), and swap it in. The engine then answers as
+one built on the clauses it now has would, every literal its baseline had fixed still assumed. Its
+rows go, since a row has a word per long clause, and a sampler made on it before refuses to run.
+
+**What a change costs.** The device makes the new arrays from the old ones: they differ by a few
+entries out, a few in, and the long clauses' numbers closed up, so the host uploads those alone
+and three support kernels copy the rest (`cpp/src/splice.cpp`). They come out as the builder
+would make them, item for item. On the host a change touches the clauses from the first removed
+one on (`cpp/src/host_clauses.hpp`), after the device has succeeded. What is left to pay is the
+next call's rows, so clauses still go in batches: mining adds a width's clauses to its one probe
+engine (GitHub issues 65 and 131).
 
 **Clause ids.** A clause is removed by its id, which never changes and is never given again: its
 position in the formula the engine was built from, or the next number when it was added. On the
 device the clauses that stay close up, so a row is as wide as the long clauses there are now;
 `gpap_engine_clause_ids` lists the ids in that order, the column order of every per-clause
-readout. The ids live on the host, and only once a clause was removed (GitHub issue 131).
+readout, and `gpap_engine_clauses_from` those from an id on, with their marks.
 
 **Vivifying the engine's own clauses.** Two options of `gpap_vivify`, both off by default:
 - `replace` names the clause each vivified one is, and the call ends with one update that puts
@@ -140,8 +146,8 @@ reached:
   negations of the free literals of every long clause that lost a literal; once ring 0 finds
   nothing, a walk back from it along binary implications. A chain of failed literals, each
   failing only once the last is folded, is followed inside one pass instead of a round per link.
-  The clause table this needs is built on the host from the engine's host copy, at the first
-  fold: the device holds no clause-to-literal table.
+  The clause table this needs is built on the host at the first fold, from the occurrence lists
+  (read back once the clauses have changed): the device holds no clause-to-literal table.
 - **Fixed counts.** Blocks are counts, never the rows, the batch or a time, and folds happen
   only between blocks, so the failed literals and their order are a function of the formula,
   unless a budget cuts the call. A block runs in one launch, or, on a device whose long kernels
@@ -464,6 +470,7 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 | `GPAP_QUEUE_SLICE=<seconds>` | how long a queued launch runs on a watchdog device before it stops and the next one resumes it (§6b); 0 runs one set a launch. A finite number, at least 0; anything else refuses the call | `kQueueWatchdogSliceS` (`cpp/src/queue_blocks.hpp`) |
 | `GPAP_MARKS=0` | run the fixpoint's probes as plain queued jobs: no marks, no kept states (§3). Same results | on |
 | `GPAP_PACK=0` | start every probe of the fixpoint from the baseline: marks, no kept states (§3). Same results | on |
+| `GPAP_SPLICE=0` | rebuild a changed formula on the host and upload it whole (§3). Same results; `check` does both and fails the call where an array differs | on |
 | `vscan = -1` in `gpap_engine_options` | disable the warp-wide decision scan | on in WAVE |
 | `GPAP_LIB=/path/libgpap.so` | which library the Python face loads | `$GPAP_BUILD_DIR`, `build/`, `cpp/build/`, then the installed copy |
 | `GPAP_MEM_LIMIT=<size>` | the most device memory GPAP's engines hold: `8G`, `512M`, `75%`, `none` (§7). A malformed value is an error, never "no limit" | unset (no limit) |

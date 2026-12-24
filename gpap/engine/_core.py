@@ -779,9 +779,8 @@ class Engine:
         answers as an engine built on its clauses plus these would, every unit assumed since
         still assumed. Each clause counts as the formula's own do (a unit is a clause); old
         clauses keep their ids and the new ones follow. The rows go (K is 1 after), and a
-        Sampler made on this engine before refuses to run. One upload of the new formula per
-        call, so pass clauses in batches. `self._f` stays the formula the engine was built
-        from."""
+        Sampler made on this engine before refuses to run. Pass clauses in batches (gpap.h says
+        what a call costs). `self._f` stays the formula the engine was built from."""
         clauses = [list(c) for c in clauses]
         if not clauses:
             return
@@ -791,7 +790,7 @@ class Engine:
 
     def update_clauses(self, remove=(), add=()) -> None:
         """Remove the clauses whose ids are in `remove` and add the DIMACS clauses `add`, in one
-        step and one upload; either may be empty. The engine then answers as one built on the
+        step; either may be empty. The engine then answers as one built on the
         clauses that stay and the new ones would, every literal its baseline had fixed still
         assumed. gpap.h (gpap_engine_update_clauses) says what a removal means for a sampler;
         the rest is as for add_clauses."""

@@ -85,7 +85,7 @@ class Clock {
     std::chrono::steady_clock::time_point t0_ = std::chrono::steady_clock::now();
 };
 
-/* The literals a fold can have made fail, from the host copy of the formula (its occurrence
+/* The literals a fold can have made fail, from the formula's lists on the host (its occurrence
  * lists: occ[l] holds the clauses with ~l, binaries first with the other literal as payload). A
  * literal x can fail from the new root and not from the old one only if its propagation reaches
  * a clause the fold changed, so the first candidates are the negations of the free literals of

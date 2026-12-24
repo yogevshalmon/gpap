@@ -166,7 +166,7 @@ choose. `VivifyOptions::replace` puts the shortened clauses in place of the engi
 `prober.add_clauses(found)` adds clauses a sweep proved to the formula in place, instead of
 building a new engine, and `prober.update_clauses(ids, found)` also removes some, by the ids that
 `engine.clause_ids()` lists: later sweeps see what a Prober built on the changed formula would,
-with every literal fixed before still assumed. Each call uploads the formula once, so change
+with every literal fixed before still assumed. The rows go with each call, so change
 clauses in batches;
 [`examples/probe.cpp`](examples/probe.cpp) adds them when given `add`.
 

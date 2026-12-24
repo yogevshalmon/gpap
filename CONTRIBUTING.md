@@ -119,7 +119,10 @@ The engine:
   that goes round `DevBuf` is invisible to the memory limit.
 - A formula in use is never written: a change of its clauses (`change_formula`,
   `cpp/src/engine.cpp`) builds a new `FormulaState` beside it and swaps it in, so a failed one
-  leaves the old whole. A clause's position moves when others are removed; its id never does.
+  leaves the old whole; the host's record of the clauses (`HostClauses`) changes last, at the
+  commit. The device makes the new arrays from the old (`cpp/src/splice.cpp`) and they equal the
+  builder's item for item: a change of an order in `formula.cpp` lands there too
+  (`GPAP_SPLICE=check`, `tests/engine/test_splice.py`). A clause's position moves when others are removed; its id never does.
   Only `gpap_assume_units`, `gpap_engine_recache_flush` and the fixpoint's fold
   (`QueuedCall::fold`) write a baseline, the engine's own, and only a vivify call that marks
   writes the clauses' marks, which no propagation reads.
