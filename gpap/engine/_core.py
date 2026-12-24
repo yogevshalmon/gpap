@@ -976,7 +976,8 @@ class Engine:
         `seconds` > 0 is a budget, after which the clauses not walked keep every literal.
         `mark` > 0 is put on the clauses the call uses (`clause_marks`), and `replace`, one id a
         clause (`clause_ids`) or -1, has each named clause that lost a literal replaced in the
-        engine's formula by what is left of it; empty, the call only reports."""
+        engine's formula by what is left of it; empty, the call only reports. Where that update
+        fails this raises, and the results go with it."""
         lits = np.ascontiguousarray(lits, dtype=np.int32).reshape(-1)
         off = np.ascontiguousarray(offsets, dtype=np.int64).reshape(-1)
         n = int(off.size) - 1

@@ -255,9 +255,9 @@ times include adding the clauses. Data: `$GPAP_RESULTS/viv_rounds_20261222/`.
   and 83% of the tests keep their literal (medians).
 - **Kissat's own vivification** (4.0.4, one call with no effort limit, on the same clauses and
   formula, one AMD core) takes 0.84 and 1.07 times the A100's time (OpenCL) at the two volumes
-  and finds 60% and 49% as many new clauses (means over runs). CaDiCaL 3.0.1's, on the Intel
-  core, takes 1.6 times Kissat's time there. "New": a shortened clause that was neither shared
-  nor found before.
+  and finds 77% and 52% as many new clauses in all (60% and 49% as means over runs). CaDiCaL
+  3.0.1's, on the Intel core, takes 1.6 times Kissat's time there. "New": a shortened clause that
+  was neither shared nor found before.
 - **What the formula holds** (CUDA, against keeping every shared clause):
 
 | the formula takes | speed | new clauses |
@@ -265,6 +265,8 @@ times include adding the clauses. Data: `$GPAP_RESULTS/viv_rounds_20261222/`.
 | shared clauses of at most 4 literals | 2.8x (1.8x, 4.2x at the two volumes) | 96% |
 | each clause as shortened instead of as shared, in the next batch | 1.4x | 97% |
 | the same, right after each call, results of at most 4 literals | 2.3x (1.5x, 3.6x) | 102% |
+
+The last two rows cover 93 runs: five, on three formulas of over 600,000 clauses, have no result.
 
 - **Count new clauses, not removed literals.** With each round's clauses in the formula before
   their own call, the walk removes 1.8 times the literals and finds 3% to 8% fewer new clauses
@@ -301,6 +303,9 @@ reading the marks. Data: `$GPAP_RESULTS/viv_rounds_20261222/api/`.
   17,000 clauses, 0.9x to 2.8x from 76,000 to 600,000, 0.7x and 1.0x at 1.2 million. An update
   uploads the whole formula: 3 to 10 ms on the small ones, 100 ms on the largest. Update less
   often there.
+- **Not all of it is the dropping.** The control's formula grows every 10 s and this one changes
+  after every call, so it is also fresher. That may be why the walk removes 1.29 times
+  [1.22, 1.37] the literals a clause; it is not measured apart.
 - **One combined update beats `replace` for a caller that also drops clauses.** `replace` needs
   each clause in the formula before its call, where some results become copies of clauses already
   there (§10), and dropping others takes a second upload. It is for a caller whose clauses are in
