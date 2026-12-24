@@ -2176,4 +2176,115 @@ __kernel void gpap_sum_i32_acc(__global const long *prm, __global const int *src
         acc[0] += total;
     }
 }
+
+/* A change of the clauses (helpers.py, "a change of the clauses", which says what a RUN is).
+ * A work item covers prm[2] neighbouring items and finds where they start by halving, then
+ * walks: the run, or the changed list, of the next item is the same one or a later one. */
+
+/* helpers.py::_below — lo + how many of a[lo..hi-1], which never decrease, are below x. */
+int gpap_below(__global const int *a, int lo, int hi, const long x)
+{
+    while (lo < hi) {
+        const int c = lo + (hi - lo) / 2;
+        if ((long)a[c] < x) lo = c + 1;
+        else hi = c;
+    }
+    return lo;
+}
+
+/* helpers.py::occ_runs — where each run of the new occurrence lists starts. Extent: (n_runs).
+ * Scalars: n_runs, at. */
+__kernel void gpap_occ_runs(__global const long *prm, __global const int *occ_off,
+                            __global const int *occ_mid, __global const int *occ_cls,
+                            __global const int *delta, __global int *runs)
+{
+    const long j = (long)get_global_id(0);
+    if (j >= prm[GPAP_PRM_N0]) return;
+    const long n = prm[GPAP_PRM_ARG + 0];
+    __global const int *q = delta + prm[GPAP_PRM_ARG + 1] + 5 * j;
+    const int what = q[0];
+    int p = 0;
+    if (what > 0) {
+        const int lit = q[1];
+        const int key = q[2];
+        const int mid = occ_mid[lit];
+        const int end = occ_off[lit + 1];
+        if (what == 1) p = mid;
+        else if (what == 2) p = end;
+        else if (what == 3) p = mid - 1 - key;
+        else {
+            p = gpap_below(occ_cls, mid, end, key);
+            if (p >= end || occ_cls[p] != key) atomic_or((volatile __global int *)runs + 2 * n, 1);
+        }
+    }
+    const int source = q[4];
+    runs[j] = p + q[3];
+    runs[n + j] = source >= 0 ? source : p + (what >= 3);
+}
+
+/* helpers.py::occ_shift — the new lists' bounds. Extent: (1, 2N + 1). Scalars: two_n, n_lists,
+ * at. */
+__kernel void gpap_occ_shift(__global const long *prm, __global const int *occ_off,
+                             __global const int *occ_mid, __global int *new_off,
+                             __global int *new_mid, __global const int *delta)
+{
+    GPAP_GRID_ITEM(prm, none, l0)
+    const long n_l = prm[GPAP_PRM_N1];
+    if (none >= prm[GPAP_PRM_N0]) return;
+    const long l1 = l0 + prm[GPAP_PRM_CHUNK] < n_l ? l0 + prm[GPAP_PRM_CHUNK] : n_l;
+    const long two_n = prm[GPAP_PRM_ARG + 0];
+    const int n_lists = (int)prm[GPAP_PRM_ARG + 1];
+    __global const int *lists = delta + prm[GPAP_PRM_ARG + 2];
+    __global const int *shift = lists + n_lists;
+    __global const int *own = shift + n_lists + 1;
+    int r = gpap_below(lists, 0, n_lists, l0);           /* changed lists before l */
+    for (long l = l0; l < l1; ++l) {
+        const int s = shift[r];
+        new_off[l] = occ_off[l] + s;
+        const int here = r < n_lists && (long)lists[r] == l;
+        if (l < two_n) new_mid[l] = occ_mid[l] + s + (here ? own[r] : 0);
+        r += here;
+    }
+}
+
+/* helpers.py::splice — an array with some items out and some in. Extent: (1, the int32 of the
+ * new array). Scalars: n_new, n_old, n_runs, runs_at, add_at, gone_at, n_gone, wide. */
+__kernel void gpap_splice(__global const long *prm, __global int *dst, __global const int *old,
+                          __global const int *delta, __global const int *runs)
+{
+    GPAP_GRID_ITEM(prm, none, i0)
+    const long n_ints = prm[GPAP_PRM_N1];
+    if (none >= prm[GPAP_PRM_N0]) return;
+    const long i1 = i0 + prm[GPAP_PRM_CHUNK] < n_ints ? i0 + prm[GPAP_PRM_CHUNK] : n_ints;
+    const long n_old = prm[GPAP_PRM_ARG + 1];
+    const int n_runs = (int)prm[GPAP_PRM_ARG + 2];
+    __global const int *start = runs + prm[GPAP_PRM_ARG + 3];
+    __global const int *source = start + n_runs;
+    __global const int *add = delta + prm[GPAP_PRM_ARG + 4];
+    __global const int *gone = delta + prm[GPAP_PRM_ARG + 5];
+    const int n_gone = (int)prm[GPAP_PRM_ARG + 6];
+    const int wide = (int)prm[GPAP_PRM_ARG + 7];
+    const int first_gone = n_gone > 0 ? gone[0] : INT_MAX;
+    int r = gpap_below(start, 0, n_runs, (i0 >> wide) + 1) - 1;    /* the item's run */
+    long shift = (long)source[r] - start[r];
+    long next = r + 1 < n_runs ? (long)start[r + 1] : LONG_MAX;
+    for (long i = i0; i < i1; ++i) {
+        const long x = i >> wide;
+        while (next <= x) {
+            ++r;
+            shift = (long)source[r] - start[r];
+            next = r + 1 < n_runs ? (long)start[r + 1] : LONG_MAX;
+        }
+        const long f = x + shift;
+        const long part = i & ((1L << wide) - 1);
+        int v;
+        if (f < n_old) {
+            v = old[(f << wide) + part];
+            if (v > first_gone) v -= gpap_below(gone, 0, n_gone, v);
+        } else {
+            v = add[((f - n_old) << wide) + part];
+        }
+        dst[i] = v;
+    }
+}
 #endif /* GPAP_WORD64 */

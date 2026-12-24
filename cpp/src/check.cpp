@@ -300,12 +300,13 @@ gpap_status check_named(const gpap_engine *e, const int32_t *lits, const int64_t
     std::vector<int64_t> ids;
     for (int64_t i = 0; i < n; ++i)
         if (named[i] != -1) ids.push_back(named[i]);
-    std::vector<char> seen;
-    GPAP_TRY(gpap::formula_mark_ids(*e->fs, "gpap_vivify", ids.data(),
-                                    static_cast<int64_t>(ids.size()), &seen));
+    std::vector<int32_t> at;
+    GPAP_TRY(gpap::formula_find_ids(*e->fs, "gpap_vivify", ids.data(),
+                                    static_cast<int64_t>(ids.size()), &at));
+    size_t k = 0;
     for (int64_t i = 0; i < n; ++i)
-        if (named[i] != -1 && !e->fs->clause_is(e->fs->clause_at(named[i]), lits + offsets[i],
-                                                offsets[i + 1] - offsets[i])) {
+        if (named[i] != -1 && !e->fs->clauses->is(at[k++], lits + offsets[i],
+                                                  offsets[i + 1] - offsets[i], e->fs->num_vars)) {
             set_error("gpap_vivify: clause %lld of the call is not the clause with the id %lld: "
                       "`replace` takes the literals of the clause it names, each once",
                       static_cast<long long>(i), static_cast<long long>(named[i]));

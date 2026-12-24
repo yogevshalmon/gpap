@@ -188,23 +188,24 @@ class BCPEngine:
         return self._core.vivify(lits, offsets, window=window, prefix=prefix, seconds=seconds,
                                  mark=mark, replace=replace)
 
-    def clause_ids(self) -> np.ndarray:
+    def clause_ids(self, start: int = 0) -> np.ndarray:
         """The ids of the engine's clauses, ascending, which is their order in every per-clause
         readout. A clause of the formula the engine was built from has its position there, each
-        added one the next id, and an id never changes and is never given again."""
-        return self._core.clause_ids()
+        added one the next id, and an id never changes and is never given again. With `start`, the
+        ids from that one on: reading the clauses a caller added costs what those are."""
+        return self._core.clause_ids(start)
 
     @property
     def next_clause_id(self) -> int:
         """The id the next added clause will take; those after it follow in the order given."""
         return self._core.next_clause_id
 
-    def clause_marks(self) -> np.ndarray:
+    def clause_marks(self, start: int = 0) -> np.ndarray:
         """The mark of each clause, int32 in the order of `clause_ids`: the `mark` of the last
         `vivify` call that used it, or the clause it replaced (`replace`), 0 when none has since it
         was added, and MARK_NONE, the largest number, for a clause of one or two literals, which
-        carries none."""
-        return self._core.clause_marks()
+        carries none. With `start`, the marks of the clauses from that id on."""
+        return self._core.clause_marks(start)
 
     def update_clauses(self, remove=(), add=()) -> None:
         """Remove the engine's clauses whose ids are in `remove` and add the DIMACS clauses `add`,

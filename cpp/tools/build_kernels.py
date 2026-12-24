@@ -121,6 +121,10 @@ def kernel_specs():
          [_PTR_I32, _PTR_I32, _PTR_I8, "i32", "i32", 1024], 4),
         ("sum_i8_to", "helpers", "sum_i8_to", [_PTR_I8, "i32", _PTR_I32, 1024], 1),
         ("sum_i32_acc", "helpers", "sum_i32_acc", [_PTR_I32, "i32", _PTR_I64, 1024], 1),
+        # a change of the clauses (cpp/src/splice.cpp)
+        ("occ_runs", "helpers", "occ_runs", [_PTR_I32] * 5 + ["i32"] * 2 + [128], 4),
+        ("occ_shift", "helpers", "occ_shift", [_PTR_I32] * 5 + ["i32"] * 3 + [1024], 4),
+        ("splice", "helpers", "splice", [_PTR_I32] * 4 + ["i32"] * 8 + [1024], 4),
     ]
     for tag, pst in WORDS:
         # sound_rows(st, ab, rows, M, NW, pairs, n_pairs, bad, SHIFT, BLOCK)

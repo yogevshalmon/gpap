@@ -440,6 +440,15 @@ gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offs
  *  takes 4 bytes a clause of 3 or more literals on the device, which the engine keeps. */
 gpap_status gpap_engine_clause_marks(gpap_engine *e, int32_t *marks_out);
 
+/** The clauses whose ids are `from` or later, which are the last ones: `n_out` gets how many, and
+ *  `ids_out` and `marks_out` their ids and marks, as gpap_engine_clause_ids and
+ *  gpap_engine_clause_marks give them. Any of the three may be NULL, so a call for the count alone
+ *  sizes the arrays. For a caller that looks only at the clauses it added, from the first one's
+ *  id: the call costs what those are, not what the formula is. GPAP_ERR_ARG for a negative id; one
+ *  past the last clause's is no error and gives no clause. */
+gpap_status gpap_engine_clauses_from(gpap_engine *e, int64_t from, int64_t *ids_out,
+                                     int32_t *marks_out, int32_t *n_out);
+
 /* ------------------------------------------------------------------ probing
  * The combinatorial form of entry point 1 — "which k-subsets of this literal set conflict" —
  * behind failed-literal detection, entailed-clause mining, backbone extraction and lookahead.

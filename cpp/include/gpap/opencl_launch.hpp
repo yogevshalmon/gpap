@@ -180,6 +180,9 @@ inline constexpr Spec kSpecs[] = {
     {"unpack_rows", GRID, 64, kFirstRows},
     {"sum_i8_to", GROUP, 1, kNoRows},
     {"sum_i32_acc", GROUP, 1, kNoRows},
+    {"occ_runs", ROWS, 1, kNoRows},
+    {"occ_shift", GRID, 64, kNoRows},
+    {"splice", GRID, 64, kNoRows},
 };
 
 /* param_block fills prm[3 + j] for a kernel's j-th row buffer, and the block has kRowSlots of

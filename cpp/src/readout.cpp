@@ -255,6 +255,7 @@ extern "C" gpap_status gpap_sat_rows(gpap_engine *e, const int32_t *rows, int32_
     if (!e || !rows || !out_host || n_rows < 0) return GPAP_ERR_ARG;
     GPAP_TRY(gpap::engine_reject_if_packed_is_baseline(e, "gpap_sat_rows"));
     GPAP_TRY(engine_use_ctx(e));
+    const gpap::HostClauses &has = *e->fs->clauses;
     const int32_t M = e->fs->num_clauses, ML = e->fs->num_long;
     const size_t pw = (size_t)e->fs->pw();                 /* int32 per packed word */
     /* The bitmap is only read to synthesize binary/unit counts, and that copy is per ROW, so an
@@ -278,15 +279,11 @@ extern "C" gpap_status gpap_sat_rows(gpap_engine *e, const int32_t *rows, int32_
         };
         int32_t *dst = out_host + (size_t)i * M;
         for (int32_t c = 0; c < M; ++c) {
-            const int32_t src = e->fs->sat_src_host[(size_t)c];   /* THE kind/slot map, not a cursor */
-            if (src >= 0) {
-                dst[c] = (int32_t)gpap::packed_count(lw.data() + (size_t)src * pw, e->fs->shift);
-            } else {
-                const int32_t p = -src - 1;
-                dst[c] = not_falsified(e->fs->pair_host[(size_t)(2 * p)]);
-                if (p < e->fs->num_bin)
-                    dst[c] += not_falsified(e->fs->pair_host[(size_t)(2 * p + 1)]);
-            }
+            const int32_t n = has.size(c), p = has.place(c);
+            dst[c] = gpap::is_long_clause(n)
+                         ? (int32_t)gpap::packed_count(lw.data() + (size_t)p * pw, e->fs->shift)
+                     : n == 2 ? not_falsified(has.pair(p)[0]) + not_falsified(has.pair(p)[1])
+                              : not_falsified(has.unit(p));
         }
     }
     return GPAP_OK;
@@ -323,19 +320,45 @@ extern "C" gpap_status gpap_engine_flushed_assignment(gpap_engine *e, int8_t *ou
     return GPAP_OK;
 }
 
+/* The marks of the clauses from position `first` on: the long ones among them hold the last
+ * words, so only those marks are read. */
+static gpap_status read_marks(gpap_engine *e, int32_t first, int32_t *marks_out) {
+    const gpap::HostClauses &has = *e->fs->clauses;
+    int32_t c = first;
+    while (c < has.count() && !gpap::is_long_clause(has.size(c))) marks_out[c++ - first] = GPAP_MARK_NONE;
+    if (c == has.count()) return GPAP_OK;
+    const int32_t at = has.place(c);
+    std::vector<int32_t> marks((size_t)(e->fs->num_long - at), 0);
+    if (e->fs->clause_marks.ptr) {
+        GPAP_TRY(engine_use_ctx(e));
+        GPAP_TRY(e->gpu->download(marks.data(), e->fs->clause_marks.ptr,
+                                  (size_t)at * sizeof(int32_t), marks.size() * sizeof(int32_t)));
+    }
+    for (; c < has.count(); ++c)
+        marks_out[c - first] = gpap::is_long_clause(has.size(c)) ? marks[(size_t)(has.place(c) - at)]
+                                                                 : GPAP_MARK_NONE;
+    return GPAP_OK;
+}
+
 extern "C" gpap_status gpap_engine_clause_marks(gpap_engine *e, int32_t *marks_out) {
     if (!e || !marks_out) {
         set_error("gpap_engine_clause_marks: %s must not be NULL", !e ? "engine" : "marks_out");
         return GPAP_ERR_ARG;
     }
-    GPAP_TRY(engine_use_ctx(e));
-    std::vector<int32_t> marks((size_t)e->fs->num_long, 0);
-    if (e->fs->clause_marks.ptr)
-        GPAP_TRY(e->gpu->download(marks.data(), e->fs->clause_marks.ptr, 0,
-                                  marks.size() * sizeof(int32_t)));
-    for (int32_t c = 0; c < e->fs->num_clauses; ++c) {
-        const int32_t src = e->fs->sat_src_host[(size_t)c];
-        marks_out[c] = src >= 0 ? marks[(size_t)src] : GPAP_MARK_NONE;
+    return read_marks(e, 0, marks_out);
+}
+
+extern "C" gpap_status gpap_engine_clauses_from(gpap_engine *e, int64_t from, int64_t *ids_out,
+                                                int32_t *marks_out, int32_t *n_out) {
+    if (!e || from < 0) {
+        set_error("gpap_engine_clauses_from: %s", !e ? "engine must not be NULL"
+                                                     : "an id is never negative");
+        return GPAP_ERR_ARG;
     }
-    return GPAP_OK;
+    const gpap::HostClauses &has = *e->fs->clauses;
+    const int32_t first = has.first_from(from);
+    if (n_out) *n_out = has.count() - first;
+    if (ids_out)
+        for (int32_t c = first; c < has.count(); ++c) ids_out[c - first] = has.id(c);
+    return marks_out ? read_marks(e, first, marks_out) : GPAP_OK;
 }
