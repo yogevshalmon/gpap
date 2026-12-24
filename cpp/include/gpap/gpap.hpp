@@ -237,16 +237,16 @@ class Engine {
 
     /** Add DIMACS clauses to this engine's formula in place of building a new engine: it then
      *  answers as one built on its clauses plus these would, every assumed unit still assumed.
-     *  Old clauses keep their ids; the rows go (k() is 1 after). One upload of the new
-     *  formula per call, so pass clauses in batches (gpap_engine_add_clauses). */
+     *  Old clauses keep their ids; the rows go (k() is 1 after), so pass clauses in batches
+     *  (gpap_engine_add_clauses, which says what a call costs). */
     void add_clauses(const std::vector<std::vector<std::int32_t>> &clauses) {
         const FlatClauses f(clauses);
         check(gpap_engine_add_clauses(h_, f.lits.data(), f.lens.data(), f.count()),
               "gpap_engine_add_clauses");
     }
 
-    /** Remove the clauses with the ids `remove` and add the DIMACS clauses `add`, in one step and
-     *  one upload; either may be empty. The engine then answers as one built on the clauses that
+    /** Remove the clauses with the ids `remove` and add the DIMACS clauses `add`, in one step;
+     *  either may be empty. The engine then answers as one built on the clauses that
      *  stay and the new ones would, every literal its baseline had fixed still assumed
      *  (gpap_engine_update_clauses, which says what a removal costs a sampler). */
     void update_clauses(const std::vector<std::int64_t> &remove,

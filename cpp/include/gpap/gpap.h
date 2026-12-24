@@ -163,11 +163,14 @@ gpap_status gpap_engine_trim(gpap_engine *e);
  * with every literal its baseline had fixed still assumed (units given to gpap_assume_units, and
  * what clauses removed since had implied). Each clause is taken as the formula's own were (a unit
  * is a clause, a repeated literal counts once, an empty clause makes the formula unsat). Old
- * clauses keep their ids (gpap_engine_clause_ids), and the new ones follow; read the counts back from gpap_engine_num_clauses and gpap_engine_num_long. The rows go
- * (a long clause widens every row): afterwards K is 1, as after create. A sampler created on the
- * engine before the add refuses to run or to take a batch (gpap_sampler_set_k). It costs one upload
- * of the new formula per call, however many clauses it adds, so add clauses in batches, not one
- * call per launch. n == 0 does nothing. Refused with nothing changed: GPAP_ERR_ARG for a bad
+ * clauses keep their ids (gpap_engine_clause_ids), and the new ones follow; read the counts back
+ * from gpap_engine_num_clauses and gpap_engine_num_long. The rows go (a long clause widens every
+ * row): afterwards K is 1, as after create, and the next call fills its rows again. A sampler
+ * created on the engine before the add refuses to run or to take a batch (gpap_sampler_set_k).
+ * COST: the call uploads the change, not the formula. The device makes the new formula beside the
+ * old one, from it, so for the call it holds both, and under 80 bytes for each literal that comes
+ * or goes. On a large formula the refilled rows can cost more than the call: add clauses in
+ * batches, not one call per launch. n == 0 does nothing. Refused with nothing changed: GPAP_ERR_ARG for a bad
  * literal or length, or during a queued call; GPAP_ERR_ENVELOPE for a clause longer than the
  * engine's packed word counts (the word was fixed at create, by the formula or a pin, and an add
  * never moves it: an engine on the int64 word takes any length). Failed later (GPAP_ERR_MEMORY
@@ -190,7 +193,8 @@ gpap_status gpap_engine_add_clauses(gpap_engine *e, const int32_t *flat_lits,
 gpap_status gpap_engine_clause_ids(const gpap_engine *e, int64_t *ids_out, int64_t *next_out);
 
 /* Remove the `n_remove` clauses whose ids are in `remove`, in any order, and add `n_add` clauses
- * as gpap_engine_add_clauses takes them, in one step and for one upload; either count may be 0.
+ * as gpap_engine_add_clauses takes them, in one step and at its cost; either count may be 0. (Of
+ * the clauses the engine was created with, removing any adds one pass over the host's lists.)
  * The engine then answers as a new engine on the clauses that stay and the new ones would, with
  * every literal its baseline had fixed (its units, those given to gpap_assume_units, and what they
  * imply) still assumed; so an unsat formula stays unsat. To replace a clause by a shorter one,
@@ -198,8 +202,8 @@ gpap_status gpap_engine_clause_ids(const gpap_engine *e, int64_t *ids_out, int64
  * it finds (a conflict, a failed literal, a literal gpap_vivify takes off) still follows from the
  * formula that had it. A sampler is the exception: its models satisfy the clauses that stay, so
  * they can violate a removed one that these do not imply. The rows, samplers created before, the
- * cost, the refusals and the failures are as for gpap_engine_add_clauses; GPAP_ERR_ARG also for an
- * id no clause has, or one listed twice. */
+ * refusals and the failures are as for gpap_engine_add_clauses; GPAP_ERR_ARG also for an id no
+ * clause has, or one listed twice. */
 gpap_status gpap_engine_update_clauses(gpap_engine *e, const int64_t *remove, int32_t n_remove,
                                        const int32_t *flat_lits, const int32_t *clause_lens,
                                        int32_t n_add);
@@ -418,8 +422,8 @@ typedef struct {
  *  before anything runs, for an id no clause has, one named twice, or a clause whose literals are
  *  not the named one's, each once, in any order. Where the update fails (GPAP_ERR_MEMORY, say) the
  *  call returns its status, the formula stays as it was, and keep_out and stats_out hold the
- *  results. A caller with more to change saves an upload by leaving `replace` NULL and making one
- *  update of its own, whose new clauses start with the mark 0, whatever they stand for. */
+ *  results. A caller with more to change saves an update by leaving `replace` NULL and making one
+ *  of its own, whose new clauses start with the mark 0, whatever they stand for. */
 gpap_status gpap_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t n,
                         const gpap_vivify_options *opts, int8_t *keep_out,
                         gpap_vivify_stats *stats_out);

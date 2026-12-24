@@ -152,7 +152,7 @@ class LiteralProbe:
 
     def update_clauses(self, remove=(), add=()) -> None:
         """Remove clauses of the probed formula by id (`clause_ids`) and add entailed DIMACS
-        clauses, in one step and one upload (Engine.update_clauses): a shorter clause in place
+        clauses, in one step (Engine.update_clauses): a shorter clause in place
         of a longer one, or a clause that is no longer worth its cost. What a later sweep proves
         still follows from the formula that had the removed clauses; it can prove less."""
         self._engine.update_clauses(remove, add)

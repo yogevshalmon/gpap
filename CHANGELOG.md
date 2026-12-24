@@ -24,11 +24,16 @@ libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, 
   split last, and `bcp.cl` compiles a second time for the int64 word (`-D GPAP_WORD64`). Measured:
   [docs/findings/PACKED_WORD_FINDINGS.md](docs/findings/PACKED_WORD_FINDINGS.md).
 - `gpap_engine_update_clauses` removes clauses from a live engine and adds others in one step, for
-  one upload, for example to put a shortened clause in place of its original (issue 131). A clause
-  is named by its id, which never changes and is never given again; `gpap_engine_clause_ids` lists
-  them in the column order of the per-clause readouts. `gpap_engine_add_clauses` is unchanged. C++
-  `Engine::update_clauses`, `clause_ids` and `next_clause_id`, and `Prober::update_clauses`; Python
-  `LiteralProbe.update_clauses`, `clause_ids` and `next_clause_id`.
+  example to put a shortened clause in place of its original (issue 131). A clause is named by its
+  id, which never changes and is never given again; `gpap_engine_clause_ids` lists them in the
+  column order of the per-clause readouts, and `gpap_engine_clauses_from` those from an id on, with
+  their marks. C++ `Engine::update_clauses`, `clause_ids` and `next_clause_id`, and
+  `Prober::update_clauses`; Python `LiteralProbe.update_clauses`, `clause_ids`, `next_clause_id`.
+- A change of an engine's clauses, `gpap_engine_add_clauses` included, uploads the change and not
+  the formula: the device makes the new lists from the old ones (issue 131), where the host built
+  the whole formula again on one core. Same results. Three support kernels more (`occ_runs`,
+  `occ_shift`, `splice`), which a host plug finds in `opencl_launch.hpp`; a plug without them gets
+  the rebuild. `GPAP_SPLICE=0` always rebuilds.
 - `gpap_vivify` can act on the engine's own clauses (issue 131), off by default: `replace` puts each
   shortened clause in place of the one it came from, and `mark` puts the caller's number on every
   clause of three or more literals the call used, which `gpap_engine_clause_marks` reads, so a
