@@ -17,7 +17,7 @@ again before relying on it, or before calling the direction closed.
 | topic | file |
 |---|---|
 | the packed word's layout: a split passed at launch, and an int64 word (2026-12-14, 2026-12-18) | [PACKED_WORD_FINDINGS.md](PACKED_WORD_FINDINGS.md) |
-| vivification on the GPU: where its time goes, which rule and formula to choose, its speed against one core and CaDiCaL, on OpenCL (2026-12-08); short clauses in rounds (2026-12-23) | [VIVIFY_FINDINGS.md](VIVIFY_FINDINGS.md) |
+| vivification on the GPU: where its time goes, which rule and formula to choose, its speed against one core and CaDiCaL, on OpenCL (2026-12-08); short clauses in rounds (2026-12-23), and dropping the unused ones (2026-12-24) | [VIVIFY_FINDINGS.md](VIVIFY_FINDINGS.md) |
 | the width-1 failed-literal fixpoint in the core: folds, the chase, marks and kept states (2026-11-27) | [FIXPOINT_FINDINGS.md](FIXPOINT_FINDINGS.md) |
 | the WAVE kernel's relaxed atomics, and the dispatch threshold re-measured (2026-11-26) | [KERNEL_AB_FINDINGS.md](KERNEL_AB_FINDINGS.md) |
 | what the default batch takes of a GPU (2026-11-25) | [MEMORY_FINDINGS.md](MEMORY_FINDINGS.md) |
@@ -186,6 +186,12 @@ again before relying on it, or before calling the direction closed.
   `occ[lit]` is decremented twice. Gated by a regression test.
 
 ## Sampler, mining and uniformity
+
+- **Dropping learned clauses the walk stopped using (2026-12-24, intermediate):** on 24 recorded
+  runs an A100 vivifies 2.6 times as fast, changes of the formula included, and finds 104% as many
+  new clauses, when clauses unused for three calls leave the formula; 0.7x and 1.0x on a formula
+  of 1.2 million clauses. The runs are a mildly favourable part of the recordings the rule was
+  tuned on. [VIVIFY](VIVIFY_FINDINGS.md), §11
 
 - **Vivification of short clauses in rounds, on a growing formula (2026-12-23,
   intermediate):** on 98 recorded runs an A100 does the walk's exact work 5.2 times as fast as

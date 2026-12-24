@@ -11,7 +11,8 @@
 > branch `gpu-viv` over main `d25979b` (§5 at `9792408`); §6 to §9 on 2026-12-08, an Athena A100
 > (NVIDIA's driver 595.71.05) and one core of its AMD EPYC 7742, at `gpu-viv` `9b00512`; §10 on
 > 2026-12-23, an Athena A100, one core of its AMD EPYC 7742 and one of an Intel Gold 6230, at main
-> `993082b`, on its own inputs. Inputs of §1 to §9:
+> `993082b`, and §11 on 2026-12-24, an Athena A100 at `41ef2b8`, on their own inputs. Inputs of
+> §1 to §9:
 > 14 formulas (§1 to §4) and 33 (§5 on), each with the clauses one CaDiCaL run learned, recorded
 > per epoch; the formula is the CNF, the units learned before the base epoch and the clauses of
 > at most 8 literals learned before it; the clauses to shorten are the next ones of 2 to 60
@@ -272,5 +273,44 @@ times include adding the clauses. Data: `$GPAP_RESULTS/viv_rounds_20261222/`.
   19-million-clause formula, whose engine takes about 7 s to rebuild at each batch.
 - **Not measured:** satisfiable formulas, a second seed, a current CPU, and what a solver
   gains.
+
+## 11. Dropping the clauses no call uses (2026-12-24)
+
+*Intermediate: one seed, UNSAT formulas only.*
+
+§10's formula only grows. Here learned clauses leave it again, through issue 131's calls: a
+vivify call marks the clauses it uses (`gpap_vivify_options::mark`), then one
+`gpap_engine_update_clauses` adds the call's clauses, each as shortened, and removes every learned
+clause of three or more literals that none of the last three calls used. Replayed as in §10, at
+`41ef2b8`, on every fourth of §10's 49 formulas by size (12, of 3,272 to 1.2 million clauses) at
+both volumes: 24 runs. Times are the C calls: the walk, the changes of the formula, the units and
+reading the marks. Data: `$GPAP_RESULTS/viv_rounds_20261222/api/`.
+
+| against keeping every clause | speed | the walk alone | new clauses | slower on |
+|---|---|---|---|---|
+| one update after each call | 2.6x [2.0, 3.4] | 3.6x | 104% (worst run 95%) | 2 of 24 |
+| one update after every second call | 2.7x [2.1, 3.5] | 3.3x | 104% (worst 96%) | 1 of 24 |
+| `replace`, then a second update for the unused | 1.8x [1.3, 2.4] | 2.5x | 93% (worst 78%) | 6 of 24 |
+
+- **These runs are not a neutral test of the rule.** Their formulas were picked by size alone, but
+  the age of three calls was the fastest of 3, 10 and 30 on one core over all 98 recordings. On
+  that core (the Intel Gold 6230) the rule gains 1.32x [1.03, 1.70] on these 24 runs and 1.13x
+  [0.96, 1.35] on the other 74, so expect less than the table over all 98. Formulas that played
+  no part in the choice are owed.
+- **It pays where learned clauses are most of the formula:** 2.7x to 7.6x on formulas of up to
+  17,000 clauses, 0.9x to 2.8x from 76,000 to 600,000, 0.7x and 1.0x at 1.2 million. An update
+  uploads the whole formula: 3 to 10 ms on the small ones, 100 ms on the largest. Update less
+  often there.
+- **One combined update beats `replace` for a caller that also drops clauses.** `replace` needs
+  each clause in the formula before its call, where some results become copies of clauses already
+  there (§10), and dropping others takes a second upload. It is for a caller whose clauses are in
+  the formula anyway and who changes nothing else.
+- **The marks are enough.** On 48 recorded calls, removing every unmarked clause left the call's
+  flags the same, and `replace` left the engine the formula the update by hand leaves.
+- **Marks cost nothing measurable.** Over main `993082b`, on 48 recorded calls for each of three
+  rules (window 8, window 1, prefix), a call takes 0.99 to 1.01 of the time with marks off and
+  1.00 to 1.01 with them on, with equal flags.
+- **On OpenCL** the update after each call gains 2.3x [1.8, 2.9], at 0.96 of CUDA's speed.
+- **Not measured:** satisfiable formulas, a second seed, and what a solver gains.
 
 Not measured: issue 109.
