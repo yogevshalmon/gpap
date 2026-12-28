@@ -344,10 +344,16 @@ def test_pipeline_reports_the_resolved_cap():
 # reuses those buffers. A sizing that does not count them back gets what the last batch left
 # free, so every call after the first ran a fraction of the batch (#56).
 
-#: Wide rows (the trail alone is 4N bytes), so the batch is memory-bound on any card up to
-#: ~190 GB, never the cap: a capped batch cannot shrink, and the test would prove nothing.
-_WIDE_NV = 150_000
 _WIDE_CLAUSES = [[1, 2, 3], [-1, -2], [4, 5, 6]]
+
+
+def _wide_nv(device=0):
+    """Variables enough that the trail alone (4N bytes a row) fills the card's memory in half
+    the device's cap of rows, so the batch is memory-bound, never the cap, on any card: a
+    capped batch cannot shrink, and the test would prove nothing. At least 150,000."""
+    from gpap.engine import _core
+    total, cap = _core.device_info(device).total_bytes, _core.default_k_cap(device)
+    return max(150_000, -(-total // (2 * cap)))
 
 
 def _hold_a_batch(engine, how, rows):
@@ -363,19 +369,27 @@ def _hold_a_batch(engine, how, rows):
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("how", ["check_sets", "probe sweep"])
-def test_a_later_call_on_one_engine_sizes_the_same_batch(how):
+def test_a_later_call_on_one_engine_sizes_the_same_batch(monkeypatch, how):
     """After one call has allocated its batch, the same engine sizes the same batch again: the
     batch is a function of the formula and the card, not of call history. Uncounted, the second
-    call got about a sixth of the first (CPP_BACKEND_FINDINGS.md §7)."""
+    call got about a sixth of the first (CPP_BACKEND_FINDINGS.md §7). The first call holds a
+    quarter of the batch, in chunks: enough that losing it shows, without filling the device. A
+    queued call holds a row per resident warp, on a big card so few percent of the batch that
+    losing them would pass."""
     from gpap.engine import _core
-    e = _core.Engine(_core.Formula.from_clauses(_WIDE_NV, _WIDE_CLAUSES))
+    monkeypatch.setenv("GPAP_QUEUE", "0")            # read when the engine is created
+    e = _core.Engine(_core.Formula.from_clauses(_wide_nv(), _WIDE_CLAUSES))
     try:
         k0 = e.check_chunk_size(1 << 40, 3)
-        assert k0 < EXPECTED_CAP, "the batch must be memory-bound to show anything"
-        _hold_a_batch(e, how, k0)
+        # The device's own cap: on CUDA it follows the resident warps (EXPECTED_CAP is only
+        # OpenCL's), so a memory-bound batch on a big card can pass EXPECTED_CAP.
+        assert k0 < _core.default_k_cap(0), "the batch must be memory-bound to show anything"
+        rows = max(1, k0 // 4)
+        _hold_a_batch(e, how, rows)
+        assert e.K == rows, "the first call must hold its rows to show anything"
         k1 = e.check_chunk_size(1 << 40, 3)
-        # 5%: a call that fills the budget leaves a little less free than its buffers' sizes
-        # (CPP_BACKEND_FINDINGS.md §7); the uncounted sizing lost five sixths.
+        # 5%: a call can leave a little less free than its buffers' sizes
+        # (CPP_BACKEND_FINDINGS.md §7); uncounted, the quarter held would be lost.
         assert abs(k1 - k0) <= k0 // 20, (k0, k1)
     finally:
         del e        # a failure's traceback would keep the engine's VRAM for the next case
