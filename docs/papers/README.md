@@ -3,12 +3,12 @@
 > **Reader:** readers of a paper that uses GPAP — where its evaluation, its protocol and its
 > artifact are.
 
-| paper | submitted to | status | folder |
+| paper | venue | status | folder |
 |---|---|---|---|
-| *SAT Sampling at Scale via GPU-based Boolean Constraint Propagation* ([arXiv:2610.28805](https://arxiv.org/abs/2610.28805)) | TACAS 2027, tool paper | under review | [tacas-27/](tacas-27/README.md) |
+| *SAT Sampling at Scale via GPU-based Boolean Constraint Propagation* ([arXiv:2610.28805](https://arxiv.org/abs/2610.28805)) | TACAS 2027, tool paper | accepted, to appear | [tacas-27/](tacas-27/README.md) |
 
-A paper's status lives in this table only; its folder says where it was submitted, which stays
-true whatever the outcome.
+A paper's status is kept here, not in its folder, which says where the paper was submitted: that
+stays true whatever the outcome.
 
 Each paper has one folder here, named for the venue and year it was submitted to (`tacas-27`),
 and every document about the paper lives in it. The name does not change with the outcome: the

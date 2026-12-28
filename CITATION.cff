@@ -33,4 +33,5 @@ preferred-citation:
   month: 10
   doi: 10.48550/arXiv.2610.28805
   url: "https://arxiv.org/abs/2610.28805"
+  notes: "Accepted at TACAS 2027, to appear"
 # TODO: the TACAS 2027 proceedings entry replaces the preprint once it is published.
