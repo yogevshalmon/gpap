@@ -264,8 +264,8 @@ static gpap_status engine_init(gpap_engine *e, const gpap_formula *f,
         e->marks_enabled = (me && me[0] == '0') ? 0 : 1;
         const char *pe = std::getenv("GPAP_PACK");
         e->pack_enabled = (pe && pe[0] == '0') ? 0 : 1;
-        /* GPAP_SPLICE=0 has the host build a changed formula again and upload it, the way before
-         * the device did it, for A/Bs; =check does both and compares (gpap::Splice). */
+        /* GPAP_SPLICE=0 has the host build a changed formula again and upload it, for A/Bs;
+         * =check does both and compares (gpap::Splice). */
         const char *sp = std::getenv("GPAP_SPLICE");
         e->splice = (sp && std::strcmp(sp, "0") == 0)       ? gpap::Splice::OFF
                     : (sp && std::strcmp(sp, "check") == 0) ? gpap::Splice::CHECK

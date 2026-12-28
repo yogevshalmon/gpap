@@ -7,6 +7,7 @@
 #include "gpap_internal.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <climits>
 #include <cstdint>
 #include <memory>
@@ -107,15 +108,21 @@ std::vector<int32_t> entries_after(const HostClauses &has, const std::vector<int
     std::sort(lits.begin(), lits.end());
     lits.erase(std::unique(lits.begin(), lits.end()), lits.end());
     for (const int32_t l : lits) named[(size_t)(l >> 6)] |= (uint64_t)1 << (l & 63);
+    /* A named literal's rank in `lits` is its word's first plus the bits below its own: the walk
+     * looks one up for every binary clause that shares a literal with a removed one. */
+    std::vector<int32_t> first(named.size(), 0);
+    for (size_t w = 1; w < named.size(); ++w)
+        first[w] = first[w - 1] + (int32_t)std::bitset<64>(named[w - 1]).count();
     std::vector<int32_t> met(lits.size(), 0);
     size_t k = gone.size();
     for (int32_t b = has.num_bin() - 1; b >= gone.front(); --b) {
         const bool out = k > 0 && gone[k - 1] == b;
         for (size_t side = 0; side < 2; ++side) {
             const int32_t l = has.pair(b)[side];
-            if (!((named[(size_t)(l >> 6)] >> (l & 63)) & 1)) continue;
-            int32_t &n = met[(size_t)(std::lower_bound(lits.begin(), lits.end(), l) -
-                                      lits.begin())];
+            const size_t w = (size_t)(l >> 6);
+            const uint64_t bit = (uint64_t)1 << (l & 63);
+            if (!(named[w] & bit)) continue;
+            int32_t &n = met[(size_t)first[w] + std::bitset<64>(named[w] & (bit - 1)).count()];
             if (out) after[2 * (k - 1) + side] = n;
             ++n;
         }
@@ -268,7 +275,8 @@ gpap_status formula_change_splice(const FormulaState &old, MemHolder &mem, Formu
     }
     /* Every number the kernels add up is an int32: a change past that is the rebuild's. */
     if (delta.all.size() > INT32_MAX / 2 ||
-        entries + (int64_t)lists.added.size() > INT32_MAX) {
+        entries + (int64_t)lists.added.size() > INT32_MAX ||
+        old.n_pairs + (int64_t)new_pairs.size() / 2 > INT32_MAX) {
         set_error("a change of %zu literals is too large to splice", lists.added.size());
         return GPAP_ERR_MEMORY;
     }
@@ -317,7 +325,9 @@ gpap_status formula_change_splice(const FormulaState &old, MemHolder &mem, Formu
     GPAP_TRY(gpu->copy(F->abits_flushed.ptr, old.abits_flushed.ptr, (size_t)old.nw * word));
     int32_t missing = 0;
     GPAP_TRY(gpu->download(&missing, runs.ptr, 2 * (size_t)n_runs * word, word));
-    if (missing) {                         /* the host's record is not what the device holds */
+    if (missing) {                         /* the host's record is not what the device holds: a
+                                            * binary entry goes by its place, so only a long
+                                            * one shows it */
         set_error("a removed clause is not in the engine's occurrence lists: the host's record of "
                   "the clauses and the device's lists differ");
         return GPAP_ERR_ARG;

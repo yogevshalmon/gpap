@@ -25,10 +25,12 @@ struct FormulaChange;
  * two, three or more), which is where the device keeps it: a long clause's packed word and its
  * number in the occurrence lists, a binary clause's pair, and a unit's, after every pair.
  *
- * What a change costs here is the change and the clauses from the first removed one on, never
- * the formula: clauses are added at the end, and a caller that removes what it added removes from
- * there. One exception: the literals of a long clause that the engine was created with are read
- * off that formula's lists, a pass over them for each change that removes such a clause. */
+ * What a change costs here is the change and the clauses from the first removed one on, not the
+ * formula: clauses are added at the end, and a caller that removes what it added removes from
+ * there. Two exceptions: the per-clause arrays are copied when they outgrow their room (at the
+ * first change that adds, then by an eighth at a time), and the literals of a long clause that
+ * the engine was created with are read off that formula's lists, a pass over them for each change
+ * that removes such a clause. */
 class HostClauses {
   public:
     /* The clauses of `f`, which the caller may free: its lists are copied. Throws bad_alloc. */
@@ -89,9 +91,10 @@ class HostClauses {
     int32_t ids_from_ = INT32_MAX;
     std::vector<int64_t> ids_;
 
-    /* The formula the engine was created on: its lists alone. Of its long clauses base_long_ are
-     * left, and they hold the first places; base_slots_ has their numbers in those lists, empty
-     * while none was removed, when a place is the number. */
+    /* The formula the engine was created on: its lists alone, and NULL once a change has left none
+     * of its long clauses. base_long_ of those are left, and they hold the first places;
+     * base_slots_ has their numbers in those lists, empty while none was removed, when a place is
+     * the number. */
     std::unique_ptr<const gpap_formula> base_;
     int32_t base_long_ = 0;
     std::vector<int32_t> base_slots_;

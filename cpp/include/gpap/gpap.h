@@ -169,9 +169,11 @@ gpap_status gpap_engine_trim(gpap_engine *e);
  * created on the engine before the add refuses to run or to take a batch (gpap_sampler_set_k).
  * COST: the call uploads the change, not the formula. The device makes the new formula beside the
  * old one, from it, so for the call it holds both, and under 80 bytes for each literal that comes
- * or goes. On a large formula the refilled rows can cost more than the call: add clauses in
- * batches, not one call per launch. n == 0 does nothing. Refused with nothing changed: GPAP_ERR_ARG for a bad
- * literal or length, or during a queued call; GPAP_ERR_ENVELOPE for a clause longer than the
+ * or goes. (On a host plug without the kernels for it, or where the change's own upload does not
+ * fit, the host builds the whole formula again and uploads it.) On a large formula the refilled
+ * rows can cost more than the call: add clauses in batches, not one call per launch. n == 0 does
+ * nothing. Refused with nothing changed: GPAP_ERR_ARG for a bad literal or length, or during a
+ * queued call; GPAP_ERR_ENVELOPE for a clause longer than the
  * engine's packed word counts (the word was fixed at create, by the formula or a pin, and an add
  * never moves it: an engine on the int64 word takes any length). Failed later (GPAP_ERR_MEMORY
  * when the new formula does not fit beside the old one, under a limit or, where free memory is
@@ -194,7 +196,8 @@ gpap_status gpap_engine_clause_ids(const gpap_engine *e, int64_t *ids_out, int64
 
 /* Remove the `n_remove` clauses whose ids are in `remove`, in any order, and add `n_add` clauses
  * as gpap_engine_add_clauses takes them, in one step and at its cost; either count may be 0. (Of
- * the clauses the engine was created with, removing any adds one pass over the host's lists.)
+ * the clauses the engine was created with, removing any of 3 or more literals adds one pass over
+ * the host's lists.)
  * The engine then answers as a new engine on the clauses that stay and the new ones would, with
  * every literal its baseline had fixed (its units, those given to gpap_assume_units, and what they
  * imply) still assumed; so an unsat formula stays unsat. To replace a clause by a shorter one,
