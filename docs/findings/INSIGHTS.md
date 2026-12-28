@@ -187,9 +187,10 @@ again before relying on it, or before calling the direction closed.
 
 ## Sampler, mining and uniformity
 
-- **Changing a live engine's clauses on the device (2026-12-24):** 4,000 clauses out and 4,000 in
-  take an A100 2 to 30 ms on formulas of 32,000 to 19 million clauses, where rebuilding on the host
-  took 3 ms to 6.4 s. What is left is mostly the rows, which the next call fills again.
+- **Changing a live engine's clauses on the device (2026-12-24):** 4,000 clauses added earlier out
+  and 4,000 in take an A100 2 to 30 ms on formulas of 32,000 to 19 million clauses, where
+  rebuilding on the host took 3 ms to 6.4 s. What is left is mostly the rows, which the next call
+  fills again, and, where clauses the engine was created with go, a pass over the host's lists.
   [VIVIFY](VIVIFY_FINDINGS.md), §12
 
 - **Dropping learned clauses the walk stopped using (2026-12-24, intermediate):** on 24 recorded
