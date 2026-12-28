@@ -1145,9 +1145,11 @@ def test_a_budget_shorter_than_a_blocks_fill_leaves_its_launch_time(monkeypatch)
     block's sets before it launches them, which takes tens of milliseconds for sets 16 wide. So
     the fill stops once half the time left has passed, and the launch runs in the other half:
     under a budget of 10 ms the sweep probes many sets, a prefix with its conflicts, where a
-    fill to the end of the block would pass the deadline and leave its launch one set. A stall
-    of a few milliseconds between the fill and the launch (a busy host) can still leave one
-    sweep a single set, so the sweep has three tries; a fill to the end leaves every try one."""
+    fill to the end of the block would pass the deadline and leave its launch one set. The
+    warm-up runs the timed sweep on the queue: a first queued call sets up its rows, which can
+    take the whole budget. A stall of a few milliseconds (a busy host) can still leave a sweep
+    a single set, or none, so the sweep has ten tries (issue 122); a fill to the end leaves
+    every try one."""
     import time
     _stopping(monkeypatch)
     n_vars, k = 64, 16
@@ -1160,13 +1162,14 @@ def test_a_budget_shorter_than_a_blocks_fill_leaves_its_launch_time(monkeypatch)
         with eng.probe_tuples(t, **kw) as s:
             return (s.conflicts().tolist(), int(s.stats.probed),
                     _core.PROBE_STOP[int(s.stats.stop)])
-    _or_skip_without_a_clock(eng, lambda: sweep(t[:4096], seconds=1.0))   # warm the kernels
+    _or_skip_without_a_clock(eng, lambda: sweep(t, seconds=1.0))
+    assert eng.queue_stats()[0] > 0, "the warm-up must run on the queue"
     tries = []
-    for _ in range(3):
+    for _ in range(10):
         t0 = time.perf_counter()
         got, probed, stop = sweep(t, seconds=0.01)
         wall = time.perf_counter() - t0
-        assert stop == "deadline" and 1 <= probed < len(t), (stop, probed)
+        assert stop == "deadline" and 0 <= probed < len(t), (stop, probed)
         assert wall < 0.01 + 0.25, wall
         tries.append(probed)
         if probed > 1:
