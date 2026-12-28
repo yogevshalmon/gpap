@@ -8,7 +8,8 @@ kernel from the plug's `resident_warps()`, checks its clock as its own, that a r
 frees the plug exactly once, that a plug without the int64 word's kernels refuses a formula
 that needs that word when the engine is created, naming the kernel, and that a change of the
 clauses uploads the change alone, is a rebuild on a plug without its kernels or under GPAP_SPLICE=0,
-runs both ways under GPAP_SPLICE=check, and keeps the old formula where a launch fails.
+runs both ways under GPAP_SPLICE=check, which fails where they differ, keeps the old formula where
+a launch fails, and counts every byte it took.
 
 The gpap_test_host_memory driver is a plug over host memory that runs no kernel and reports the
 memory it is given, so the batch an engine on a host's plug sizes is checked with no device.

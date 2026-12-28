@@ -14,6 +14,7 @@ import pytest
 from gpap.engine import _core
 from tests.engine.test_add_clauses import _assert_same, _engine, _flat, _sets
 from tests.engine.test_add_clauses import _no_limit  # noqa: F401  (an autouse fixture)
+from tests.engine.test_update_clauses import _made_by  # noqa: F401  (an autouse fixture)
 from tests.engine.test_vivify import _kept
 from tests.support import implied_clauses, random_cnf
 
@@ -85,24 +86,27 @@ def _used_and_shortened(rng, sizes):
     return nv, formula, found
 
 
-def test_a_replacement_keeps_the_mark_of_the_clause_it_replaces():
+@pytest.mark.parametrize("step", [1, -1], ids=["ids_up", "ids_down"])
+def test_a_replacement_keeps_the_mark_of_the_clause_it_replaces(step):
     """What is left of a clause takes the clause's mark with its place, 0 or a call's number, and
-    MARK_NONE once it has two literals; the clauses that stay keep theirs. A clause added by an
-    update of the caller's starts at 0."""
+    MARK_NONE once it has two literals; the clauses that stay keep theirs. The call may name its
+    clauses in any order, and the replacements come in that order. A clause added by an update of
+    the caller's starts at 0."""
     nv, whole, found = _used_and_shortened(random.Random(3), [3, 2, 4, 3])
     e = _engine(nv, whole)
     e.vivify(*_flat([wide for *_, wide in found[:3]]), mark=4)
     want = {i: 0 if len(c) > 2 else _core.MARK_NONE for i, c in enumerate(whole)}
     want |= {i: 4 for i, *_ in found[:3]}
     assert dict(zip(e.clause_ids().tolist(), e.clause_marks().tolist())) == want
-    lits, off = _flat([w for _, w, _, _ in found])
-    keep, _ = e.vivify(lits, off, replace=[i for i, *_ in found])
-    assert _kept(lits, off, keep) == [k for _, _, k, _ in found]
-    for n, (i, _, k, _) in enumerate(found):
+    named = found[::step]
+    lits, off = _flat([w for _, w, _, _ in named])
+    keep, _ = e.vivify(lits, off, replace=[i for i, *_ in named])
+    assert _kept(lits, off, keep) == [k for _, _, k, _ in named]
+    for n, (i, _, k, _) in enumerate(named):
         mark = want.pop(i)
         want[len(whole) + n] = mark if len(k) > 2 else _core.MARK_NONE
     assert dict(zip(e.clause_ids().tolist(), e.clause_marks().tolist())) == want
-    assert list(want.values())[-4:] == [4, _core.MARK_NONE, 4, 0]
+    assert list(want.values())[-4:] == [4, _core.MARK_NONE, 4, 0][::step]
     e.update_clauses(add=[[1, 2, 3]])
     assert e.clause_marks()[-1] == 0
 
@@ -254,4 +258,9 @@ def test_the_public_engine_marks_replaces_and_drops():
     twin.update_clauses(remove=drop)
     assert np.array_equal(keep, want) and np.array_equal(e.clause_ids(), twin.clause_ids())
     assert e.next_clause_id == twin.next_clause_id
+    ids, marks = e.clause_ids(), e.clause_marks()
+    for start in (learned, len(whole), e.next_clause_id):
+        assert np.array_equal(e.clause_ids(start), ids[ids >= start]), start
+        assert np.array_equal(e.clause_marks(start), marks[ids >= start]), start
+    assert 0 < e.clause_ids(len(whole)).size < ids.size
     _assert_same(e._core, twin, _sets(random.Random(2), nv, 100))

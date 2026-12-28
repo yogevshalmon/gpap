@@ -826,7 +826,13 @@ static void show(const char *when, const gpap::Engine &e) {
     for (const std::int64_t i : e.clause_ids()) std::printf("%lld,", (long long)i);
     std::printf(" marks=");
     for (const std::int32_t m : e.clause_marks()) std::printf("%d,", m);
-    std::printf(" next=%lld\n", (long long)e.next_clause_id());
+    std::printf(" next=%lld", (long long)e.next_clause_id());
+    for (const std::int64_t from : {5, 7}) {
+        std::printf(" from%d=", (int)from);
+        for (const std::int64_t i : e.clause_ids(from)) std::printf("%lld,", (long long)i);
+        for (const std::int32_t m : e.clause_marks(from)) std::printf("%d,", m);
+    }
+    std::printf("\n");
 }
 int main(int, char **argv) {
     gpap::Engine e(gpap::Formula::from_dimacs(argv[1]));
@@ -854,8 +860,8 @@ int main(int, char **argv) {
 
 def test_the_cpp_engine_marks_and_replaces_as_python_does(tmp_path):
     """`VivifyOptions::mark` and `replace` and `Engine::clause_marks` give what the Python face
-    gives for the same calls: the ids, the marks and the literals assumed after a marking call,
-    then after one that also puts its results back. A `replace` that does not name every clause is
+    gives for the same calls: the ids, the marks, both from an id on, and the literals assumed after
+    a marking call, then after one that also puts its results back. A `replace` that does not name every clause is
     refused by the wrapper, which alone knows its length, and an engine left with no clause has no
     marks."""
     import numpy as np
@@ -879,7 +885,10 @@ def test_the_cpp_engine_marks_and_replaces_as_python_does(tmp_path):
 
     def show(when):
         want.append(f"{when} ids={''.join(f'{i},' for i in e.clause_ids())} "
-                    f"marks={''.join(f'{m},' for m in e.clause_marks())} next={e.next_clause_id}")
+                    f"marks={''.join(f'{m},' for m in e.clause_marks())} next={e.next_clause_id}"
+                    + "".join(f" from{i}=" + "".join(f"{x}," for x in [*e.clause_ids(i),
+                                                                       *e.clause_marks(i)])
+                              for i in (5, 7)))
 
     show("created")
     want.append(f"assumed {e.vivify(lits, offsets, mark=5)[1].assumed}")

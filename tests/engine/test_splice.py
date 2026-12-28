@@ -6,7 +6,9 @@ under GPAP_SPLICE=check the engine builds both and fails the call where one diff
 update here is such a comparison. What the engine then answers is test_update_clauses.py's and
 test_add_clauses.py's, which run on the device's arrays by default.
 """
+import ctypes
 import gc
+import os
 import random
 
 import numpy as np
@@ -21,9 +23,12 @@ from tests.engine.test_update_clauses import _rebuilt, _root
 pytestmark = pytest.mark.engine
 
 #: name -> (variables, clauses, their lengths): long lists over few literals; many literals, most
-#: of whose lists are short or empty, past one block of a kernel; no long clause; no binary one.
+#: of whose lists are short or empty, past one block of a kernel; no long clause; no binary one;
+#: under 512 variables with changes large enough for the radix sort, whose digits hold 11 bits; and
+#: as many lists as a block of `occ_shift` has, so that the bound after the last starts another.
 _SHAPES = {"dense": (30, 2500, [2, 2, 3, 3, 4]), "wide": (3000, 4000, [2, 3, 3, 5, 40]),
-           "binary": (200, 1500, [2]), "long": (150, 3000, [3, 4, 9])}
+           "binary": (200, 1500, [2]), "long": (150, 3000, [3, 4, 9]),
+           "digit": (400, 1500, [2, 3, 4]), "block": (512, 1500, [2, 3, 4])}
 
 
 def _odd(rng, nv, book, lens, model):
@@ -122,7 +127,7 @@ def test_a_change_that_would_not_fit_beside_its_own_upload_is_rebuilt():
     """The device needs the change's own upload beside both formulas, more than a rebuild does. A
     limit that leaves room for the rebuild and not for the upload does not refuse the change: here
     a small formula takes twenty times its clauses, so the upload is far larger than what they
-    add to the formula."""
+    add to the formula. (That the upload is counted is cpp/examples/host_plug.cpp's to show.)"""
     rng = random.Random(41)
     nv = 400
     model = _model(rng, nv)
@@ -139,6 +144,33 @@ def test_a_change_that_would_not_fit_beside_its_own_upload_is_rebuilt():
     a.add_clauses(add)
     _core.set_mem_limit(None, 0)
     _assert_same(a, _engine(nv, f0 + add), _sets(rng, nv, 100))
+
+
+def test_the_host_lets_go_of_the_literals_of_removed_clauses():
+    """Clauses that come and go leave nothing on the host: once thirty rounds have given every array
+    its room (the device's too, on a CPU's driver), sixty more that each put 20,000 clauses of nine
+    literals in place of the last 20,000, 43 MB of literals in all, do not make the process grow
+    by as much as a third of that."""
+    def resident():
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    rng = random.Random(45)
+    nv = 3000
+    model = _model(rng, nv)
+    e = _engine(nv, _planted(rng, nv, 50, [3], model))
+    flat, lens = _core._flatten_clauses(_planted(rng, nv, 20000, [9], model))
+    out = np.zeros(0, dtype=np.int64)
+    for i in range(90):
+        if i == 30:
+            gc.collect()
+            before = resident()
+        first = e.next_clause_id
+        _core.check(_core.load().gpap_engine_update_clauses(
+            e._h, _core._p(out, ctypes.c_int64), out.size, _core._p(flat, ctypes.c_int32),
+            _core._p(lens, ctypes.c_int32), lens.size), "update")
+        out = np.arange(first, first + lens.size, dtype=np.int64)
+    gc.collect()
+    assert resident() - before < 60 * flat.nbytes // 3
 
 
 def test_the_fixpoint_after_a_change_is_a_fresh_engines():
