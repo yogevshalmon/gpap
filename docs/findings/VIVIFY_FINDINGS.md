@@ -11,8 +11,8 @@
 > branch `gpu-viv` over main `d25979b` (§5 at `9792408`); §6 to §9 on 2026-12-08, an Athena A100
 > (NVIDIA's driver 595.71.05) and one core of its AMD EPYC 7742, at `gpu-viv` `9b00512`; §10 on
 > 2026-12-23, an Athena A100, one core of its AMD EPYC 7742 and one of an Intel Gold 6230, at main
-> `993082b`, and §11 on 2026-12-24, an Athena A100 at `41ef2b8`, on their own inputs. Inputs of
-> §1 to §9:
+> `993082b`, §11 on 2026-12-24, an Athena A100 at `41ef2b8`, and §12 that day, the same card, at
+> `2ccec53`, the first commit of pull request 136, on their own inputs. Inputs of §1 to §9:
 > 14 formulas (§1 to §4) and 33 (§5 on), each with the clauses one CaDiCaL run learned, recorded
 > per epoch; the formula is the CNF, the units learned before the base epoch and the clauses of
 > at most 8 literals learned before it; the clauses to shorten are the next ones of 2 to 60
@@ -21,9 +21,11 @@
 > **Rule lives in:** `cpp/include/gpap/gpap.h` (`gpap_vivify`), `cpp/src/check.cpp`
 > (`vivify_on_queue`: the order, the budget), `cpp/src/engine.cpp` (`QueuedCall::launch_vivify`),
 > `cpp/kernels/bcp.py` (`_bcp_vivify_kernel`, `_bcp_vivify_win_kernel`,
-> `_bcp_vivify_prefix_kernel`) and `cpp/kernels/bcp.cl`, which follows it.
+> `_bcp_vivify_prefix_kernel`) and `cpp/kernels/bcp.cl`, which follows it; §12's in
+> `cpp/src/splice.cpp`.
 > **Gated by:** `tests/engine/test_vivify.py` (both backends, both modes),
-> `tests/engine/test_opencl_backend.py` (CUDA against OpenCL), `tests/engine/test_opencl_pieces.py`.
+> `tests/engine/test_opencl_backend.py` (CUDA against OpenCL), `tests/engine/test_opencl_pieces.py`;
+> §12 by `tests/engine/test_splice.py`.
 
 The queue it runs on is in [ENGINE.md](../ENGINE.md) §6b. Data, drivers and logs:
 `$GPAP_RESULTS/vivk_20261207/`.
@@ -272,7 +274,7 @@ The last two rows cover 93 runs: five, on three formulas of over 600,000 clauses
   their own call, the walk removes 1.8 times the literals and finds 3% to 8% fewer new clauses
   (the one-core tool): many results are then copies of a clause the formula already holds.
 - **Adding clauses** is 7% of the A100's time over all runs, and most of that is the
-  19-million-clause formula, whose engine takes about 7 s to rebuild at each batch.
+  19-million-clause formula, rebuilt at each batch in about 7 s (no longer: §12).
 - **Not measured:** satisfiable formulas, a second seed, a current CPU, and what a solver
   gains.
 
@@ -301,8 +303,7 @@ reading the marks. Data: `$GPAP_RESULTS/viv_rounds_20261222/api/`.
   no part in the choice are owed.
 - **It pays where learned clauses are most of the formula:** 2.7x to 7.6x on formulas of up to
   17,000 clauses, 0.9x to 2.8x from 76,000 to 600,000, 0.7x and 1.0x at 1.2 million. An update
-  uploads the whole formula: 3 to 10 ms on the small ones, 100 ms on the largest. Update less
-  often there.
+  still uploaded the whole formula: 3 to 10 ms on the small ones, 100 ms on the largest (§12).
 - **Not all of it is the dropping.** The control's formula grows every 10 s and this one changes
   after every call, so it is also fresher. That may be why the walk removes 1.29 times
   [1.22, 1.37] the literals a clause; it is not measured apart.
@@ -317,5 +318,38 @@ reading the marks. Data: `$GPAP_RESULTS/viv_rounds_20261222/api/`.
   1.00 to 1.01 with them on, with equal flags.
 - **On OpenCL** the update after each call gains 2.3x [1.8, 2.9], at 0.96 of CUDA's speed.
 - **Not measured:** satisfiable formulas, a second seed, and what a solver gains.
+
+## 12. What a change of an engine's clauses costs (2026-12-24)
+
+One `gpap_engine_update_clauses` that takes 4,000 clauses of six literals out and puts 4,000 in.
+Before (main `8cf876a`) one CPU core built every list of the formula again and all of it was
+uploaded; now the device makes the new lists from the old ones and only the change is uploaded
+(`cpp/src/splice.cpp`). Eight formulas with real learned clauses from the runs of a parallel
+solver, an Athena A100, the engine held to 8 GB. Milliseconds, the median of six updates. Data:
+`$GPAP_RESULTS/viv_rounds_20261222/`, `campaigns/vivr_upd1/` and `cheap/mix3.txt`.
+
+| clauses | CUDA before | now | OpenCL before | now | 200 out, 200 in: CUDA now |
+|---|---|---|---|---|---|
+| 32,000 | 2.9 | 2.4 | 3.2 | 3.4 | 0.6 |
+| 163,000 | 10 | 3.2 | 11 | 3.7 | 0.9 |
+| 604,000 | 31 | 4.0 | 42 | 4.4 | 1.9 |
+| 717,000 | 55 | 21 | 56 | 5.2 | 2.4 |
+| 1.9 million | 99 | 4.6 | 108 | 5.2 | 2.5 |
+| 3.4 million | 199 | 5.0 | 202 | 5.9 | 4.0 |
+| 7.1 million | 340 | 7.8 | 360 | 30 | 7.8 |
+| 19 million | 6,362 | 16 | 6,364 | 23 | 13 |
+
+- **The rows are now the larger part.** A change frees them and the next call fills them again: 3
+  to 30 ms here, more than the update itself on six of the eight formulas, on either backend. So
+  clauses still go in batches.
+- **In whole runs it matters on large formulas.** 38 recorded runs (3,000 to 82 million clauses)
+  replayed over OpenCL with every clause kept and new ones added every 2 s: 1.09x [1.03, 1.19]
+  as fast, changes included, and 1.30x [1.07, 1.74] on the ten of a million clauses and more, with
+  as many literals removed and new clauses found. On small formulas the walk is nearly all of the time.
+- **Reading back only what was added** (`gpap_engine_clauses_from`) takes 0.05 ms at every size;
+  the ids and marks of all clauses take 0.1 to 235 ms.
+- **Two medians stand out and are not explained:** 717,000 clauses on CUDA (its slowest update
+  took 53 ms) and 7.1 million on OpenCL; the other backend takes 5 and 8 ms there.
+- **Not measured:** another card, and changes of far more than 4,000 clauses.
 
 Not measured: issue 109.
