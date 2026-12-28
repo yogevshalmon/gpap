@@ -111,8 +111,9 @@ and three support kernels copy the rest (`cpp/src/splice.cpp`). They come out as
 would make them, item for item. On the host a change touches the clauses from the first removed
 one on (`cpp/src/host_clauses.hpp`), after the device has succeeded. A plug without the three
 kernels, and a change whose own upload does not fit, get a rebuild on the host. What is left to
-pay is the next call's rows, so clauses still go in batches: mining adds a width's clauses to its one probe
-engine (GitHub issues 65 and 131).
+pay is mostly the next call's rows ([VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §12), so
+clauses still go in batches: mining adds a width's clauses to its one probe engine (GitHub issues
+65 and 131).
 
 **Clause ids.** A clause is removed by its id, which never changes and is never given again: its
 position in the formula the engine was built from, or the next number when it was added. On the
