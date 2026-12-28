@@ -109,10 +109,12 @@ rows go, since a row has a word per long clause, and a sampler made on it before
 entries out, a few in, and the long clauses' numbers closed up, so the host uploads those alone
 and three support kernels copy the rest (`cpp/src/splice.cpp`). They come out as the builder
 would make them, item for item. On the host a change touches the clauses from the first removed
-one on (`cpp/src/host_clauses.hpp`), after the device has succeeded. A plug without the three
-kernels, and a change whose own upload does not fit, get a rebuild on the host. What is left to
-pay is mostly the next call's rows ([VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §12), so
-clauses still go in batches: mining adds a width's clauses to its one probe engine (GitHub issues
+one on, once the device has succeeded; one that removes clauses of three or more literals the
+engine was created with first reads them off that formula's lists, in one pass over the lists
+(`cpp/src/host_clauses.hpp`). A plug without the three kernels, and a change whose own upload does
+not fit, get a rebuild on the host. What is left to pay is mostly the next call's rows, and that
+pass where there is one ([VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §12), so clauses still
+go in batches: mining adds a width's clauses to its one probe engine (GitHub issues
 65 and 131).
 
 **Clause ids.** A clause is removed by its id, which never changes and is never given again: its

@@ -322,6 +322,8 @@ reading the marks. Data: `$GPAP_RESULTS/viv_rounds_20261222/api/`.
 ## 12. What a change of an engine's clauses costs (2026-12-24)
 
 One `gpap_engine_update_clauses` that takes 4,000 clauses of six literals out and puts 4,000 in.
+Those that go were added by an earlier update, as a solver's learned clauses are (for clauses the
+engine was created with, see below).
 Before (main `8cf876a`) one CPU core built every list of the formula again and all of it was
 uploaded; now the device makes the new lists from the old ones and only the change is uploaded
 (`cpp/src/splice.cpp`). Eight formulas with real learned clauses from the runs of a parallel
@@ -350,8 +352,13 @@ solver, an Athena A100, the engine held to 8 GB. Milliseconds, the median of six
   the ids and marks of all clauses take 0.1 to 235 ms.
 - **Two medians stand out and are not explained:** 717,000 clauses on CUDA (its slowest update
   took 53 ms) and 7.1 million on OpenCL; the other backend takes 5 and 8 ms there.
-- **A change of most of a formula is still faster rebuilt** (2026-12-28, a laptop's RTX 4080, CUDA,
-  a million clauses of two literals). As many out as in: 16 ms for 10,000 clauses, 57 ms for
+- **Removing clauses the engine was created with costs more:** where they have three or more
+  literals the host reads the first formula's lists once a change. On a laptop's RTX 4080 (CUDA,
+  2026-12-28, random formulas, half the clauses of two literals and half of three): 10 ms where
+  removing added ones takes 6 at 500,000 clauses, 30 for 7 at 2 million, 116 for 16 at 8 million; the
+  rebuild takes 4.3 s there. Data: `cheap/upd_created_laptop.txt`.
+- **A change of most of a formula is still faster rebuilt** (the same laptop and day, a million
+  clauses of two literals, `cheap/upd_binary_laptop.txt`). As many out as in: 16 ms for 10,000 clauses, 57 ms for
   100,000 and 184 ms for 500,000, where the rebuild takes 81, 87 and 122 ms.
 - **Not measured:** the table's changes on another card.
 
