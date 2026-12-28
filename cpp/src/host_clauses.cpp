@@ -227,6 +227,10 @@ void HostClauses::apply(const FormulaChange &g) noexcept {
         added_.resize(to);
     }
     base_long_ -= base_gone;
+    if (!base_long_) {                         /* nothing reads the first formula's lists again */
+        base_.reset();
+        std::vector<int32_t>().swap(base_slots_);
+    }
 
     const int32_t *lit = g.lits.data();
     for (const int32_t n : g.lens) {

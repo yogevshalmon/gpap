@@ -210,8 +210,8 @@ def _count_below(ptr, lo, hi, x_v, mask):
 @triton.jit
 def occ_runs(off_ptr, mid_ptr, cls_ptr, delta_ptr, runs_ptr, n_runs, at, BLOCK: tl.constexpr):
     """Where each run of the new occurrence lists starts: runs_ptr gets start (n_runs,), then
-    from (n_runs,), then one int32 that turns 1 if an entry was not where the host said (the
-    host zeroes it). grid = (ceil(n_runs/BLOCK),).
+    from (n_runs,), then one int32 that turns 1 if a long entry was not in the list the host
+    said (the host zeroes it). grid = (ceil(n_runs/BLOCK),).
 
     The host knows a run by its list, not by its position. Record j, five int32 at delta_ptr + at
     + 5 j: `what`, the literal of the list, `key`, `shift` (entries added less entries taken out

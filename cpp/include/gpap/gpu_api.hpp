@@ -121,10 +121,10 @@ class Gpu {
      * kernel on a device that cannot form its work group (the engine then dispatches scalar).
      * Running a missing key is GPAP_ERR_KERNEL with a message naming the plug. A host plug
      * running bcp.cl answers by opencl_launch.hpp (kernel_available). The engine takes an
-     * older path where a plug lacks a queue, probe or rebase kernel; sampling needs the
-     * trajectory, which only the CUDA plug has. A plug with a reason for a "no" (a program
-     * its device does not compile) may leave it as the last error, which an engine's creation
-     * reports. */
+     * older path where a plug lacks a queue, probe or rebase kernel, or one of those that change
+     * a formula's clauses (occ_runs, occ_shift, splice); sampling needs the trajectory, which
+     * only the CUDA plug has. A plug with a reason for a "no" (a program its device does not
+     * compile) may leave it as the last error, which an engine's creation reports. */
     virtual bool has_kernel(const char *key) const = 0;
     /* Run kernel `key` over the extent (n0, n1); an empty extent is a no-op. Asynchronous.
      * Every operation of a Gpu takes effect in call order: a run sees every earlier upload,

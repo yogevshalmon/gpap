@@ -345,7 +345,8 @@ extern "C" gpap_status gpap_engine_clause_marks(gpap_engine *e, int32_t *marks_o
         set_error("gpap_engine_clause_marks: %s must not be NULL", !e ? "engine" : "marks_out");
         return GPAP_ERR_ARG;
     }
-    return read_marks(e, 0, marks_out);
+    return gpap::guard_entry("gpap_engine_clause_marks",
+                             [&] { return read_marks(e, 0, marks_out); });
 }
 
 extern "C" gpap_status gpap_engine_clauses_from(gpap_engine *e, int64_t from, int64_t *ids_out,
@@ -360,5 +361,7 @@ extern "C" gpap_status gpap_engine_clauses_from(gpap_engine *e, int64_t from, in
     if (n_out) *n_out = has.count() - first;
     if (ids_out)
         for (int32_t c = first; c < has.count(); ++c) ids_out[c - first] = has.id(c);
-    return marks_out ? read_marks(e, first, marks_out) : GPAP_OK;
+    if (!marks_out) return GPAP_OK;
+    return gpap::guard_entry("gpap_engine_clauses_from",
+                             [&] { return read_marks(e, first, marks_out); });
 }
