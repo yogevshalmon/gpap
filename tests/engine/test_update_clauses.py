@@ -21,6 +21,14 @@ from tests.engine.test_add_clauses import _no_limit  # noqa: F401  (an autouse f
 pytestmark = pytest.mark.engine
 
 
+@pytest.fixture(autouse=True, params=["device", "host"])
+def _made_by(request, monkeypatch):
+    """Every test runs twice: the device makes the changed formula, and the host does
+    (GPAP_SPLICE=0), as for a plug without the kernels and a change whose upload does not fit."""
+    if request.param == "host":
+        monkeypatch.setenv("GPAP_SPLICE", "0")
+
+
 def _root(engine):
     """The literals the engine's baseline fixes, in DIMACS."""
     true = np.flatnonzero(engine.flushed_assignment())
@@ -308,6 +316,7 @@ def test_the_probe_follows_an_update():
     assert p.probe(size=1).conflicting.tolist() == [[1]]
     p.update_clauses(remove=[1], add=[[3]])
     assert p.clause_ids().tolist() == [0, 2, 3] and p.next_clause_id == 4
+    assert p.clause_ids(1).tolist() == [2, 3] and p.clause_ids(4).size == 0
     assert p.num_clauses == 3 and 3 not in p.free_variables().tolist()
     assert len(p.probe(size=1)) == 0
 

@@ -14,8 +14,9 @@
  *   7. a plug without the int64 word's kernels (a host that compiles bcp.cl once) refuses a
  *      formula that needs that word when the engine is created, naming the kernel;
  *   8. a change of the clauses uploads the change and not the formula, a plug without its kernels
- *      (or GPAP_SPLICE=0) gets the same engine from a rebuild, GPAP_SPLICE=check runs both, and a
- *      change whose launch fails keeps the old formula.
+ *      (or GPAP_SPLICE=0) gets the same engine from a rebuild, GPAP_SPLICE=check runs both and
+ *      fails where they differ, a change whose launch fails keeps the old formula, and the engine
+ *      counts every byte the plug gave it for the change.
  * One line per check; exit status 1 at the first that fails. tests/engine/test_host_plug.py
  * runs it.
  *
@@ -26,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,6 +55,10 @@ class Recorder final : public gpap::Gpu {
     int64_t uploaded = 0;               /* bytes, since the caller last set it to 0 */
     std::string lacks;                  /* a kernel this plug says it does not have */
     std::string fails;                  /* a kernel whose launch this plug refuses */
+    std::string spoils;                 /* a kernel whose first buffer this plug damages */
+    const gpap_engine *watched = nullptr;   /* at a "splice" launch, note this engine's count */
+    int64_t live = 0;                   /* bytes the plug has given and not got back */
+    int64_t uncounted = 0;              /* at the last such launch, those it did not count */
 
     Recorder(std::unique_ptr<gpap::Gpu> inner, int32_t warps, int fail_alloc, bool clock,
              bool word64)
@@ -70,13 +76,20 @@ class Recorder final : public gpap::Gpu {
 
     gpap_status alloc(size_t bytes, gpap::GpuMem *out) override {
         if (!take("alloc")) return GPAP_ERR_MEMORY;
-        return inner_->alloc(bytes, out);
+        return given(inner_->alloc(bytes, out), bytes, out);
     }
     gpap_status alloc_rows(size_t rows, size_t row_bytes, gpap::GpuMem *out) override {
         if (!take("alloc")) return GPAP_ERR_MEMORY;
-        return inner_->alloc_rows(rows, row_bytes, out);
+        return given(inner_->alloc_rows(rows, row_bytes, out), rows * row_bytes, out);
     }
-    void free(gpap::GpuMem m) override { inner_->free(m); }
+    void free(gpap::GpuMem m) override {
+        const auto it = given_.find(m);
+        if (it != given_.end()) {
+            live -= it->second;
+            given_.erase(it);
+        }
+        inner_->free(m);
+    }
     gpap_status zero(gpap::GpuMem m, size_t bytes) override { return inner_->zero(m, bytes); }
     gpap_status upload(gpap::GpuMem dst, const void *src, size_t bytes) override {
         uploaded += (int64_t)bytes;
@@ -106,7 +119,11 @@ class Recorder final : public gpap::Gpu {
             gpap::set_error("host-recorder: launch of '%s' refused (injected)", key);
             return GPAP_ERR_KERNEL;
         }
-        return inner_->run(key, n0, n1, args);
+        if (watched && !std::strcmp(key, "splice"))
+            uncounted = live - gpap_engine_mem_held(watched, GPAP_MEM_ALL);
+        const gpap_status st = inner_->run(key, n0, n1, args);
+        if (st == GPAP_OK && spoils == key) return inner_->zero(args.begin()->mem, 4);
+        return st;
     }
     double stated_clock_hz() const override { return clock_ ? inner_->stated_clock_hz() : 0.0; }
     int32_t resident_warps() const override { return warps_; }
@@ -119,6 +136,12 @@ class Recorder final : public gpap::Gpu {
     bool clock_;                        /* state the inner plug's clock, or none */
     bool word64_;                       /* have the int64 word's kernels (.p64), or none */
     int allocs_ = 0;
+    std::map<gpap::GpuMem, int64_t> given_;
+
+    gpap_status given(gpap_status st, size_t bytes, const gpap::GpuMem *out) {
+        if (st == GPAP_OK) live += given_[*out] = (int64_t)bytes;
+        return st;
+    }
 
     /* Record an allocation; false (and the message set) for the one to refuse. */
     bool take(const char *what) {
@@ -390,8 +413,16 @@ void check_change() {
             CHECK(sweep(e, 1, &unsat).empty() && !unsat, "8. and the engine usable");
             rec->fails.clear();
         }
+        if (way.spliced && way.rebuilt) {
+            rec->spoils = "splice";
+            CHECK(gpap_engine_update_clauses(e, gone, 1, in, in_lens, 3) == GPAP_ERR_ARG &&
+                      std::strstr(gpap_last_error(), "differs from the rebuilt formula's"),
+                  "8. GPAP_SPLICE=check fails the change where an array differs");
+            rec->spoils.clear();
+        }
         rec->uploaded = 0;
         rec->calls.clear();
+        rec->watched = e;
         CHECK(gpap_engine_update_clauses(e, gone, 1, in, in_lens, 3) == GPAP_OK, "8. the change");
         std::printf("     %lld bytes uploaded for the change%s%s%s\n", (long long)rec->uploaded,
                     *way.lacks ? ", without its kernels" : "",
@@ -402,6 +433,18 @@ void check_change() {
               "8. a change uploads the change, a rebuild the formula");
         CHECK(sweep(e, 1, &unsat) == std::vector<std::vector<int32_t>>{{1}},
               "8. and literal 1 fails afterwards");
+        if (way.spliced) {
+            /* At a launch the engine does not count the new formula yet. Whatever else it leaves
+             * out would grow with the change: so the rest of what it holds for the formula at the
+             * end, its counters, is the same after a change of 3 clauses and one of 500. */
+            const int64_t rest = gpap_engine_mem_held(e, GPAP_MEM_FORMULA) - rec->uncounted;
+            std::vector<int64_t> many;
+            for (int64_t id = 100; id < 600; ++id) many.push_back(id);
+            CHECK(gpap_engine_update_clauses(e, many.data(), 500, nullptr, nullptr, 0) == GPAP_OK,
+                  "8. a larger change");
+            CHECK(gpap_engine_mem_held(e, GPAP_MEM_FORMULA) - rec->uncounted == rest,
+                  "8. the engine counts the change's own buffers");
+        }
         gpap_engine_free(e);
     }
     if (set) setenv("GPAP_SPLICE", before.c_str(), 1);

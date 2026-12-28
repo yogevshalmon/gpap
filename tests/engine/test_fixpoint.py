@@ -317,6 +317,7 @@ def test_a_probe_budget_that_cuts_a_block_cuts_the_call(monkeypatch, chunks):
         assert (e.queue_stats()[0] > 0) != chunks, "the call ran on the wrong path"
         assert rec["stop"] == "max_tuples" and not rec["exhausted"], (budget, rec)
         assert rec["failed"].tolist() == [1] and rec["probed"] == budget, (budget, rec)
+        assert rec["folds"] == 1, "the fold of a call that ends with it counts"
         want, _ = _rounds_root(3, clauses)
         assert np.array_equal(_root(e), want)
 
