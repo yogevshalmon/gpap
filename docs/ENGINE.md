@@ -150,8 +150,8 @@ reached:
   nothing, a walk back from it along binary implications. A chain of failed literals, each
   failing only once the last is folded, is followed inside one pass instead of a round per link.
   The clause table this needs is built on the host at the first fold, from the occurrence lists
-  (read back from the device where the clauses have changed since the engine was created): the
-  device holds no clause-to-literal table.
+  (read back from the device once the host has let its copy go, at the latest when the clauses
+  change): the device holds no clause-to-literal table.
 - **Fixed counts.** Blocks are counts, never the rows, the batch or a time, and folds happen
   only between blocks, so the failed literals and their order are a function of the formula,
   unless a budget cuts the call. A block runs in one launch, or, on a device whose long kernels
