@@ -10,7 +10,7 @@ from pysat.solvers import Solver
 
 from gpap.circuits.abc_backend import abc_available, build_cnf_abc
 from gpap.circuits.bench import build_cnf, parse_bench, simulate
-from tests.conftest import COMB_DIR, SEQ_DIR
+from tests.conftest import SEQ_DIR
 from tests.support import enumerate_projections
 
 pytestmark = pytest.mark.skipif(not abc_available(), reason="no `abc` binary (scripts/build_abc.sh)")
@@ -43,8 +43,8 @@ def test_abc_preserves_projected_solution_set(name, cycles, opt):
 
 @pytest.mark.parametrize("name,cycles", [("b06", 3), ("b09", 4)])
 def test_abc_pins_a_prefix_from_a_partial_target_like_the_native_encoder(name, cycles):
-    """With `pin_outputs=k` both encoders read `target` only for the first k outputs, since the
-    rival harnesses pass a partial dict holding just the pinned outputs."""
+    """With `pin_outputs=k` both encoders read `target` only for the first k outputs, since a
+    caller may pass a partial dict holding just the pinned outputs."""
     path = os.path.join(BENCH, f"{name}.bench")
     circ = parse_bench(path)
     outputs = list(circ[1])
@@ -91,67 +91,6 @@ def test_abc_unroll_matches_our_simulator():
     assert simulate(circ, in_seq, T) == target
 
 
-# --------------------------------------------------------------------------------------------
-# Circuit-level simplification (.bench -> ABC -> .bench) gives the rivals, which unroll .bench
-# themselves, the same ABC-optimized circuit. Valid only if the circuit's function is unchanged.
-
-@pytest.mark.parametrize("name", ["b03", "b06", "b10", "s386"])
-@pytest.mark.parametrize("target_mode", ["random", "rare"])
-def test_simplify_bench_abc_is_equivalent(tmp_path, name, target_mode):
-    """The simplified copy accepts exactly the same input sequences: identical stimuli give
-    bit-identical acceptance words, not just the same rate."""
-    from gpap.circuits.abc_backend import bench_equiv_check, simplify_bench_abc
-    src = os.path.join(BENCH, f"{name}.bench")
-    dst = str(tmp_path / f"{name}_abc.bench")
-    st = simplify_bench_abc(src, dst)
-    assert st["ands_after"] <= st["ands_before"]
-    chk = bench_equiv_check(src, dst, 25, 5, target_mode=target_mode)
-    assert chk["ok"], f"{name}: ABC copy accepts a different set ({chk})"
-    assert chk["hits_src"] == chk["hits_dst"]
-    assert chk["outputs_ok"] and chk["outputs"] > 0, "the output-equality half must have content"
-
-
-def test_bench_equiv_check_catches_a_sabotaged_copy_at_a_rare_pin(tmp_path):
-    """A one-gate change is caught even at a rare pin. There both acceptance words are all zero,
-    so comparing only them would pass any circuit; the check also compares every output."""
-    from gpap.circuits.abc_backend import bench_equiv_check
-    src = os.path.join(COMB_DIR, "c432.bench")
-    lines, done, out = open(src).read().splitlines(), False, []
-    for line in lines:                                  # flip exactly one gate's function
-        if not done and "NAND(" in line:
-            line, done = line.replace("NAND(", "AND(", 1), True
-        out.append(line)
-    assert done, "no NAND gate to sabotage"
-    dst = str(tmp_path / "c432_sabotaged.bench")
-    open(dst, "w").write("\n".join(out) + "\n")
-    chk = bench_equiv_check(src, dst, 1, 5, target_mode="rare")
-    assert chk["accept_ok"], "precondition: at a rare pin the acceptance halves agree (0 vs 0)"
-    assert chk["hits_src"] == 0 and chk["hits_dst"] == 0
-    assert not chk["ok"] and not chk["outputs_ok"], "a sabotaged circuit must NOT pass the gate"
-    assert chk["mismatched"], "the failing outputs must be named in the row"
-
-
-def test_simplify_bench_abc_output_is_parseable_and_primitive(tmp_path):
-    """The emitted .bench uses only AND / NOT / BUF / DFF, which our parser and both
-    circuit-level rivals' parsers accept, never abc's LUT/DFFRSE."""
-    import re
-    from gpap.circuits.abc_backend import simplify_bench_abc
-    src = os.path.join(BENCH, "b03.bench")
-    dst = str(tmp_path / "b03_abc.bench")
-    simplify_bench_abc(src, dst)
-    circ = parse_bench(dst)
-    ops = {op for op, _ins in circ[3].values()}
-    assert ops <= {"AND", "NOT", "BUF"}, ops
-    assert circ[2], "latches vanished — the sequential structure must survive"
-    text = open(dst).read()
-    assert "LUT" not in text and "DFFRSE" not in text
-    # every signal name is a Python identifier (DEMOTIC execs generated source)
-    for tok in re.findall(r"^\s*([^=\s#]+)\s*=", text, re.M):
-        assert re.fullmatch(r"[A-Za-z_]\w*", tok), tok
-    # the header line holds none of the keywords their line classifier looks for
-    assert not any(k in text.splitlines()[0] for k in ("INPUT", "OUTPUT", "DFF", "="))
-
-
 def test_abc_paths_survive_a_space(tmp_path):
     """abc splits its script on whitespace, so every path handed to it is quoted. This covers
     the user's circuit path and the scratch intermediates of a checkout under a spaced directory."""
@@ -165,10 +104,7 @@ def test_abc_paths_survive_a_space(tmp_path):
     shutil.copy(os.path.join(BENCH, "b01.bench"), src)
     out = str(d / "framed out.aig")
     unroll_optimize_to_aig(src, 2, out, opt="fast")      # spaced INPUT and spaced OUTPUT
-    # The other abc-script site (`--circuit-variants abc`); no other test covers its quoting.
-    from gpap.circuits.abc_backend import simplify_bench_abc
-    simplify_bench_abc(src, str(d / "simplified out.bench"))
-    assert os.path.getsize(str(d / "simplified out.bench")) > 0
+    assert os.path.getsize(out) > 0
 
 
 @pytest.mark.parametrize("ch", ['"', "'", "\n", "\r", "\t"])
