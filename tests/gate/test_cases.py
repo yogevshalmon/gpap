@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from gpap.gate import oracle
-from gpap.gate.cases import (CALLS, LIST_CLAUSES, PROBE_WORK, Case, read_flat, split,
+from gpap.gate.cases import (CALLS, LIST_CLAUSES, PROBE_WORK, Case, most_literals, read_flat, split,
                              write_case)
 from gpap.gate.formulas import entries
 from gpap.gate.generate import random_cnf, random_formula
@@ -97,10 +97,40 @@ def test_every_clause_to_shorten_or_add_is_implied(tmp_path, i):
             assert len({abs(l) for l in c}) == len(c)
 
 
+@pytest.mark.core
+def test_no_clause_to_add_is_longer_than_the_engine_takes(tmp_path):
+    """The number of variables fixes how many literals an int32 word counts, and an engine on that
+    word refuses a longer clause later on (gpap_packed_shift, gpap_engine_add_clauses). A clause
+    of the formula that nearly fills it is therefore not made longer, and a short one still is."""
+    from gpap.engine._core import load
+    for nv in (3, 127, 128, 5_000, 4_194_303, 4_194_304, 8_388_607, 8_388_608, 40_000_000):
+        most, shift = most_literals(nv), load().gpap_packed_shift
+        assert shift(nv, most) < 32 == shift(nv, most + 1), nv
+    nv, long = 5_000_000, most_literals(5_000_000)
+    cnf = write_cnf(tmp_path / "f.cnf", nv, [list(range(1, long)), list(range(1, long + 1)), [7, 8, 9]])
+    a = np.load(write_case("x", cnf, tmp_path, 1).inputs)
+    for name in ("viv", "add"):
+        assert sorted(np.diff(a[f"{name}_off"]).tolist()) == [5, long, long]
+
+
+@pytest.mark.parametrize("i", [0, 2, 4, 5])
+def test_the_clauses_to_drop_are_the_formulas_own(tmp_path, i):
+    """`update` names clauses the engine was created with by their ids, the positions among those
+    that are not empty (gpap.h): each one once, some at every step, and never most of them."""
+    _, nv, clauses = random_formula(1, i)
+    a = np.load(write_case(f"random:1:{i}", write_cnf(tmp_path / "f.cnf", nv, clauses), tmp_path,
+                           1).inputs)
+    held = sum(1 for c in clauses if c)
+    drop, step = a["drop"], a["drop_step"]
+    assert len(set(drop.tolist())) == len(drop) and 0 <= drop.min() and drop.max() < held
+    assert step[0] == 0 and step[-1] == len(drop) <= held / 4 and (np.diff(step) > 0).all()
+    assert len(step) == len(a["add_step"])
+
+
 def test_a_large_formula_keeps_what_it_can_afford(tmp_path, monkeypatch):
     """Size takes away the calls that hold the formula in Python lists or need many rows, never
-    checking, probing or vivification, but it bounds the probes of every literal; an unsatisfiable
-    formula is not sampled."""
+    checking, probing, vivification or a change of the clauses, but it bounds the probes of every
+    literal; an unsatisfiable formula is not sampled."""
     rng = random.Random(1)
     cnf = write_cnf(tmp_path / "f.cnf", 300, random_cnf(rng, 300, 900, kmin=3, kmax=3))
     case = write_case("x", cnf, tmp_path, 1, answer="sat")
@@ -110,7 +140,7 @@ def test_a_large_formula_keeps_what_it_can_afford(tmp_path, monkeypatch):
     monkeypatch.setattr("gpap.gate.cases.LIST_CLAUSES", 100)
     monkeypatch.setattr("gpap.gate.cases.SAMPLE_CLAUSES", 100)
     case = write_case("x", cnf, tmp_path, 1, answer="sat")
-    assert set(small) - set(case.calls) == {"mine", "live", "sample", "sample_simplified"}
+    assert set(small) - set(case.calls) == {"mine", "sample", "sample_simplified"}
     assert np.load(case.inputs)["max_probes"] == PROBE_WORK // 900
     circuit = write_case("x", cnf, tmp_path, 1, circuit=("c.aig", 3))
     assert "encode" in circuit.calls and circuit.circuit == ["c.aig", 3]

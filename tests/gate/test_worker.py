@@ -15,6 +15,7 @@ from gpap.gate.compare import diff_arrays
 from gpap.gate.generate import random_formula
 from gpap.gate.oracle import Oracle
 from gpap.gate.reference import Propagator, lit_idx, ref_walk
+from gpap.gate.run import FEATURES
 from tests.conftest import BENCH_DIR, REPO_ROOT
 
 pytestmark = pytest.mark.engine
@@ -153,13 +154,25 @@ def test_a_bounded_search_stops_at_the_same_probe(tmp_path, monkeypatch):
 
 
 def test_the_live_engine_ends_as_a_fresh_one(planted):
-    """After every step of adding, folding, shortening in place and removing, the engine that lived
-    through it answers as one built from the clauses it should now have."""
+    """After every step of adding, folding, shortening in place and removing, clauses it was created
+    with too, the engine that lived through it answers as one built from the clauses it should now
+    have."""
     c, _, _, results, _, out = planted
-    live = answer(out, c.id, "live")
+    live = answer(out, c.id, "update")
     assert live["fresh"].tolist() == [True] * 3
-    f = results[c.id, "live"]["features"]
-    assert f["shortened"] > 0 and f["removed"] > 0
+    f = results[c.id, "update"]["features"]
+    assert f["shortened"] > 0 and f["removed"] > 0 and f["created_removed"] > 0
+
+
+def test_what_a_call_reports_is_what_the_report_looks_for(planted):
+    """A run in which something never happened warns of it, by the names in FEATURES: each is one
+    that its call reports, and nothing a call counts is missing there but the searches cut."""
+    c, _, _, results, _, _ = planted
+    said = {(name, call) for (_, call), ln in results.items() for name in ln["features"]}
+    first = {name: call for name, call in FEATURES.items() if (c.id, call) in results
+             and results[c.id, call]["status"] == "ok"}
+    assert first.items() <= said
+    assert {name for name, _ in said} - {"cut_searches"} <= set(FEATURES)
 
 
 @pytest.mark.skipif(OPENCL, reason="the OpenCL backend does not sample")
@@ -200,6 +213,17 @@ def test_a_formula_that_is_unsat_at_its_root_is_answered(tmp_path):
     assert results[c.id, "vivify"]["notes"]["root_conflict"]
 
 
+def test_the_two_engines_of_an_update_hold_one_formula(tmp_path):
+    """The last clause of this file has no closing 0. The library reads it, and the engine that
+    `update` builds beside the live one must have it too."""
+    cnf = tmp_path / "open.cnf"
+    cnf.write_text("p cnf 7 7\n1 2 3 0\n-1 4 5 0\n-2 4 0\n-3 5 6 0\n-4 -5 7 0\n1 6 7 0\n-6 -7\n")
+    c = write_case("open", cnf, tmp_path / "inputs", 1)
+    c.calls = ["update"]
+    _, _, out = run(tmp_path, [c])
+    assert answer(out, "open", "update")["fresh"].tolist() == [True] * 3
+
+
 def test_a_refuted_formula_has_one_answer(tmp_path):
     """Failed literals refute this formula after its clauses are read. Where a refuted root stopped
     depends on the kernel, so it stays out of the answer; and the live engine still ends as a
@@ -211,7 +235,7 @@ def test_a_refuted_formula_has_one_answer(tmp_path):
     results, _, out = run(tmp_path, [c])
     fix = answer(out, "refuted", "fixpoint")
     assert fix["unsat"] and fix["root"].size == 0
-    live = answer(out, "refuted", "live")
+    live = answer(out, "refuted", "update")
     assert live["fresh"].tolist() == [True] * 3 and live["fixed"].tolist() == [-1] * 3
 
 
@@ -219,9 +243,9 @@ def test_a_unit_that_refuted_the_live_engine_can_go_again(tmp_path):
     """Vivification shortens clauses here to units that refute the formula, and the next step
     removes some of them. The engine stays refuted (gpap.h), so a fresh one, which never had them,
     is no measure of it."""
-    c, _, _ = make(tmp_path, 647, seed=2, calls=["live"])
+    c, _, _ = make(tmp_path, 647, seed=2, calls=["update"])
     _, _, out = run(tmp_path, [c])
-    assert answer(out, c.id, "live")["fresh"].tolist() == [True] * 3
+    assert answer(out, c.id, "update")["fresh"].tolist() == [True] * 3
 
 
 def test_a_literal_the_live_engine_keeps_is_given_to_the_fresh_one(tmp_path):
@@ -234,13 +258,14 @@ def test_a_literal_the_live_engine_keeps_is_given_to_the_fresh_one(tmp_path):
     cnf = tmp_path / "kept.cnf"
     cnf.write_text("p cnf 10 10\n" + "".join(" ".join(map(str, c + [0])) + "\n" for c in clauses))
     c = write_case("kept", cnf, tmp_path / "inputs", 1)
-    c.calls = ["live"]
+    c.calls = ["update"]
     a = dict(np.load(c.inputs))
     a["add_lits"], a["add_off"] = np.array([x, u, v, y, z, y, z], np.int32), np.array([0, 3, 5, 7])
     a["add_step"], a["live_probes"] = np.array([0, 1, 2, 3]), np.array([[w]], np.int32)
+    a["drop"], a["drop_step"] = np.zeros(0, np.int64), np.zeros(4, np.int64)
     np.savez(c.inputs, **a)
     _, _, out = run(tmp_path, [c])
-    live = answer(out, "kept", "live")
+    live = answer(out, "kept", "update")
     assert live["fresh"].tolist() == [True] * 3 and live["fixed"][-1] == -1, live
 
 

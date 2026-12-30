@@ -2,7 +2,8 @@
 import numpy as np
 import pytest
 
-from gpap.gate.compare import Diff, diff_arrays, judge
+from gpap.gate.cases import CALLS
+from gpap.gate.compare import Diff, diff_arrays, judge, outcome
 
 A = {"implied": np.arange(5, dtype=np.int32)}
 B = {"implied": np.array([0, 1, 9, 3, 9], dtype=np.int32)}
@@ -86,3 +87,11 @@ def test_an_array_only_one_side_has_is_a_difference():
     """An answer that lost a part is not the same answer."""
     d, = diff_arrays({**A, "root": np.arange(2)}, A)
     assert (d.field, d.head) == ("root", "nothing")
+
+
+def test_what_needs_a_formula_that_is_not_refuted_may_be_refused():
+    """gpap.h refuses to vivify where the formula's own units conflict, so every call that vivifies
+    alone may be refused there and no other: `update` stops vivifying once its engine is refuted."""
+    said = {call: outcome({"call": call, "status": "refused", "code": 5, "message": "",
+                           "notes": {"root_conflict": True}}) for call in CALLS}
+    assert {k for k, v in said.items() if v == "rule"} == {"vivify", "vivify_prefix"}

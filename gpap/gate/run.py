@@ -36,7 +36,7 @@ from gpap.gate import formulas
 from gpap.gate.cases import CALLS, Case, write_case
 from gpap.gate.compare import BAD, SETTING, Verdict, diff_arrays, judge, outcome, settle
 from gpap.gate.generate import random_formula
-from gpap.gate.oracle import live_disagrees, read_oracle
+from gpap.gate.oracle import OWN_WORD, own_word, read_oracle
 from gpap.gate.trees import (BuildFailed, NothingToCompare, Side,  # noqa: F401
                              default_base, hold, locked, prepare, prune)
 
@@ -57,7 +57,8 @@ SETTINGS = {
 }
 #: The calls that are not made under a setting or on a backend, and why (gpap.h, docs/OPENCL.md). No
 #: other refusal is taken for granted.
-_NEEDS_QUEUE = dict.fromkeys(("vivify", "vivify_prefix", "live"), "refused there by gpap.h")
+_NEEDS_QUEUE = dict.fromkeys(("vivify", "vivify_prefix", "update"),
+                             "refused there by gpap.h")
 NOT_THERE = {"no-queue": _NEEDS_QUEUE, "no-restore": _NEEDS_QUEUE}
 NOT_ON = {"opencl": dict.fromkeys(("sample", "sample_simplified"), "not on opencl")}
 #: Formulas up to this size run under every setting; larger ones on the default alone.
@@ -66,7 +67,8 @@ SETTING_CLAUSES = 100_000
 #: these never happened says nothing about it, and says so.
 FEATURES = {"int64_engines": "check", "queued_launches": "check", "conflicting_tuples": "probe2",
             "folds": "fixpoint", "failed_literals": "fixpoint", "shortened": "vivify",
-            "mined": "mine", "removed": "live", "models": "sample", "encoded": "encode"}
+            "mined": "mine", "removed": "update", "created_removed": "update",
+            "models": "sample", "encoded": "encode"}
 MAX_CRASHES = 8                 # workers a side may lose before it is given up
 KEPT_ENV = ("GPAP_HOME", "GPAP_CUDA_LIB", "GPAP_OPENCL_LIB")
 KEPT_RUNS = 5                   # reports kept, newest first, where the gate names the folder
@@ -795,7 +797,7 @@ def _explain(opts, env: dict, r: Report) -> None:
 
 def _check(new: SideRun, r: Report) -> None:
     """Hold the new side's answers on the random and the saved cases to the reference, and read on
-    every case what `live` found by itself."""
+    every case what a call found by itself."""
     def note(case, call, found):
         r.checked.add((case, call))
         if found:
@@ -809,8 +811,8 @@ def _check(new: SideRun, r: Report) -> None:
         for call in c.calls:
             line = _answer(r.folder / "new", new.lines[c.id, call])
             if o is None:
-                if call == "live" and outcome(line) == "ok" and "fresh" in line["arrays"]:
-                    note(c.id, call, live_disagrees(line["arrays"]))
+                if call in OWN_WORD and outcome(line) == "ok":
+                    note(c.id, call, own_word(call, line["arrays"]))
             elif o.can_check(call) and outcome(line) == "ok":
                 note(c.id, call, o.check(call, inputs, line["arrays"]))
             elif o.can_check(call) and outcome(line) == "rule":

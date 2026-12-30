@@ -262,70 +262,106 @@ def mine(c: Context) -> dict:
     return {"clauses": out, "exhausted": np.array([m.exhausted.get(w, False) for w in MINED])}
 
 
-def live(c: Context) -> dict:
+def _clauses(p) -> tuple:
+    """The clauses a `LiteralProbe` was created with, as its engine numbers them: literals back to
+    back, and lengths. Read from the library and not from the file, or a file that two parsers
+    understand differently is a fault of the engine. An empty clause is not among them."""
+    from ctypes import c_int32
+    from gpap.engine import _core
+    f = p._formula
+    lens, _ = f.clause_arrays()
+    lits = np.empty(int(lens.sum(dtype=np.int64)), dtype=np.int32)
+    _core.check(_core.load().gpap_formula_clauses(f.handle, _core._p(lits, c_int32), None),
+                "clauses")
+    return lits, lens
+
+
+def _built(nv: int, lits, lens):
+    """A `LiteralProbe` on clauses given back to back with their lengths. Its own constructor takes
+    Python lists, which millions of clauses do not fit."""
+    from ctypes import byref, c_int32, c_void_p
+    from gpap.engine import LiteralProbe, _core
+    lits, lens, h = _core.i32(lits), _core.i32(lens), c_void_p()
+    _core.check(_core.load().gpap_formula_from_clauses(
+        nv, _core._p(lits, c_int32), _core._p(lens, c_int32), len(lens), byref(h)), "build formula")
+    p = LiteralProbe.__new__(LiteralProbe)
+    p._init(_core.Formula(h), None, None)
+    return p
+
+
+def update(c: Context) -> dict:
     """One engine over three steps, as a solver drives it: clauses added, proven units folded in,
-    the new clauses shortened in place, and half of the step before's removed. After each step a
-    fresh engine is built on the clauses that should now be there, with the literals that should be
-    fixed, and `fresh` says whether the two answer alike and fix the same: this call can fail with
-    no other side to compare with. An engine once refuted stays refuted whatever is removed
-    (gpap.h), so from then on what it should answer is a conflict for every set. Every clause added
-    is implied by the formula, so every removal is sound."""
-    from gpap.engine import LiteralProbe, read_dimacs
-    nv, clauses, _ = read_dimacs(c.case.cnf)
-    p = LiteralProbe(nv, clauses)
-    c._note(p.engine)
-    empty = [cl for cl in clauses if not cl]        # an empty clause takes no id (gpap.h)
-    held = dict(enumerate(cl for cl in clauses if cl))                  # id -> clause
+    the new clauses shortened in place, half of the step before's removed, and with them some of
+    those the engine was created with. After each step a fresh engine is built on the clauses that
+    should now be there, with the literals that should be fixed, and `fresh` says whether the two
+    answer alike and fix the same: this call can fail with no other side to compare with. An engine
+    once refuted stays refuted whatever is removed (gpap.h), so from then on what it should answer
+    is a conflict for every set. Every clause added is implied by the whole formula, so what is
+    proven here is sound whatever was removed."""
+    p = c.probe()
+    lits, lens = _clauses(p)
+    stays = np.ones(len(lens), dtype=bool)          # by id: the clauses it was created with
+    held: "dict[int, list[int]]" = {}               # id -> a clause added since, as it stands
     added = split(c.inputs["add_lits"], c.inputs["add_off"])
-    step = c.inputs["add_step"].tolist()
-    off = c.inputs["check_off"][:2001]
-    lits = c.inputs["check_lits"][:off[-1]]
+    step, drop = c.inputs["add_step"].tolist(), c.inputs["drop_step"].tolist()
+    set_off = c.inputs["check_off"][:2001]
+    sets = c.inputs["check_lits"][:set_off[-1]], set_off
     out = {"implied": [], "shortened": [], "fixed": [], "fresh": []}
     before: "list[int]" = []                        # what the last step left of its clauses
-    units: "list[int]" = []                         # fixed a step before, and taken since
-    for lo, hi in zip(step[:-1], step[1:]):
-        batch, refuted = added[lo:hi], p.unsat
+    # Fixed a step before, and taken since. The clause that fixed one may be the next to go.
+    units = np.zeros(0, dtype=np.int32) if p.unsat else p.assigned_literals()
+    for k in range(len(step) - 1):
+        batch, refuted = added[step[k]:step[k + 1]], p.unsat
+        gone = c.inputs["drop"][drop[k]:drop[k + 1]]
         ids = list(range(p.next_clause_id, p.next_clause_id + len(batch)))
-        p.update_clauses(remove=before[::2], add=batch)
+        p.update_clauses(remove=[*before[::2], *gone.tolist()], add=batch)
         # Looked at here: what the engine forgot in the update, the probes below may prove again.
-        kept = p.unsat or set(units) <= set(p.assigned_literals().tolist())
-        c.saw(removed=len(before[::2]))
+        kept = p.unsat or np.isin(units, p.assigned_literals()).all()
+        c.saw(removed=len(before[::2]), created_removed=len(gone))
+        stays[gone] = False
         for i in before[::2]:
             del held[i]
         held.update(zip(ids, batch))
         if not p.unsat:
             proven = -p.probe_tuples(c.inputs["live_probes"]).conflicting.reshape(-1)
             p.assume(proven)
-            units += proven.tolist()
+            units = np.concatenate([units, proven])
         if not p.unsat:
             new = p.next_clause_id
             keep, stats = p.engine.vivify(*flatten(batch), replace=ids)
             c.saw(shortened=stats.shortened)
             at = 0
-            for k, cl in enumerate(batch):
-                left = [l for l, kept in zip(cl, keep[at:at + len(cl)]) if kept]
+            for j, cl in enumerate(batch):
+                left = [l for l, stay in zip(cl, keep[at:at + len(cl)]) if stay]
                 at += len(cl)
                 if len(left) < len(cl):             # the shorter clause takes the next id
-                    del held[ids[k]]
-                    held[new], ids[k] = left, new
+                    del held[ids[j]]
+                    held[new], ids[j] = left, new
                     new += 1
             p._refresh()                            # a unit put back moves the root
         before = ids
-        implied = _implied(*p.engine.check_sets(lits, off)[:2])
-        if refuted:
-            fresh, twin_unsat = np.full(len(off) - 1, -1, dtype=np.int32), True
+        implied = again = _implied(*p.engine.check_sets(*sets)[:2])
+        if refuted:                                 # before this step
+            fresh, twin_unsat = np.full(len(implied), -1, dtype=np.int32), True
         else:
-            twin = LiteralProbe(nv, [*held.values(), *empty])
+            p.trim()                                # room for a second engine on a large formula
+            more, more_off = flatten(held.values())
+            twin = _built(p.num_vars, np.concatenate([lits[np.repeat(stays, lens)], more]),
+                          np.concatenate([lens[stays], np.diff(more_off)]))
             # What the live engine has fixed it keeps, whatever clause fixed it and whether that
             # is still there (gpap.h). So the twin is given what the live one had fixed a step
             # before and the units it took since, never what it has now: an engine that forgot
             # some of it would then be held to one that never knew.
             twin.assume(units)
-            fresh, twin_unsat = _implied(*twin.engine.check_sets(lits, off)[:2]), twin.unsat
-        same = kept and p.unsat == twin_unsat and np.array_equal(implied, fresh)
+            fresh, twin_unsat = _implied(*twin.engine.check_sets(*sets)[:2]), twin.unsat
+            settled = np.zeros(0, dtype=np.int32) if twin_unsat else twin.assigned_literals()
+            del twin                                # its memory is the live engine's again
+            again = _implied(*p.engine.check_sets(*sets)[:2])       # with its rows taken anew
+        same = (kept and p.unsat == twin_unsat and np.array_equal(implied, fresh)
+                and np.array_equal(implied, again))
         if not p.unsat:
-            units = p.assigned_literals().tolist()
-            same = same and sorted(units) == sorted(twin.assigned_literals().tolist())
+            units = p.assigned_literals()
+            same = same and np.array_equal(np.sort(units), np.sort(settled))
         out["implied"].append(implied)
         out["shortened"].append(sum(len(held[i]) < len(cl) for i, cl in zip(ids, batch)))
         out["fixed"].append(-1 if p.unsat else len(units))
@@ -380,7 +416,7 @@ def encode(c: Context) -> dict:
 
 
 RUNNERS = {f.__name__: f for f in (check, rows, apply, probe1, probe2, probe3, fixpoint, vivify,
-                                   vivify_prefix, mine, live, sample, sample_simplified,
+                                   vivify_prefix, mine, update, sample, sample_simplified,
                                    encode)}
 
 
