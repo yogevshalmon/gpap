@@ -415,7 +415,7 @@ extern "C" gpap_status gpap_sampler_run(gpap_sampler *s, int64_t n_target,
                 break;
             }
             /* Real wall, not sampling_s: a promise about how long the call takes (and in
-             * `gpap bench` also the rival's timeout, which must charge both sides or neither). */
+             * `gpap bench` also the CMSGen arm's timeout, which must charge both sides or neither). */
             if (s->opt.time_limit_s > 0 && elapsed_s() >= s->opt.time_limit_s) {
                 st.stop = GPAP_SAMPLE_STOP_TIME;
                 st.timed_out = st.n_models < n_target ? 1 : 0;
@@ -432,10 +432,8 @@ extern "C" gpap_status gpap_sampler_run(gpap_sampler *s, int64_t n_target,
                 window_start = st.chunks;
             }
             /* GIVE UP EARLY ONLY IF ASKED (grace_chunks > 0). A dry grace window is evidence
-             * the target is unreachable, and it used to END THE RUN BY DEFAULT: four chunks and
-             * ~2 s of a 60 s budget on the paper campaign's cells, where three of six did have
-             * samples the full budget found. A budget is a promise about how long the call may
-             * take, not a ceiling the loop may decline to approach; deciding a formula is
+             * that the target is unreachable, not proof: a longer run may still find samples. A
+             * budget is a promise about how long the call may take, so deciding that a formula is
              * hopeless is the CALLER's call. */
             if (grace > 0 && st.n_models == 0 && !cold
                     && st.chunks - window_start >= cold_size + grace) {

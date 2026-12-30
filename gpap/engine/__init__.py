@@ -1,10 +1,10 @@
-"""The GPAP engine — K-parallel GPU BCP over independent assumption sets (the novelty).
+"""The GPAP engine — K-parallel GPU BCP over independent assumption sets.
 
 The PYTHON FACE of the engine; the engine itself is the C++ library `libgpap` (cpp/), which C++
 consumers link directly. `_core.py` binds its C ABI with ctypes and `CnfFormula` / `BCPEngine` are
-thin facades over it: one implementation, two faces. Requires CUDA + libgpap (`core_available()`,
-built by scripts/build_core.sh); there is NO CPU path, and Triton is needed only to BUILD the
-library (`kernel_available()` reports whether this host could).
+thin facades over it: one implementation, two faces. Requires libgpap (`core_available()`, built by
+scripts/build_core.sh) and a GPU: CUDA, or OpenCL for everything but sampling. There is NO CPU path
+on CUDA, and Triton is needed only to BUILD the library (`kernel_available()` reports whether this host could).
 
 PACKED STATE: propagation runs in Triton kernels (cpp/kernels/bcp.py) over a packed clause
 word — low SHIFT bits = sat_count, high bits = the SUM of surviving literal indices mod the field
@@ -21,10 +21,10 @@ K independent sets, one BCP fixpoint each — `reset(K)` then `apply_and_propaga
 int32 literal-index matrix with -1 padding, one launch to fixpoint, read back through `conflict`
 / `assignment`; `check_sets(flat, offsets)` is the batched form the core chunks itself, and two
 one-call faces sit over it, `AssumptionChecker` ("propagate THESE sets") and `LiteralProbe`
-("propagate every k-SUBSET of this pool, within this budget"), which also owns the incremental
-flow `assume()` = reset(1) + apply_and_propagate(units) + recache_flush(). `BCPEngine.vivify`
-points the same primitive at clauses the formula implies: it returns which literals each can
-lose, and a `VivifyStats`. Fused trajectory sampling is the second: `reset(K)` then
+("propagate every k-SUBSET of this pool, within this budget"), whose `fixpoint` finds every failed
+literal. `BCPEngine.vivify` points the same primitive at clauses the formula implies: it returns
+which literals each can lose, and a `VivifyStats`. `update_clauses` changes the formula in place, and
+`set_mem_limit` caps the memory. Fused trajectory sampling is the second: `reset(K)` then
 `run_trajectory(order, n_support, B, seed, soft=...)` runs the whole randomized decide+propagate
 loop in one launch per chunk, and fully-assigned active rows are models.
 

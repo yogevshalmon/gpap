@@ -492,7 +492,7 @@ class GPUSampler:
 
         # What the core keeps per chunk: full compacted models for collect/verify, the plan's
         # gather set for an out_cap-only run, nothing for a pure timed run. keep_cap=0 means the
-        # core never gathers a row — the emission-symmetry property the rival comparison needs.
+        # core never gathers a row, so a timed run pays for no output.
         self._push_support(sup)
         pplan = self._build_projection_plan() if out_cap else None
         if keep_rows:

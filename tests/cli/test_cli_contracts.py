@@ -38,7 +38,7 @@ UNSAT = "p cnf 1 2\n1 0\n-1 0\n"
     ["sample", "X", "--time-limit", "nan"],         # nan < lo is False, so it passes any bound
     ["sample", "X", "--time-limit", "inf"],         # a cap that means "never" is not a cap
     ["mine", "X", "--seconds", "nan"],
-    ["bench", "X", "--time-limit", "0"],            # 0 would also be the rival's timeout
+    ["bench", "X", "--time-limit", "0"],            # 0 would also be CMSGen's timeout
 ])
 def test_degenerate_numbers_are_refused_at_parse_time(tmp_path, argv):
     argv = [a if a != "X" else _cnf(tmp_path, SMALL) for a in argv]
@@ -327,7 +327,7 @@ def test_unsat_proved_after_construction_is_still_printed(tmp_path, capsys, monk
 
 # ------------------------------------------------------------- the soundness tri-state
 # `pipeline.sound_verdict` reads a row's verdict and `merge_sound_check` folds two. Every
-# consumer (the bench table, the CLI, a paper's tables) imports them.
+# consumer (the bench table, the CLI, another program's) imports them.
 
 def test_the_verdict_readers_import_without_numpy():
     """`gpap.verdict` loads with the standard library alone, so a script can build a table from

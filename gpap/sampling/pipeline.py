@@ -1,5 +1,5 @@
-"""The end-to-end GPAP sampling pipeline shared by the Python API, the CLI, the benchmark
-driver and the Colab driver:
+"""The end-to-end GPAP sampling pipeline shared by the Python API, the CLI and the benchmark
+driver:
 
     parse -> construct (simplify/ELS) -> warmup -> two-stage entailed-clause mining ->
     contract-timed run -> optional quality/coverage pass
@@ -167,8 +167,7 @@ def soft_warning() -> str:
     """The warning printed whenever the soft config is in a portfolio: one string for both
     front-ends, kept beside the verdict it states."""
     return ("  [warn] --allow-soft: the soft risk-polarity config is in the portfolio. It raises\n"
-            "         success rate on tight circuits but is NOT uniform (Barbarik rejects it\n"
-            "         on 64 of the 65 circuit instances it can sample)\n"
+            "         success rate on tight circuits but is NOT uniform (it fails the uniformity test)\n"
             "         — do not use rows produced by it for a distribution claim.")
 
 
@@ -240,7 +239,7 @@ def sample_file(path, device=None, **kw):
 COV_BYTES_PER_CELL = 72
 
 # Peak host bytes the collection may take; small because this is a diagnostic readout that has
-# to fit beside the timed run on the smallest campaign box.
+# to fit beside the timed run on a small host.
 COV_HOST_BUDGET = int(os.environ.get("GPAP_COV_HOST_BUDGET", 1 << 31))       # 2 GiB
 
 
@@ -636,8 +635,7 @@ def sample_clauses(nv, clauses, support, device, *, simplify=True, els=True, n_t
             # WHICH valve, not merely that one fired: `target` | `time` | `chunks` |
             # `zero_yield` | `unsat` (gpap.engine._core.SAMPLE_STOP). Without it `chunk_capped`
             # conflates "spent its whole budget" with "gave up early", which are opposite facts,
-            # and a row that delivered nothing cannot be read -- as on the paper campaign's 15
-            # GPAP-zero cells, where the record does not say which happened.
+            # and a row that delivered nothing cannot be read.
             "stop": t.get("stop"),
             "wall_timed_s": wall,                             # the solver's sampling wall (timed run)
             "wall_total_s": wall_total,                       # e2e wall incl. construction+simplify+mining

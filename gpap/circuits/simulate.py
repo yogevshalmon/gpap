@@ -1,6 +1,6 @@
 """Bit-parallel circuit simulation: the REJECTION-SAMPLING baseline + end-to-end sample checking.
 
-For a circuit instance the trivial rival to any CNF sampler is simulate-and-filter: draw random
+For a circuit instance the trivial alternative to any CNF sampler is simulate-and-filter: draw random
 input sequences, run the circuit itself (64 patterns per machine word per gate, no CNF) and keep
 the ones whose last-cycle outputs hit the pinned target. It is perfectly uniform over the
 projected solution space and its rate is p_accept x simulation throughput, so the whole value of
@@ -12,8 +12,8 @@ bench.random_target's size-biased single draw); `simulate_check` is encoder-inde
 soundness, running every EMITTED sample through the circuit to verify the pinned outputs, which
 validates the whole unroll+Tseitin/ABC encoding and not just CNF clause satisfaction.
 
-Everything here is numpy uint64 bit-parallel on the CPU, deliberately: it is the baseline an
-adversarial reviewer gets for free, and it is already memory-bound.
+Everything here is numpy uint64 bit-parallel on the CPU, deliberately: it is a
+baseline that comes for free, and it is already memory-bound.
 """
 import time
 

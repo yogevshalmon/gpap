@@ -47,8 +47,8 @@ def gpu_mem_available(device: "int | None" = None, fraction: float = 1.0) -> int
 #: The `GPAP_VRAM_BUDGET_MIB` grammar, mirroring `env_budget_cap` in cpp/src/calibrate.cpp
 #: character for character: optional blanks, an optional '+', digits, nothing else. It is narrow
 #: on purpose. C's strtoll takes the longest numeric PREFIX, so a shared value like "1e3" parsed
-#: as 1 there and as nothing in Python — the engine capped to 1 MiB while the rival ran uncapped,
-#: which is the two-sides-capped-apart failure the cap exists to prevent. Outside the grammar,
+#: as 1 there and as nothing in Python — the engine capped to 1 MiB while Python, which reports
+#: the cap, read none. Outside the grammar,
 #: and past what the shift can hold, the answer is NO CAP rather than a small one.
 _CAP_GRAMMAR = __import__("re").compile(r"^[ \t]*\+?([0-9]+)[ \t]*$")
 _CAP_MAX_MIB = ((1 << 63) - 1) >> 20

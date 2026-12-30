@@ -23,8 +23,8 @@ import sys
 import time
 
 # Shared with the `gpap` CLI, validators included: this module owns its own parser and is also
-# invoked as `python -m gpap.benchmark`, so a bound living only in gpap/cli.py would be absent on
-# the campaign path (`--time-limit 0` here is also the rival subprocess's timeout).
+# invoked as `python -m gpap.benchmark`, so a bound living only in gpap/cli.py would be absent
+# there (`--time-limit 0` here is also the CMSGen subprocess's timeout).
 from gpap.cli import CIRCUIT_EXTS, _NONNEG_INT, _POS_INT, _POS_SECS, _k_cap_arg
 from gpap.sampling.pipeline import merge_sound_check, sound_verdict
 from gpap.verdict import PCT_WIDTH, fmt_pct
@@ -240,13 +240,13 @@ def _build_argparser():
                          "trajectory sampling is). Adds a ±%% spread column; per-seed raw "
                          "numbers land in the JSON")
     ap.add_argument("--mine", choices=["auto", "on", "off"], default="auto",
-                    help="entailed-clause mining: 'auto' (on, except ABC-encoded CNFs — their "
-                         "backbone is already gone) | 'on' (force) | 'off'")
+                    help="entailed-clause mining: 'auto' (on from 500 clauses up) | "
+                         "'on' (force) | 'off'")
     ap.add_argument("--twise", action="store_true",
                     help="also compute 2-wise coverage (the CMSGen paper's spread metric, "
                          "O(S^2) — opt-in; auto-enables n_cov=2000 if --n-cov unset)")
     ap.add_argument("--sim-baseline", action="store_true",
-                    help="(circuit instances) measure the rejection-sampling rival per instance "
+                    help="(circuit instances) measure the rejection-sampling baseline per instance "
                          "(random inputs + bit-parallel simulation, no CNF): p_acc column = "
                          "acceptance probability of the pinned target, rej/s = accepted "
                          "samples/s it achieves on this CPU")
@@ -277,7 +277,7 @@ def _build_argparser():
                          "confounds the comparison")
     ap.add_argument("--allow-soft", action="store_true",
                     help="add the soft risk-polarity config to the portfolio. Higher success on "
-                         "tight/deep circuits but NOT uniform (Barbarik rejects it on 64 of 65 circuits) — never "
+                         "tight/deep circuits but NOT uniform (it fails the uniformity test) — never "
                          "use for a distribution claim")
     ap.add_argument("--b", type=_POS_INT, default=8,
                     help="decisions per round (8 is the throughput sweet spot: fewer rounds while "
@@ -305,18 +305,17 @@ def _build_argparser():
                          "sweep: a 50-cycle b15 unroll parses for minutes before it samples")
     ap.add_argument("--max-vars", type=_POS_INT, default=None,
                     help="same, on variables")
-    # Default: the one scratch directory (gpap/paths.py). The campaign driver passes its own
-    # `--scratch "$OUT/cnf"`, which keeps a row's input beside the row, and is unaffected.
+    # Default: the one scratch directory (gpap/paths.py).
     ap.add_argument("--scratch", default=None,
-                    help="where converted circuit CNFs and the rival's sample file are written "
+                    help="where converted circuit CNFs and CMSGen's sample file are written "
                          "(default: <repo>/.gpap/tmp)")
     ap.add_argument("--keep-cnf", action="store_true",
                     help="keep each converted circuit CNF in --scratch after its row finishes. "
                          "Default: delete it — a full matrix (encoders x targets x depths) of "
-                         "deep unrolls is tens of GB, which fills a Colab disk mid-sweep")
+                         "deep unrolls is tens of GB, which can fill a disk mid-sweep")
     ap.add_argument("--output", default=None,
-                    help="results JSON. Written INCREMENTALLY (after every row) so a dropped "
-                         "Colab session keeps everything finished so far")
+                    help="results JSON. Written INCREMENTALLY (after every row) so an "
+                         "interrupted run keeps everything finished so far")
     ap.add_argument("--resume", action="store_true",
                     help="skip (instance, encoder) rows already present in --output and append "
                          "to it — re-run the same command after an interruption")
@@ -428,7 +427,7 @@ def main(argv=None):
                       if (r.get("engine") or {}).get("core") not in (None, here)
                       or ((r.get("engine") or {}).get("core") is None and r.get("engine"))}
             # A REBUILD of the same version is not a different engine: the stamp is the build id
-            # and a staged campaign rebuilds per VM, so only a VERSION change is loud.
+            # and a rebuild is common, so only a VERSION change is loud.
             ver = lambda c: c.split("+", 1)[0]          # noqa: E731 -- "libgpap 0.3.0"
             rebuilt = sorted(c for c in others if ver(c) == ver(here))
             changed = sorted(c for c in others if ver(c) != ver(here))
@@ -561,8 +560,7 @@ def _cpu_info():
 def _gpu_info(device=None):
     """The device as libgpap sees it now (`gpap.engine.device_info`), or "none" where it sees
     none: provenance never stops a run that wrote rows without a device (all skipped). Each call
-    reads afresh, so a rival row's `free_gb` is its own: the paper's tables flag a cell from its
-    row's reading (`host_provenance`). Where no engine holds the device a read makes and frees a
+    reads afresh, so a row's `free_gb` is its own (`host_provenance`). Where no engine holds the device a read makes and frees a
     context, so the bench, which saves after every instance, reads once a run (`main`)."""
     from gpap.engine.device import device_info
     try:

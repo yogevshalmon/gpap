@@ -7,7 +7,7 @@ bit-identical?" — pinned K, one config, one seed, compare model COUNTS (docs/B
 
     git worktree add /tmp/base HEAD
     export GPAP_LIB=$(readlink -f build/libgpap.so)      # ONE lib for both arms
-    scripts/perf_ab_trees.py --base /tmp/base --head . --sk-glob 'benchmarks/sampling/3*.cnf'
+    scripts/perf_ab_trees.py --base /tmp/base --head . --sk-glob 'benchmarks/sampling/*.cnf'
 
 Arms select the package by cwd + PYTHONPATH, never `pip install`, so the two trees cannot shadow
 each other. Point GPAP_LIB at a single build when no C++ changed — otherwise you are also
@@ -18,13 +18,8 @@ MHz *within* a run, so two sequential sweeps cannot resolve anything smaller tha
 therefore run back-to-back in the same session with the arm ORDER ALTERNATED per rep, and each
 arm is scored by its best rep.
 
-`--k-cap` is pinned identically on both arms so this measures the code change alone, not the
-separate VRAM-proportional-cap change (whose effect is a different question, already answered).
-
-Cells deliberately span all three code paths the refactor touched:
-  * sk_ CNFs        - small M, where the VRAM-proportional cap binds
-  * circuit unrolls - large M, boost inactive         (batch_size == K)
-  * an --n-cov cell - the COVERAGE path, where `smp.K = min(...)` became `pin_batch(...)`
+`--k-cap` is pinned identically on both arms, so this measures the code change alone. It measures
+only the sampler (`gpap bench`).
 """
 import argparse
 import json
@@ -115,7 +110,7 @@ def main():
         ratios.append(h / b)
         mb, mh = meta[key]["base"], meta[key]["head"]
         print(f"{cell:<9}{name:<17}{b:>13,.0f}{h:>13,.0f}{h / b:>11.3f}"
-              f"   {str(mb.get('Kf')) + '/' + str(mh.get('batch')):>17}"
+              f"   {str(mb.get('batch')) + '/' + str(mh.get('batch')):>17}"
               f"  {mb.get('models')}/{mh.get('models')}")
     if ratios:
         g = statistics.geometric_mean(ratios)

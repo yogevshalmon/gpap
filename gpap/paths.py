@@ -11,8 +11,8 @@ about symlinks, `..` or `~` — there is one implementation and nothing to keep 
 
 Repo-local by default, deliberately. These artifacts run to gigabytes once benchmarks are
 fetched, and a home directory is the wrong place to put them silently: on a shared or quota'd
-machine — the normal case for artifact evaluation — that is the difference between a build that
-works and one that fails halfway with no obvious cause. Keeping them beside the checkout also
+machine that is the difference between a build that works and one that fails halfway with no obvious
+cause. Keeping them beside the checkout also
 means removing the checkout removes everything it created.
 
 Set `GPAP_HOME` to override (a fast scratch filesystem, a shared read-only tool install).

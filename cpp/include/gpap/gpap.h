@@ -5,7 +5,8 @@
  * non-falsified literals, high bits hold the modular sum of the surviving literal indices, so
  * at count 1 the field is the forced literal (docs/ENGINE.md). Two entry points: (1) batched
  * assumption checking, gpap_engine_reset + gpap_engine_apply; (2) fused trajectory sampling,
- * gpap_engine_reset + gpap_engine_trajectory.
+ * gpap_engine_reset + gpap_engine_trajectory. Built on (1): gpap_check_sets, gpap_probe_* and
+ * gpap_vivify. gpap_engine_update_clauses changes the formula in place.
  *
  * The library owns every device allocation and links no GPU library: it opens libcuda, or the
  * OpenCL library under $GPAP_BACKEND=opencl (part of the engine: see gpap_backend below), at

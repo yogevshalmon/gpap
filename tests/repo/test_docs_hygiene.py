@@ -26,7 +26,7 @@ FINDINGS = REPO / "docs" / "findings"
 SOURCE_TREES = ("cpp", "gpap", "scripts", "tests", "examples", "docs")
 #: ...plus the front doors, which are not in any tree.
 ROOT_DOCS = ("README.md", "CLAUDE.md", "CONTRIBUTING.md", "CHANGELOG.md", "THIRD_PARTY.md")
-SOURCE_SUFFIXES = (".py", ".c", ".h", ".cpp", ".hpp", ".sh", ".md", ".tex", ".toml", ".cff")
+SOURCE_SUFFIXES = (".py", ".c", ".h", ".cpp", ".hpp", ".sh", ".md", ".toml", ".cff")
 
 #: A path that must exist. Narrow on purpose: a dead `docs/...` or front-door path is always our
 #: bug, while matching any source path in prose would give false positives.
@@ -58,12 +58,9 @@ def _tracked_files():
 
 
 def _readable(path):
-    """The file's text as a reader sees it: LaTeX escapes (`\\_`, `\\&`) undone and each
-    interpolated `{...}` replaced by the wildcard `*`, so escaped and f-string paths still match.
-    """
+    """The file's text with each interpolated `{...}` replaced by the wildcard `*`, so f-string
+    paths still match."""
     text = path.read_text(encoding="utf-8", errors="replace")
-    if path.suffix == ".tex":
-        text = text.replace("\\_", "_").replace("\\&", "&")
     return re.sub(r"\{[^{}\n]*\}", "*", text)
 
 
