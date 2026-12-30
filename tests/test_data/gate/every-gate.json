@@ -1,0 +1,6 @@
+{
+ "seed": 1,
+ "answer": "sat",
+ "cycles": 3,
+ "showed": "encode: an XOR gate encoded one clause short passed the gate, whose circuits had no XOR gate"
+}
