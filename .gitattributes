@@ -4,11 +4,10 @@
 *.ico  binary
 
 # Agent-facing, and only that: in the repository, never in an archive. `git archive` honours this,
-# and both the artifact packager (eval/artifact/make_artifact.sh) and GitHub's zip download use it.
+# and so does GitHub's zip download.
 #
 # `.github/` deliberately STAYS in the archive: `ci.yml` is the only place that documents building
-# the engine with no GPU and no CUDA toolkit (the libcuda stub, the AOT compile for one arch), and
-# that is evidence an artifact evaluator wants rather than clutter.
+# the engine with no GPU and no CUDA toolkit, which someone building from an archive wants.
 #
 # Adding a line here is also a promise to reword whatever names the file: it vanishes from every
 # tarball while staying in the checkout, so a reference to it dangles for everyone who unpacks one

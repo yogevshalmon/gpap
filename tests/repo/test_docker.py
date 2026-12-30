@@ -1,18 +1,20 @@
 """The tool's Docker image: what goes into it and how it starts, checked without Docker.
 
-  * the build context leaves out local state and every paper's data;
+  * the build context leaves out local state, and no tracked file;
   * the entry point compiles libgpap for the visible GPU alone, and hands it to the loader;
   * the paths the Dockerfile runs exist;
   * the entry point parses.
 
-Building and running the image needs Docker and a GPU; `eval/artifact/check_image.sh` does that.
+Building and running the image needs Docker and a GPU, and no test does it.
 Host-only: these read files and run `bash -n`.
 """
+import fnmatch
 import pathlib
 import re
 import subprocess
 
-from eval import paths as eval_paths
+import pytest
+
 from gpap import paths
 from tests.conftest import REPO_ROOT
 
@@ -26,18 +28,43 @@ def _code(path):
                      if not line.lstrip().startswith("#"))
 
 
-def test_the_dockerignore_keeps_local_state_and_paper_data_out(monkeypatch):
-    """A tool image built from a clone must not carry the developer's virtualenv, built tools,
-    runs or git history; one built from an artifact archive must not carry the paper's rows,
-    because the tool image knows no paper. The managed names come from their owners."""
-    monkeypatch.delenv("GPAP_EXPERIMENTS", raising=False)
-    lines = (REPO / ".dockerignore").read_text().splitlines()
-    ignored = {line.strip().rstrip("/") for line in lines
-               if line.strip() and not line.lstrip().startswith("#")}
-    required = {".git", ".venv", paths.DIRNAME, pathlib.Path(eval_paths.experiments_dir()).name,
-                "build", "artifact-data", "MANIFEST.*", "README-ARTIFACT.md"}
-    assert not required - ignored, \
-        f".dockerignore lets these into the tool image: {sorted(required - ignored)}"
+def _dockerignore():
+    """The patterns of the root .dockerignore."""
+    return {line.strip().rstrip("/") for line in (REPO / ".dockerignore").read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")}
+
+
+def _ignored(path, patterns):
+    """Whether Docker's context filter drops this relative path: a pattern matching the path or
+    any directory above it, with `**/` matching at any depth."""
+    parts = path.split("/")
+    for i in range(1, len(parts) + 1):
+        for pat in patterns:
+            if fnmatch.fnmatchcase("/".join(parts[:i]), pat) or (
+                    pat.startswith("**/") and fnmatch.fnmatchcase(parts[i - 1], pat[3:])):
+                return True
+    return False
+
+
+def test_the_dockerignore_keeps_local_state_out():
+    """An image built from a clone must not carry the developer's virtualenv, built tools or git
+    history. The managed name comes from its owner."""
+    required = {".git", ".venv", paths.DIRNAME, "build"}
+    assert not required - _dockerignore(), \
+        f".dockerignore lets these into the image: {sorted(required - _dockerignore())}"
+
+
+def test_the_dockerignore_drops_no_tracked_file():
+    """/opt/gpap in the image is the checkout: a pattern that also matches a tracked file would
+    leave a hole only a user of the image finds."""
+    assert _ignored("a/__pycache__/x.pyc", _dockerignore()), "the matcher finds nothing"
+    try:
+        tracked = subprocess.run(["git", "-C", str(REPO), "ls-files"], capture_output=True,
+                                 text=True, check=True).stdout.split()
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        pytest.skip("no git here: the tracked files are unknown")
+    dropped = [p for p in tracked if _ignored(p, _dockerignore())]
+    assert not dropped, f".dockerignore drops tracked files from the image: {dropped[:10]}"
 
 
 def test_the_entrypoint_compiles_for_the_visible_gpu_and_hands_it_to_the_loader():

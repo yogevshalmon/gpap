@@ -23,15 +23,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
       - name: No torch was installed
-        # gpap, its tests and eval/ never import torch (GitHub issue 107); a dependency that
-        # brought it back would show here first.
+        # gpap and its tests never import torch (GitHub issue 107); a dependency that brought it
+        # back would show here first.
         run: python -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('torch') is not None)"
       - name: Ruff (lint)
-        run: ruff check gpap tests scripts eval cpp examples docs/assets/tools
+        run: ruff check gpap tests scripts cpp examples docs/assets/tools
       - name: CPU smoke suite (GPU tests auto-skip off-CUDA)
         run: pytest -m "not gpu and not slow" -q
-      - name: Eval-layer tests (not in the default run)
-        run: pytest tests/experiments -m "not gpu and not slow" -q
 
   build-core:
     # The engine core builds WITHOUT a GPU, WITHOUT the CUDA toolkit and WITHOUT the NVIDIA
@@ -49,11 +47,11 @@ jobs:
         # triton ONLY. The AOT path must not need torch, which gpap does not install: triton's
         # NVIDIA backend reports itself inactive unless torch is installed AND a GPU is present,
         # so the build names the arch instead (cuda_device.py asks the driver where there is one).
-        # The version comes from the artifact's lock: a newer triton is where a silent
-        # miscompile would come from, so CI builds with the one the published rows were built with.
+        # The version is the `build` extra's pin (pyproject.toml): a newer triton is where a silent
+        # miscompile would come from.
         run: |
           python -m pip install --upgrade pip
-          pip install -c eval/artifact/requirements-artifact.txt triton numpy
+          pip install -e ".[build]"
       - name: AOT-compile the kernels for sm_80 (no GPU needed)
         run: python cpp/tools/build_kernels.py --arch 80
       - name: Build libgpap
