@@ -64,7 +64,7 @@ RUN mkdir -p /opt/gpap-image \
 ARG GPAP_VERSION=dev
 ARG GPAP_REVISION=unknown
 LABEL org.opencontainers.image.title="gpap" \
-      org.opencontainers.image.description="GPU-parallel assignment propagation, and the SAT and circuit sampler built on it" \
+      org.opencontainers.image.description="Boolean constraint propagation on the GPU, and the SAT applications built on it" \
       org.opencontainers.image.source="https://github.com/yogevshalmon/gpap" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="$GPAP_VERSION" \

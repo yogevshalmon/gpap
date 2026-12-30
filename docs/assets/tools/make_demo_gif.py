@@ -1,9 +1,9 @@
-"""Render the README's terminal demo GIF from a verbatim `gpap sample` cast.
+"""Render the terminal demo GIF of docs/SAMPLING.md from a verbatim `gpap sample` cast.
 
 The text below is copied from a real `gpap sample` run; the ONE edit is the line wrapping. The
 two long lines are wrapped at a token boundary with a hanging indent — tidier than a terminal,
 which hard-wraps mid-token and indents nothing — which is what keeps the frame 812px wide at one
-pixel per pixel in the README. Capture recipe: docs/assets/README.md.
+pixel per pixel on the page. Capture recipe: docs/assets/README.md.
 
 IT IS A TRANSCRIPT, NOT A BENCHMARK. The rates in it are one run on one laptop GPU and belong to
 no table; how published throughput is measured is `docs/BENCHMARKING.md`. That is also why the

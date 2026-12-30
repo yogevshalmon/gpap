@@ -11,7 +11,7 @@
 | `favicon/` | hand-drawn 16 / 24 / 32 px marks + `favicon.ico` | a docs site, PyPI project links |
 | `avatar/` | 1024px tiles, inset so a circle crop keeps the pin ring | GitHub avatar, PyPI |
 | `social/` | 1280×640 card | GitHub → Settings → Social preview (**upload manually**; a repo file is not picked up) |
-| `demo/` | the terminal recording in the README | README only |
+| `demo/` | the terminal recording of `gpap sample` | `docs/SAMPLING.md` only |
 | `tools/` | the generators for `demo/`, `social/` and the `propagate` loops | run them, do not hand-edit their output |
 
 ## Rules that keep the mark intact

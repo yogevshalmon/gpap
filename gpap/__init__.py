@@ -1,13 +1,14 @@
-"""GPAP — GPU-parallel (partial) assignment propagation and CircuitSAT sampling.
+"""GPAP — GPU-parallel (partial) assignment propagation.
 
 The reusable primitive is `gpap.engine`: K-parallel sum-trick BCP over independent partial
-assignments, with fused trajectory kernels. The flagship application is `gpap.sampling`,
-guaranteed-valid SAT solution sampling. `gpap.circuits` converts sequential and combinational
-circuits into unrolled projected-sampling CNFs.
+assignments, with fused trajectory kernels. The applications on it are assumption checking,
+probing and vivification (`gpap.engine`), entailed-clause mining (`gpap.mining`) and solution
+sampling (`gpap.sampling`), which the functions here front. `gpap.circuits` converts sequential
+and combinational circuits into unrolled projected-sampling CNFs.
 """
 __version__ = "0.5.0"
 
-# THE tier-0 contract (docs/PYTHON_API.md: `__all__` is the supported API).
+# The top-level contract (docs/PYTHON_API.md: `__all__` is the supported API).
 __all__ = ["sample", "sample_clauses", "sample_circuit", "set_mem_limit", "set_mem_reserve",
            "MAX_SAMPLES", "__version__"]
 
