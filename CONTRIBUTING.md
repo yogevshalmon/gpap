@@ -135,9 +135,10 @@ The engine:
   (`exact_terms` in `cpp/src/engine.cpp`). A new buffer goes there, or
   `tests/engine/test_mem_limit.py` fails under a tight limit or a small default budget. Under a
   limit a smaller batch refits the row state to itself (`ensure_state`'s `fit`), as it does
-  under the default budget where nothing fits beside the rows it keeps, and only a
-  caller that re-initializes every row afterwards may ask for that: a refit under `apply` or a
-  trajectory loses the rows.
+  under the default budget where nothing fits beside the rows it keeps; a queued call of the only
+  engine under a limit refits only past the rows its own sizing left room for (`rows_may_stay`).
+  Only a caller that re-initializes every row afterwards may ask for a refit: under `apply` or a
+  trajectory it loses the rows.
 - The batch comes from the memory model (`gpap_row_bytes`, `cpp/src/calibrate.cpp`) and the batch
   rule (`size_rows`, `cpp/src/memory.cpp`; under the default budget on a measured device,
   `engine_batch` then cuts it to what fits beside the buffers the engine keeps), never from a

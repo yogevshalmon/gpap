@@ -401,41 +401,63 @@ static bool exact_sizing(const gpap_engine *e) {
            acct.limit > 0;
 }
 
+/* Device bytes this engine holds: its own buffers and its formula's, which is its alone while
+ * no other engine runs on it (one formula per engine today). Where a formula is ever shared, the
+ * "others" here and in engine_batch must count it once, on the account, not once per engine. */
+static int64_t engine_held(const gpap_engine *e) {
+    return e->mem.held() + (e->fs ? e->fs->mem.held() : 0);
+}
+
+bool gpap::rows_may_stay(const gpap_engine *e) {
+    gpap::MemState acct;
+    return e->mem.account && gpap::mem_state(e->mem.account, &acct) == GPAP_OK && acct.limit > 0 &&
+           acct.held <= engine_held(e);
+}
+
 /* The row state for K rows. A buffer only grows, so a smaller batch keeps a bigger one's rows,
  * except with `fit`: then a buffer bigger than K rows is given back and taken at K's size. The
  * sizing credits the engine's own row state as reused by the next batch (engine_batch), which
  * holds for a bigger batch and, under an exact bound, only if a smaller one fits its buffers to
  * itself. Only a caller that re-initializes every row afterwards may pass `fit` (a reset, a
  * queued call's start): apply and trajectory run on rows whose contents a refit would lose.
- * `keep` (> K) spares buffers of up to that many rows: a chunk loop's short last chunk keeps
- * the rows its first chunk took, which the call's sizing already counted (engine_reset_keeping). */
+ * `keep` (> K) spares buffers of up to that many rows, which the call's sizing already counted: a
+ * chunk loop's short last chunk keeps the rows its first chunk took (engine_reset_keeping), and
+ * a queued call those of a bigger one before it (rows_may_stay). */
 static gpap_status ensure_state(gpap_engine *e, int32_t K, bool fit = false, int32_t keep = 0) {
     /* gpap_trail_cap (calibrate.cpp) is the one definition, shared with the sizing model. */
     const int32_t cap = gpap_trail_cap(e->fs->num_vars);
     if (cap > e->trail_cap) e->trail_cap = cap;
     const size_t keep_rows = (size_t)std::max(K, keep);
-    auto size = [&](DevBuf &b, size_t row_bytes) {
-        if (fit && b.bytes > keep_rows * row_bytes) b.release();
-        return b.reserve(e->mem, (size_t)K * row_bytes);
-    };
     /* The packed words and the trail are ROW BUFFERS, which a plug whose device limits one
      * buffer may hold in pieces of whole rows (Gpu::alloc_rows; engine_batch sizes them as
      * such). The bitmap is held whole: a trail row is wider than sixteen bitmap rows (4(N + the
      * trail's slack) bytes against 4 ceil(N / 16)), so every batch the pieces allow keeps it
      * under the limit, and a split bitmap would be a path no batch runs. engine_batch counts it
      * whole, so that holds even where it would not. */
-    auto rows = [&](DevBuf &b, size_t row_bytes) {
-        if (fit && b.bytes > keep_rows * row_bytes) b.release();
-        return b.reserve_rows(e->mem, (size_t)K, row_bytes);
+    struct RowBuf {
+        DevBuf *b;
+        size_t row_bytes;
+        bool pieces;
     };
-    GPAP_TRY(rows(e->packed, (size_t)e->fs->num_long * e->fs->pw() * sizeof(int32_t)));
-    GPAP_TRY(size(e->abits, (size_t)e->fs->nw * sizeof(int32_t)));
-    GPAP_TRY(size(e->active, 1));
-    GPAP_TRY(size(e->conflict, 1));
-    GPAP_TRY(rows(e->trail, (size_t)e->trail_cap * sizeof(int32_t)));
+    std::vector<RowBuf> state = {
+        {&e->packed, (size_t)e->fs->num_long * e->fs->pw() * sizeof(int32_t), true},
+        {&e->abits, (size_t)e->fs->nw * sizeof(int32_t), false},
+        {&e->active, 1, false},
+        {&e->conflict, 1, false},
+        {&e->trail, (size_t)e->trail_cap * sizeof(int32_t), true},
+    };
     for (DevBuf *b : {&e->nprops, &e->nops, &e->ndecs, &e->nrounds})
-        GPAP_TRY(size(*b, sizeof(int32_t)));
-    for (int i = 0; i < GPAP_SLOTS; ++i) GPAP_TRY(size(e->slots[i].mask, 1));
+        state.push_back({b, sizeof(int32_t), false});
+    for (Selection &sel : e->slots) state.push_back({&sel.mask, 1, false});
+    /* A refit gives back every buffer that is too big before it takes one: under a limit lowered
+     * since, one taken while the rest still hold the old rows would be refused, on this call and
+     * on every later one. */
+    if (fit)
+        for (const RowBuf &r : state)
+            if (r.b->bytes > keep_rows * r.row_bytes) r.b->release();
+    for (const RowBuf &r : state)
+        GPAP_TRY(r.pieces ? r.b->reserve_rows(e->mem, (size_t)K, r.row_bytes)
+                          : r.b->reserve(e->mem, (size_t)K * r.row_bytes));
     return GPAP_OK;
 }
 
@@ -457,9 +479,10 @@ static gpap_status drop_rows(gpap_engine *e, gpap_status st) {
 
 /* Bytes the engine holds in the row state ensure_state grows, which its next batch reuses: a
  * buffer grows in place and frees itself before it allocates, so a new batch never needs these
- * bytes and its own at once, and under an exact bound a smaller batch refits them to itself
- * (ensure_state's `fit`), so it does not keep them either. Not staging_a: a caller whose matrix is narrower than the last one's
- * leaves part of it held. Keep the list in step with ensure_state. */
+ * bytes and its own at once, and under an exact bound a smaller batch refits them (ensure_state's
+ * `fit`) to itself, or to at most the rows its own sizing found room for (`keep`). Not staging_a:
+ * a caller whose matrix is narrower than the last one's leaves part of it held. Keep the list in
+ * step with ensure_state. */
 static int64_t row_buffers_held(const gpap_engine *e) {
     int64_t n = 0;
     for (const DevBuf *b : {&e->packed, &e->abits, &e->active, &e->conflict, &e->trail,
@@ -1149,7 +1172,14 @@ gpap_status QueuedCall::begin(int32_t requested, int64_t n_sets, int64_t width,
     const size_t packed_cap = e->packed.bytes;
     const bool refit = exact_sizing(e) || e->refit_next;
     e->refit_next = false;
-    const gpap_status alloc = ensure_state(e, (int32_t)rows, refit);
+    /* A call with fewer sets than the last one keeps its rows, up to the rows that fit beside
+     * this call's own buffers: a caller's calls are rarely of one size, and giving the rows
+     * back would take and fill them all again on most calls. */
+    const int32_t keep =
+        (int32_t)(gpap::rows_may_stay(e)
+                      ? std::min<int64_t>(fit, std::numeric_limits<int32_t>::max())
+                      : rows);
+    const gpap_status alloc = ensure_state(e, (int32_t)rows, refit, keep);
     if (alloc != GPAP_OK || e->packed.bytes != packed_cap) e->packed_clean_rows = 0;
     if (alloc != GPAP_OK) return drop_rows(e, alloc);
     /* The buffers hold `rows` from here, and a failure releases what the call holds
@@ -1645,13 +1675,6 @@ gpap_status engine_require_trajectory(gpap_engine *e) {
     set_error("kernel '%s' is not part of the %s backend, which cannot sample. Use "
               "GPAP_BACKEND=cuda for it", key.c_str(), e->gpu->backend());
     return GPAP_ERR_KERNEL;
-}
-
-/* Device bytes this engine holds: its own buffers and its formula's, which is its alone while
- * no other engine runs on it (one formula per engine today). Where a formula is ever shared, the
- * "others" below must count it once, on the account, not once per engine. */
-static int64_t engine_held(const gpap_engine *e) {
-    return e->mem.held() + (e->fs ? e->fs->mem.held() : 0);
 }
 
 /* What every bound counts besides the rows and the caller's own buffers: what a call may still

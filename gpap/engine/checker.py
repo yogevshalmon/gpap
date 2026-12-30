@@ -84,9 +84,12 @@ class AssumptionChecker:
     @property
     def engine(self) -> BCPEngine:
         """The underlying engine, built once and reused (rebuilding per call would re-upload the
-        occurrence CSR and re-run the unit flush), keyed on the formula's core handle."""
+        occurrence CSR and re-run the unit flush), keyed on the formula's core handle. The engine
+        of a formula that was replaced goes before the new one is built: idle, it may hold most of
+        a memory limit in rows (gpap_engine_trim)."""
         key = id(self._formula.core)
         if self._engine is None or self._engine_key != key:
+            self._engine = None
             self._engine = BCPEngine(self._formula, device=self._device)
             self._engine_key = key
         return self._engine

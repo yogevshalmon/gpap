@@ -284,10 +284,10 @@ A queued call has three steps. Between them the engine refuses, by name, every c
 change the rows or the kernel (reset, apply, trajectory, `recache_flush`, `set_mode`, another
 queued call):
 
-- **Begin.** Every row it uses is put at the baseline. The packed words are copied only where
-  the CLEAN-mode claim (§6) does not already cover the rows; the bitmap is copied every time, so
-  no second claim exists for a launch path to forget to drop. The bitmap is small, and a chunked
-  sweep copies it at every chunk.
+- **Begin.** Every row it uses is put at the baseline. The packed words are copied only where the
+  CLEAN-mode claim (§6) does not already cover the rows, and a call with fewer sets than the last
+  one keeps its rows (under a limit, as §7 says). The bitmap, which is small, is copied every time,
+  so no second claim exists for a launch path to forget to drop.
 - **Launches.** Each one takes a block of sets and leaves every row at the baseline again, so
   the next follows with no reset. A launch that fails drops the claim, and the next call copies.
 - **Folds** (the fixpoint's, §3). Between launches the baseline itself may move: the units
@@ -306,7 +306,7 @@ queued call):
   the literals as plain queued jobs.
 - **End.** The engine is as `gpap_engine_reset` leaves it for the queue's rows: every row at the
   baseline, its kernel the one §4's rule gives for them, and no selection. A readout then reads
-  the baseline.
+  the baseline. Its buffers may hold more rows than that (§7), so reset before an `apply`.
 
 The sizes:
 
@@ -388,13 +388,14 @@ splits it into; [OPENCL.md](OPENCL.md)). `gpap_engine_batch_bound`
 (Python `batch_bound`) says which one set it. Every bound also counts what a call allocates
 after it is sized: selected-row lists, soundness flags, the smallest readout slice, pair masks
 (`exact_terms` in `cpp/src/engine.cpp`); a readout slice then grows only into the room the bound
-leaves. Under a limit or a grant, a batch smaller than the engine's last gives the extra rows
-back; under the memory bound they are kept for the next bigger batch, unless the call's own
-buffers do not fit beside them. Where not even one row
-fits, the call fails with `GPAP_ERR_MEMORY` (Python `MemoryError`) and says what a row needs: it
-never runs a batch of one row. A buffer the device cannot back fails at its allocation, on
-OpenCL too, where a runtime may back a buffer only at its first use: the plug writes it once
-when it allocates it.
+leaves. A batch smaller than the engine's last keeps the bigger one's rows for the next, unless the
+call's own buffers do not fit beside them; under a limit only a queued call (§6b) and
+`gpap_assume_units` do, and only while no other engine of GPAP's own holds memory on the device; any
+other batch, and every one under a grant, gives the extra rows back. `gpap_engine_trim` frees them.
+Where not even one row fits, the call fails with `GPAP_ERR_MEMORY` (Python `MemoryError`) and says
+what a row needs: it never runs a batch of one row. A buffer the device cannot back fails at its
+allocation, on OpenCL too, where a runtime may back a buffer only at its first use: the plug writes
+it once when it allocates it.
 
 `trail_cap = N + 32` is a proof, not a tuning knob: every trail push is deduplicated against the
 bitmap and `l`/`¬l` share a word, so a variable enters a row's trail at most once — the bound is
