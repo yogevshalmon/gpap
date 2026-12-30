@@ -191,8 +191,7 @@ def test_mine_entailed_seconds_none_is_unbounded():
 
 
 def test_info_without_a_library_says_how_to_build_it(tmp_path, monkeypatch, capsys):
-    """`gpap info` on a machine without a built libgpap (the artifact VM, which only regenerates
-    the tables) says the engine cannot run and how to build it, and goes on: no traceback."""
+    """`gpap info` on a machine without a built libgpap says the engine cannot run and how to build it, and goes on: no traceback."""
     import gpap.cli as cli
     from gpap.engine import _core
     monkeypatch.setattr(_core, "_LIB", None)

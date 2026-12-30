@@ -1,10 +1,11 @@
 /* GPAP (GPU-Parallel (partial) Assignment Propagation) for C++ — one header, two tiers.
  *
- * Tier 1: gpap::Sampler("f.cnf").sample(100000) draws satisfying assignments, sizing the GPU
- * batch to free VRAM and running as many chunks as it takes; gpap::AssumptionChecker propagates
- * many assumption sets in one launch; gpap::Prober BCP-probes every k-subset of a literal pool.
+ * Tier 1: gpap::AssumptionChecker propagates many assumption sets; gpap::Prober probes every
+ * k-subset of a literal pool, and its fixpoint() finds every failed literal; gpap::Sampler draws
+ * satisfying assignments. Each sizes its batches to the GPU's memory (set_mem_limit caps it).
  * Tier 2: `Formula` + `Engine`, a RAII/exception wrapper over the C ABI in <gpap/gpap.h>, for
- * callers who want the chunk loop, the decision order or the readout themselves. Tier 1 is
+ * vivify() and update_clauses(), and for callers who want the chunk loop, the decision order or the
+ * readout themselves. Tier 1 is
  * written entirely in terms of it and owns the concepts (K, packed splits, selection slots, pair
  * masks, internal 2N literal indices). Literals are DIMACS (1-based, +v / -v) on both. */
 #ifndef GPAP_HPP
@@ -1012,8 +1013,9 @@ class AssumptionChecker {
         return engine_.check_sets(lits, offsets, assignments, sat_count);
     }
 
-    /** Assumption sets one launch holds — `gpap_check_chunk_size`, the core's one memory model.
-     *  Throws gpap::Error where not even one set fits, as check() would. */
+    /** Assumption sets one launch holds when the call returns assignments or clause counts (flags
+     *  alone run on the queue, docs/ENGINE.md §6b): `gpap_check_chunk_size`, the core's one memory
+     *  model. Throws gpap::Error where not even one set fits, as check() would. */
     std::size_t chunk_size(std::size_t n_sets, std::size_t max_lits) {
         const std::int64_t k =
             gpap_check_chunk_size(engine_.handle(), static_cast<std::int64_t>(n_sets),

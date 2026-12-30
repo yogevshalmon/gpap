@@ -190,8 +190,8 @@ def build_cnf(circ, T, seed, pin_outputs=None, target=None):
         b.tseitin(op, o, [var_of(i, t) for i in ins])
         return o
 
-    # Realise the FULL unrolled circuit (every gate at every cycle), matching the paper's
-    # Tseitin-of-the-whole-unrolling rather than just the final-output cone.
+    # Realise the FULL unrolled circuit (every gate at every cycle), not just the
+    # final-output cone.
     for t in range(T):
         for g in gates:
             var_of(g, t)

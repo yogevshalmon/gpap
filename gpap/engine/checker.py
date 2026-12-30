@@ -92,10 +92,10 @@ class AssumptionChecker:
         return self._engine
 
     def chunk_size(self, n_sets: int, max_lits: int = 1) -> int:
-        """Assumption sets one launch can hold — the K the caller never has to name. A binding of
-        the core's `gpap_check_chunk_size`: per-row state plus the (K, L) int32 decision matrix
-        only this entry point allocates, read against LIVE free memory and bounded by the
-        sampler's cap (an over-large chunk spills to host RAM silently)."""
+        """Assumption sets one launch holds when the call returns assignments or clause counts
+        (flags alone run on the queue, docs/ENGINE.md §6b). A binding of the core's
+        `gpap_check_chunk_size`: per-row state plus the (K, L) int32 decision matrix only this
+        entry point allocates, read against LIVE free memory and bounded by the batch cap."""
         return self.engine.check_chunk_size(n_sets, max_lits)
 
     def check_assumptions(self, assumptions: ext_assumptions, *, assignments: bool = False,
@@ -104,8 +104,8 @@ class AssumptionChecker:
         number of sets, each a list of DIMACS literals (+v = TRUE, -v = FALSE), split into
         GPU-sized chunks by the core; results come back in INPUT ORDER. Returns a dict, always
         with `conflict` (n,) bool — the set and its implications falsify a clause — and
-        `num_propagated` (n,) int32; plus, on request, `assignment` (n, 2N) int8 and `sat_count`
-        (n, M) int32, the (n, ·)-shaped fields that make a big call expensive.
+        `num_propagated` (n,) int32; plus, on request, `assignment` (n, 2N) int8, 1 where the
+        literal is true, v at column 2(v-1) and -v at 2(v-1)+1, and `sat_count` (n, M) int32, the (n, ·)-shaped fields that make a big call expensive.
 
         Which fields are SPECIFIED: `conflict` is exact for every set, and so is everything else
         for a set that does NOT conflict, since BCP fixpoints are confluent. For a set that DOES

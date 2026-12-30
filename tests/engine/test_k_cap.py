@@ -140,9 +140,9 @@ CAP_GRAMMAR_CASES = [("", 0), ("   ", 0), ("0", 0), ("-1", 0), ("bogus", 0),
 
 @pytest.mark.parametrize(("value", "want_mib"), CAP_GRAMMAR_CASES)
 def test_the_cap_grammar_is_one_grammar(monkeypatch, value, want_mib):
-    """The Python reader of the cap. The engine clamps in C++ (`env_budget_cap`) while the rival
-    harness and `gpap info` read the variable in Python; if they disagreed, only one side of a
-    head-to-head would be capped. The core is held to the same table below."""
+    """The Python reader of the cap. The engine clamps in C++ (`env_budget_cap`) while
+    `gpap info` reads the variable in Python; if they disagreed, it would report a cap the engine
+    does not keep. The core is held to the same table below."""
     from gpap.engine.calibrate import vram_budget_cap_mib
     monkeypatch.setenv("GPAP_VRAM_BUDGET_MIB", value)
     assert vram_budget_cap_mib() == want_mib

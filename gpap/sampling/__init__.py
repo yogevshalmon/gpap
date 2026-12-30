@@ -1,8 +1,8 @@
-"""GPAP's flagship application: GPU-parallel SAT solution sampling (CircuitSAT + projected).
+"""GPAP's sampling application: GPU-parallel SAT solution sampling (CircuitSAT + projected).
 
 `GPUSampler` runs K randomized BCP-completions per chunk; every emitted model is guaranteed
 valid, because it is read off a completed propagation rather than repaired into one. `pipeline`
-is the end-to-end flow the CLI, the benchmark driver and the Colab driver all share:
+is the end-to-end flow the CLI and the benchmark driver share:
 
     parse -> simplify -> warmup -> entailed-clause mining (gpap.mining) -> contract-timed run
 

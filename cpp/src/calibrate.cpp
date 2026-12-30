@@ -34,18 +34,13 @@ constexpr int32_t kTrailSlack = 32;
 
 /* GPAP_VRAM_BUDGET_MIB: an upper bound, in MiB, on what gpap_mem_available may report. Unset (or
  * <= 0) is the default and changes nothing. It exists for CROSS-CARD REPRODUCTION: K is
- * memory-bound on large formulas, so the same run on a larger card sizes a larger batch, and a
- * head-to-head whose rival is pinned to a recorded batch would then be measuring two different
- * grants. Capping the budget to the recorded card's makes both sides identical on any card at
- * least that large. It is a CEILING, never a floor: a smaller card still reports less.
- *
- * ONE CAP COVERS BOTH SIDES where the other side sizes its batch by gpap_mem_available, as the
- * paper's harnesses do. Set the cap once and the comparison is capped, not half of it. */
+ * memory-bound on large formulas, so the same run on a larger card sizes a larger batch. Capping
+ * the budget to the smaller card's reproduces its batch on any card at least that large. It is a
+ * CEILING, never a floor: a smaller card still reports less. */
 /* The grammar is deliberately narrow and is mirrored exactly by gpap.engine.calibrate: optional
  * surrounding blanks, an optional '+', then digits and nothing else. strtoll's own rule — take
  * the longest numeric PREFIX — is what a shared parser must not have here: "1e3" would cap the
- * engine to 1 MiB while Python's int() rejected the same string and left the rival uncapped, so
- * the two sides of a fairness comparison would be capped apart by a typo. Anything outside the
+ * engine to 1 MiB while Python, which reports the cap, reads none. Anything outside the
  * grammar, and anything that would overflow the shift, means NO CAP rather than a small one. */
 int64_t env_budget_cap() {
     const char *e = std::getenv("GPAP_VRAM_BUDGET_MIB");

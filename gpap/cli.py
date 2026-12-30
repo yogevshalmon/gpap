@@ -74,7 +74,7 @@ _POS_INT = _bounded(int, 1, "a positive integer")
 #: 0 is MEANINGFUL for these (unbounded / none / pin nothing); each flag's help says which.
 _NONNEG_INT = _bounded(int, 0, "a non-negative integer")
 _NONNEG_SECS = _bounded(float, 0.0, "a non-negative number of seconds", zero_means="unbounded")
-#: `bench` gets the strict one: its --time-limit also bounds the rival subprocess, where 0 would
+#: `bench` gets the strict one: its --time-limit also bounds the CMSGen subprocess, where 0 would
 #: mean "kill it now" rather than "no cap", so the ambiguous value is refused.
 _POS_SECS = _bounded(float, 0.0, "a positive number of seconds", exclusive=True)
 
@@ -101,8 +101,8 @@ STOP_WHY = {
 
 
 def _sound_label(info):
-    """The printed verdict; `sound_verdict` is the ONE rule, shared with the bench and paper
-    tables, so a console line and a published cell cannot disagree."""
+    """The printed verdict; `sound_verdict` is the ONE rule, shared with the bench table,
+    so the two cannot disagree."""
     from gpap.sampling.pipeline import sound_verdict
     return _SOUND_LABEL[sound_verdict(info)]
 
@@ -358,7 +358,7 @@ def _sample_run(args, device, path, tmp, encode_s):
               f"({100.0 * nd / nc:.0f}% distinct)"
               + (f" | cpu-verified={cpu}" if cpu is not None else ""))
     if args.sim_baseline:
-        # The rejection-sampling rival (simulate.py): random inputs + bit-parallel simulation,
+        # The rejection-sampling baseline (simulate.py): random inputs + bit-parallel simulation,
         # no CNF. Perfectly uniform by construction; its only weakness is p_accept.
         if tmp is None:
             print("  sim-baseline: skipped (CNF input — no circuit to simulate)")
@@ -794,7 +794,7 @@ def _print_vram_cap() -> None:
 
 def _cmd_info(args):
     """The library, the devices it sees, what bounds the batch, and the tools beside it. A
-    machine without a built libgpap (the artifact VM, which only regenerates the tables) gets
+    machine without a built libgpap gets
     the way to build it and the rest, never a traceback."""
     from gpap.engine import _core
     try:
@@ -963,7 +963,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(
         prog="gpap",
         description="GPU-parallel propagation over many partial assignments at once, and the "
-                    "solution sampler built on it.")
+                    "applications built on it.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("sample", help="sample models from one CNF, .bench or .aig/.aag file")
@@ -994,8 +994,8 @@ def main(argv=None):
                         "counted when it is fully assigned with no clause emptied). Its wall is "
                         "excluded from every rate, and it grows with the formula")
     s.add_argument("--device", type=_NONNEG_INT, default=None,
-                    help="device number of the backend GPAP_BACKEND names (default 0; "
-                         "`gpap info` lists them)")
+                    help="number of the CUDA device (default 0; `gpap info` lists them); "
+                         "sampling does not run on OpenCL")
     _add_mem_limit(s)
     s.add_argument("--k-cap", type=_k_cap_arg, default="auto",
                    help="ceiling on the per-chunk batch K. 'auto' (default) is the library's "
@@ -1007,7 +1007,7 @@ def main(argv=None):
     s.add_argument("--allow-soft", action="store_true",
                    help="add the soft risk-polarity config to the bandit portfolio. Higher "
                         "success on tight/deep circuits, but it BIASES the distribution "
-                        "(Barbarik rejects it on 64 of 65 circuits) — opt in only when throughput matters and "
+                        "(it fails the uniformity test) — opt in only when throughput matters and "
                         "uniformity does not")
     s.add_argument("--no-simplify", action="store_true",
                    help="disable unit-propagation simplification (ON by default; it is "
@@ -1028,7 +1028,7 @@ def main(argv=None):
                         "'on' (force, ignores the size gate) | 'off'")
     _add_encoder_args(s)
     s.add_argument("--sim-baseline", action="store_true",
-                   help="(circuit inputs) also measure the REJECTION-SAMPLING rival: random "
+                   help="(circuit inputs) also measure the REJECTION-SAMPLING baseline: random "
                         "inputs + bit-parallel circuit simulation, no CNF — reports p_accept, "
                         "sim patterns/s, accepted/s and GPAP's constraint amplification")
     s.add_argument("--sim-check", action="store_true",
@@ -1105,7 +1105,7 @@ def main(argv=None):
     b.add_argument("glob", help="DIMACS .cnf and/or circuits (.bench/.aig/.aag, converted first)")
     b.add_argument("-n", "--n-time", dest="n", type=_POS_INT, default=50_000)
     b.add_argument("--time-limit", type=_POS_SECS, default=60.0,
-                   help="per-instance sampling wall cap in seconds (also the rival's timeout)")
+                   help="per-instance sampling wall cap in seconds (also the CMSGen arm's timeout)")
     b.add_argument("--n-cov", type=_NONNEG_INT, default=0)
     b.add_argument("--verify-sound", action="store_true",
                    help="re-check on the GPU that EVERY emitted model satisfies EVERY clause. "
@@ -1136,11 +1136,11 @@ def main(argv=None):
     b.add_argument("--allow-soft", action="store_true",
                    help="add the soft risk-polarity config to the bandit portfolio. Higher "
                         "success on tight/deep circuits, but it BIASES the distribution "
-                        "(Barbarik rejects it on 64 of 65 circuits) — opt in only when throughput matters and "
+                        "(it fails the uniformity test) — opt in only when throughput matters and "
                         "uniformity does not")
     b.add_argument("--device", type=_NONNEG_INT, default=None,
-                    help="device number of the backend GPAP_BACKEND names (default 0; "
-                         "`gpap info` lists them)")
+                    help="number of the CUDA device (default 0; `gpap info` lists them); "
+                         "sampling does not run on OpenCL")
     b.add_argument("--output", default=None)
     b.add_argument("--cycles", type=_POS_INT, default=25,
                    help="unroll depth (circuit inputs; combinational AIGs clamp to 1)")
@@ -1161,7 +1161,7 @@ def main(argv=None):
                    help="also compute 2-wise coverage (the CMSGen paper's spread metric; needs "
                         "the --n-cov quality pass — auto-enables n_cov=2000 if unset)")
     b.add_argument("--sim-baseline", action="store_true",
-                   help="(circuit instances) also measure the rejection-sampling rival per "
+                   help="(circuit instances) also measure the rejection-sampling baseline per "
                         "instance: p_accept + bit-parallel sim rate -> p_acc / rej/s columns")
     _add_encoder_args(b)
     b.set_defaults(func=_cmd_bench)

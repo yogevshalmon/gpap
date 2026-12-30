@@ -324,7 +324,7 @@ class _TableArgs:                                   # only the flags the formatt
         self.__dict__.update(kw)
 
 
-# A row at the wide end of what campaigns produce: a mid-range row can pass while real output
+# A row at the wide end of what long runs produce: a mid-range row can pass while real output
 # glues, and a row maxing every field would demand widths we never print. `unique_sps_est` and
 # `accepted_per_s` are values seen gluing; the rest are the maxima `_format_header` documents.
 _TABLE_ROW = {
