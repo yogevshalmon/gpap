@@ -606,9 +606,10 @@ struct FormulaChange {
     std::shared_ptr<FormulaState> state;   /* set by formula_change_build */
 };
 /* Check the ids to remove and the new clauses, and work out the change; writes nothing on the
- * device, and on the host only takes room (HostClauses::make_room). `what` names the entry point
- * in a refusal. Each new clause is taken as the builder takes one: the set of its literals, an
- * empty one flagged. GPAP_ERR_ARG for an id no clause has or one listed twice, and for a bad
+ * device, and on the host leaves the clauses as they are: it takes room, and may move the literals
+ * of those the engine was created with (HostClauses::make_room). `what` names the entry point in a
+ * refusal. Each new clause is taken as the builder takes one: the set of its literals, an empty one
+ * flagged. GPAP_ERR_ARG for an id no clause has or one listed twice, and for a bad
  * literal or length; GPAP_ERR_ENVELOPE for a clause longer than the state's packed word counts.
  * With `in_place` new clause i stands for the clause remove[i] (as many of each, none empty) and
  * takes its mark; without, a new clause's mark is 0. */
@@ -644,8 +645,8 @@ std::shared_ptr<FormulaState> formula_changed_state(const FormulaState &old,
 gpap_status formula_find_ids(const FormulaState &F, const char *what, const int64_t *ids,
                              int64_t n, std::vector<int32_t> *at);
 /* The occurrence lists on the host (num_vars, num_long and the lists of a gpap_formula, nothing
- * else): the ones the engine was created on, or, once they changed, read back from the device
- * into `*read`, which then holds them. */
+ * else): the ones the engine was created on, or, once the host has let those go
+ * (HostClauses::lists), read back from the device into `*read`, which then holds them. */
 gpap_status formula_host_lists(const FormulaState &F, std::unique_ptr<gpap_formula> *read,
                                const gpap_formula **out);
 /* Device bytes formula_marks_ready will take: 0 once the marks exist. */
