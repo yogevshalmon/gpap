@@ -73,12 +73,13 @@ def right_answer(call, nv, clauses, a, root):
         bad = sorted(l for l in free if ref_bcp(clauses, [lit_idx(l)])[0])
         return {"conflicting": np.array(bad, dtype=np.int32).reshape(-1, 1),
                 "probed": np.int64(len(free)), "exhausted": np.bool_(True)}
-    if call == "vivify":
+    if call in ("vivify", "marks"):
         keep = []
         for c in split(a["viv_lits"], a["viv_off"]):
             left = ref_walk(clauses, c)[0]
             keep += [l in left for l in c]
-        return {"keep": np.array(keep)}
+        return {"keep": np.array(keep), **(dict.fromkeys(("enough", "placed", "handed"), np.bool_(True))
+                                           if call == "marks" else {})}
     if call == "vivify_prefix":
         keep = []
         for c in split(a["viv_lits"], a["viv_off"]):
@@ -126,7 +127,7 @@ def spoil(call, right, nv):
         out["assignment"][int(np.flatnonzero(out["implied"] >= 0)[0])] ^= np.uint64(1)
     elif call == "probe1":
         out["conflicting"] = out["conflicting"][1:]
-    elif call.startswith("vivify"):
+    elif call.startswith("vivify") or call == "marks":
         out["keep"][int(np.argmax(out["keep"]))] = False
     elif call == "fixpoint":
         out["root"] = out["root"][1:]
@@ -140,7 +141,7 @@ def spoil(call, right, nv):
 
 
 @pytest.mark.parametrize("call", ["check", "rows", "probe1", "vivify", "vivify_prefix", "fixpoint",
-                                  "mine", "sample", "update"])
+                                  "mine", "sample", "update", "marks"])
 def test_the_oracle_passes_the_right_answer_and_names_a_wrong_item(formula, call, monkeypatch):
     """Both directions for each call: an oracle that never complains, or always does, checks
     nothing."""
@@ -155,7 +156,7 @@ def test_the_oracle_passes_the_right_answer_and_names_a_wrong_item(formula, call
 
 
 @pytest.mark.parametrize("call", ["check", "rows", "apply", "probe1", "vivify", "vivify_prefix",
-                                  "fixpoint", "mine", "sample", "update"])
+                                  "fixpoint", "mine", "sample", "update", "marks"])
 def test_an_answer_that_lost_its_items_is_wrong(formula, call):
     """An engine that answered nothing has nothing wrong in what it answered: the oracle knows how
     many answers there should be, and that this formula has units to mine."""
@@ -174,8 +175,12 @@ def test_an_answer_that_lost_its_items_is_wrong(formula, call):
 
 def test_a_call_that_says_nothing_of_itself_is_wrong():
     """On a formula too large for the reference this is all that is read of it."""
-    assert own_word("update", {"fresh": np.array([True] * 3)}) == [] == own_word("check", {})
+    said = {"enough": np.True_, "placed": np.True_, "handed": np.True_}
+    assert own_word("marks", said) == [] == own_word("update", {"fresh": np.array([True] * 3)})
+    for name in said:
+        assert own_word("marks", {k: v for k, v in said.items() if k != name})
     assert own_word("update", {}) and own_word("update", {"fresh": np.array([], dtype=bool)})
+    assert own_word("check", {}) == []
 
 
 def test_nothing_to_vivify_is_no_refusal():
@@ -187,6 +192,19 @@ def test_nothing_to_vivify_is_no_refusal():
     assert o.check("vivify", a, none) == []
     one = {**a, "viv_lits": np.array([1]), "viv_off": np.array([0, 1])}
     assert "refuse" in o.check("vivify", one, {"keep": np.array([True])})[0]
+
+
+def test_what_a_call_says_of_itself_is_read(formula):
+    """`marks` and `update` hold their engine to itself: an answer that says it failed is wrong,
+    however right the rest of it is."""
+    nv, clauses, a, root = formula
+    for call, name in (("marks", "enough"), ("marks", "placed"), ("marks", "handed"),
+                       ("update", "fresh")):
+        right = right_answer(call, nv, clauses, a, root)
+        assert Oracle(nv, clauses).check(call, a, right) == []
+        assert Oracle(nv, clauses).check(call, a, {**right, name: ~right[name]}), name
+        silent = {k: v for k, v in right.items() if k != name}
+        assert Oracle(nv, clauses).check(call, a, silent) == [f"{name}: not in the answer"]
 
 
 def test_the_oracle_reads_what_a_used_engine_answers(formula, monkeypatch):

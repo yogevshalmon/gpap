@@ -5,8 +5,8 @@ formula, what the engine's contract says the answer is. It looks at every random
 a run, and at the items where two sides differ. `check` says what is wrong; [] means that nothing it
 looked at was, which for the calls with many items is a sample of them. How many items an answer
 should have it takes from the inputs, never from the answer. An answer it cannot read is wrong, and
-never an exception: the run has more to report. `update` holds its engine to a fresh one and
-needs no propagator for it (`own_word`), so what it says is read on every formula there is.
+never an exception: the run has more to report. `update` and `marks` hold their engine to itself
+and need no propagator for it (`own_word`), so what they say is read on every formula there is.
 """
 from __future__ import annotations
 
@@ -35,6 +35,11 @@ def _ext(index: int) -> int:
 
 #: What a call says of itself (worker.py), and what it means where that is a no.
 OWN_WORD = {
+    "marks": {
+        "enough": "without the clauses it left unmarked, vivification finds something else",
+        "placed": "a mark is not its call's number, or did not stay with its clause",
+        "handed": "an added clause has a mark, one put in place of another not that one's, or the "
+                  "others' marks moved"},
     "update": {"fresh": "the live engine and a fresh one on its clauses disagree"}}
 
 
@@ -63,7 +68,7 @@ class Oracle:
         self._checks = {"check": self._sets, "rows": self._sets, "apply": self._launch,
                         "probe1": self._singles, "probe2": self._pairs, "probe3": self._triples,
                         "fixpoint": self._fixpoint, "vivify": self._walk,
-                        "vivify_prefix": self._prefix, "mine": self._mined,
+                        "vivify_prefix": self._prefix, "marks": self._marks, "mine": self._mined,
                         "update": self._update,
                         "sample": self._models, "sample_simplified": self._models}
 
@@ -97,6 +102,7 @@ class Oracle:
                 "apply": {**dict.fromkeys(("implied", "assignment", "counts"), launch),
                           "after": sets},
                 "vivify": {"keep": lits}, "vivify_prefix": {"keep": lits},
+                "marks": {"keep": lits},
                 "update": {"fresh": 3, "implied": 3},
                 "fixpoint": {"root": None, "unsat": None, "exhausted": None},
                 "mine": {"clauses": None, "exhausted": 3},
@@ -284,6 +290,9 @@ class Oracle:
 
     def _prefix(self, *a):
         return self._shortened(ref_prefix, *a)
+
+    def _marks(self, inputs, arrays, also):
+        return own_word("marks", arrays) + self._walk(inputs, arrays, also)
 
     def _update(self, inputs, arrays, also):
         return own_word("update", arrays)

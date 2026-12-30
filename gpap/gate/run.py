@@ -57,7 +57,7 @@ SETTINGS = {
 }
 #: The calls that are not made under a setting or on a backend, and why (gpap.h, docs/OPENCL.md). No
 #: other refusal is taken for granted.
-_NEEDS_QUEUE = dict.fromkeys(("vivify", "vivify_prefix", "update"),
+_NEEDS_QUEUE = dict.fromkeys(("vivify", "vivify_prefix", "marks", "update"),
                              "refused there by gpap.h")
 NOT_THERE = {"no-queue": _NEEDS_QUEUE, "no-restore": _NEEDS_QUEUE}
 NOT_ON = {"opencl": dict.fromkeys(("sample", "sample_simplified"), "not on opencl")}
@@ -67,7 +67,7 @@ SETTING_CLAUSES = 100_000
 #: these never happened says nothing about it, and says so.
 FEATURES = {"int64_engines": "check", "queued_launches": "check", "conflicting_tuples": "probe2",
             "folds": "fixpoint", "failed_literals": "fixpoint", "shortened": "vivify",
-            "mined": "mine", "removed": "update", "created_removed": "update",
+            "unmarked": "marks", "marks_handed": "marks", "mined": "mine", "removed": "update", "created_removed": "update",
             "models": "sample", "encoded": "encode"}
 MAX_CRASHES = 8                 # workers a side may lose before it is given up
 KEPT_ENV = ("GPAP_HOME", "GPAP_CUDA_LIB", "GPAP_OPENCL_LIB")
