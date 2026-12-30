@@ -7,15 +7,12 @@
 #   docker build -t gpap .
 #   docker run --rm --gpus all -v gpap-cache:/cache -v "$PWD:/data" -w /data gpap sample f.cnf -n 1000 --out s.txt
 #
-# docs/DOCKER.md is the guide; eval/artifact/Dockerfile builds an artifact image on this one.
+# docs/DOCKER.md is the guide.
 # Plain Dockerfile syntax, so the legacy builder builds it too.
 ARG UBUNTU=ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
 FROM ${UBUNTU}
 
-# The pin that can move a number: the Triton that compiles the kernels. It equals
-# eval/artifact/requirements-artifact.txt's, and a test keeps them equal, so the artifact layer
-# installs no second Triton. gpap installs no torch; the artifact layer brings the lock's, for the
-# compared samplers.
+# The Triton that compiles the kernels: pyproject.toml's pin, and a test keeps the two equal.
 ARG TRITON=3.6.0
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -31,8 +28,8 @@ ENV VIRTUAL_ENV=/opt/venv \
 RUN python3 -m venv /opt/venv \
  && pip install "triton==$TRITON"
 
-# GPAP_HOME holds the built tools (ABC here, CMSGen in the artifact layer) and the fetched
-# sources. GPAP_CACHE holds the compiled engine, one directory per build key and architecture.
+# GPAP_HOME holds the built tools (ABC) and the fetched sources. GPAP_CACHE holds the compiled
+# engine, one directory per build key and architecture.
 ENV GPAP_HOME=/opt/gpap-home \
     GPAP_CACHE=/cache \
     TRITON_CACHE_DIR=/cache/triton \
@@ -49,8 +46,7 @@ WORKDIR /opt/gpap
 RUN pip install -e ".[solver]" pytest
 
 # Writable by any user, so `docker run --user "$(id -u):$(id -g)"` works: the compile writes the
-# generated kernels into the tree and the library into the cache, and the artifact's `setup`
-# builds into build/ and clones into GPAP_HOME.
+# generated kernels into the tree and the library into the cache.
 RUN mkdir -p /cache "$GPAP_HOME/src" build cpp/src/generated \
  && chmod 1777 /cache "$GPAP_HOME" "$GPAP_HOME/src" build cpp/src/generated
 

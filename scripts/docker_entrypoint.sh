@@ -15,8 +15,7 @@
 #
 # GPAP_SKIP_BUILD=1 skips the compile, to get a shell in an image whose compile fails.
 #
-# Sourced, this file only defines its functions: the artifact image's entry point uses them for
-# the steps that run on the GPU.
+# Sourced, this file only defines its functions, for the entry point of an image built on this one.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
