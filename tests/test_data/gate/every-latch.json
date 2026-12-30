@@ -1,0 +1,6 @@
+{
+ "seed": 1,
+ "answer": "sat",
+ "cycles": 4,
+ "showed": "nothing yet: the other AIGER circuit the gate runs has no latch"
+}

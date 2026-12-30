@@ -1,0 +1,46 @@
+aag 18 2 6 18 10
+2
+4
+6 14
+8 3 1
+10 8 0
+12 12 1
+26 26
+36 37
+6
+8
+10
+12
+26
+36
+14
+16
+18
+20
+23
+24
+28
+30
+32
+34
+0
+1
+14 2 5
+16 7 8
+18 14 10
+20 19 15
+22 1 2
+24 16 5
+28 2 2
+30 2 3
+32 3 2
+34 3 3
+i0 x
+i1 y
+o0 p
+c
+Latches with the reset left out, 1 and 0, fed by a gate, a negated input, another latch and, three
+times, by themselves: two hold their reset in every cycle, and one turns over, so that one cycle too
+few or too many shows. Gates on plain, negated and constant literals; the last four are every row of
+the gate's truth table, whatever x is. Every latch and gate is an output, one of them negated, and
+so are both constants: a clause pins each simulated value, and a mistake in the simulation shows.
