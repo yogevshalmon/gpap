@@ -4,8 +4,7 @@
 >
 > **Status:** HISTORICAL — the sampler's development log, kept for its rules and its negative
 > results. The engine, the portfolios and every absolute number have moved since, so **no rate or
-> ratio from this file is quotable**. Current numbers: [`docs/papers/tacas-27/`](../papers/tacas-27/README.md) and
-> [RIVAL_FAIRNESS_FINDINGS.md](RIVAL_FAIRNESS_FINDINGS.md).
+> ratio from this file is quotable**. Published numbers: the paper's ([papers/](../papers/README.md)).
 > **Measured:** 2026-06 → 2026-07-04, on the PyTorch engine and the first Triton kernels. No
 > card is named anywhere in this file, deliberately.
 > **Rule lives in:** the surviving decisions are in `gpap/sampling/pipeline.py` (the portfolio
@@ -133,6 +132,6 @@ trajectories.
 - **Soundness is checked twice**: on the GPU over completed rows, and on the CPU against the
   original clauses in the tests.
 - **Timing must be symmetric.** GPAP's timed run emits nothing while stock CMSGen writes every
-  sample, which is a real handicap — see [RIVAL_FAIRNESS_FINDINGS.md](RIVAL_FAIRNESS_FINDINGS.md)
+  sample, which is a real handicap — see [RIVAL_FAIRNESS_FINDINGS.md](https://github.com/yogevshalmon/gpap/blob/3ba6af8cb8b319f9d56a61bf1ee01c1c470260f9/docs/findings/RIVAL_FAIRNESS_FINDINGS.md)
   §7 and [../BENCHMARKING.md](../BENCHMARKING.md) §4b for the patched-binary protocol that fixed it.
 - Cross-GPU behaviour is in [CROSS_GPU_FINDINGS.md](CROSS_GPU_FINDINGS.md).

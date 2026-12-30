@@ -187,8 +187,8 @@ combinational circuits.
 </div>
 
 The library makes no uniformity claim. Testing one needs the whole solution set or conditional
-sampling, so it lives in the evaluation layer ([below](#evaluation)). Every option, its default and
-how to read a run's statistics: [`docs/SAMPLING.md`](docs/SAMPLING.md).
+sampling, so it lives with a paper's evaluation ([`docs/papers/`](docs/papers/README.md)). Every
+option, its default and how to read a run's statistics: [`docs/SAMPLING.md`](docs/SAMPLING.md).
 
 <details>
 <summary><b>Circuits: inputs, unrolling and targets</b></summary>
@@ -246,20 +246,15 @@ within a budget; mining is built on it. See
 The tests, the repository layout, the conventions and how to propose a change:
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-## Evaluation
+## Measuring GPAP, and papers
 
-The experiments live outside the library:
-
-- [`eval/`](eval/): campaign drivers, rival harnesses and uniformity tests. Nothing in `gpap/`
-  imports it. [`docs/EVAL_RUNBOOK.md`](docs/EVAL_RUNBOOK.md) runs a campaign of your own.
-- [`docs/BENCHMARKING.md`](docs/BENCHMARKING.md): how to measure GPAP, and compare it with another
-  sampler, fairly.
-- [`docs/papers/`](docs/papers/README.md): papers about GPAP, each with its evaluation, protocol
-  and artifact. The first is accepted at TACAS 2027 and will appear in its proceedings; its
-  preprint is [arXiv:2610.28805](https://arxiv.org/abs/2610.28805).
+- [`docs/BENCHMARKING.md`](docs/BENCHMARKING.md): how to measure GPAP.
+- `gpap gate`: in a checkout, does a change keep every answer?
 - `gpap bench`: benchmark a glob of instances, optionally against CMSGen
   (`scripts/build_cmsgen.sh`).
-- `gpap gate`: in a checkout, does a change keep every answer?
+- [`docs/papers/`](docs/papers/README.md): papers that use GPAP, each with its evaluation in a
+  repository of its own. The first is accepted at TACAS 2027 and will appear in its proceedings;
+  its preprint is [arXiv:2610.28805](https://arxiv.org/abs/2610.28805).
 
 ## Citation and licence
 

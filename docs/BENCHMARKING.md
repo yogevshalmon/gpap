@@ -1,10 +1,12 @@
 # Benchmarking GPAP — the measurement protocol
 
-> **Reader:** anyone measuring GPAP or comparing it with another sampler — the rules that keep a number honest on this class of hardware.
+> **Reader:** anyone measuring GPAP — the rules that keep a number honest on this class of hardware.
 
 Every rule below was once a wrong number in this project. The measurements that established
 them are in [`findings/INSIGHTS.md`](findings/INSIGHTS.md) ("Measurement methodology") and in
-the findings files each section links.
+the findings files each section links. Comparing GPAP with other tools is a paper's work, and the
+rules for it live with the paper ([papers/](papers/README.md)); a section number missing here is
+one that moved there.
 
 ## 1. Check the power state first
 
@@ -69,10 +71,9 @@ cross-build number when pinning is impossible.
 The timed run is `collect=False`: models stay on the device, and the per-chunk soundness check
 is the only readout inside the window. Everything that delivers samples — the bit projection
 `--out` writes, `distinct_projections`, the coverage pass and the soundness self-test — runs off
-the timing path and is billed separately (`out_project_s`, `phases_diag`). Rivals report unique
-solutions/s; `unique_sps_est = raw × distinct_frac` is computed the same way, off the path.
-`distinct_frac ≈ 1.0` on every non-tiny space; on tiny circuit spaces the count is the honest
-number (b06-c5 has 64 solutions in total).
+the timing path and is billed separately (`out_project_s`, `phases_diag`), and so is
+`unique_sps_est = raw × distinct_frac`. `distinct_frac ≈ 1.0` on every non-tiny space; on tiny
+circuit spaces the count is the honest number (b06-c5 has 64 solutions in total).
 
 ### 4b. Charge both samplers for the same deliverable
 
@@ -90,30 +91,7 @@ CMSGen with `scripts/build_cmsgen.sh`, which applies `scripts/cmsgen_gpap_eval.p
 `gpap bench` detects the flags, times the `--nowrite` run, records `cms_count_exact`, and marks
 a stock binary's row `cms_mode="write"` rather than hiding the handicap. The rate columns pair
 like with like: `cms_sps` (per CMSGen's own sampling wall) against GPAP's steady-state rate,
-`cms_sps_e2e` (per subprocess wall) against `wall_total`. The GPU rivals are held to the same
-rule, re-derived rather than assumed: `eval/rivals/check_emission_symmetry.py` AST-scans what
-each rival's own timer wraps. One rival, Recurrent-CircuitSAT, copies its candidates to the host
-inside its timed loop; a patch times that copy on its own and the harness deducts it, as GPAP's
-own delivery is deducted. Left in, it would lower the rival's rate and flatter us. Evidence:
-[`findings/RIVAL_FAIRNESS_FINDINGS.md`](findings/RIVAL_FAIRNESS_FINDINGS.md) §1, §7, §17c.
-
-### 4c. Grant a rival the same share of the machine you take
-
-A GPU rival's batch is the knob K is for us, and its unique/s is near-proportional to it (HTS
-295× from batch 100 to 100,000; DEMOTIC 564× from 1k to 1M). The rule: the largest batch it runs
-to completion, found by walking down a ladder of batch sizes from 30,000,000
-(`eval/rivals/rival_common.run_at_batch`); a size is rejected only when the tool cannot finish on
-it, never because it was slow. Their argparse defaults
-(`--batch_size 10`) would hand a rival 1/300–1/500 of what it reaches. `num_steps` is taken from
-the rival's own artifacts (`RIVAL_STEPS`: DEMOTIC 1, Recurrent 1, HTS 10), tie-broken in the
-rival's favour and never swept. RIVAL_FAIRNESS_FINDINGS.md §2, §6.
-
-## 5. Compare against the competitor's own optimized operation
-
-CMSGen's C++ sampler, a solver's in-C `process()` — never a naive pysat re-implementation, which
-once inflated a GPU "speedup" 50–100×. Against a paper, quote both the paper's CMSGen number
-(footnoted: their CNFs, their CPU) and local CMSGen on our CNFs (ours run ~2–3× faster, because
-our unrolls share flip-flop variables).
+`cms_sps_e2e` (per subprocess wall) against `wall_total`.
 
 ## 6. `--n-time` is a delivery target — quote the delivered count
 
@@ -137,18 +115,9 @@ K is hygiene, not a lever — 4× the batch bought +2.8%.
 
 ## 8. Which number to quote
 
-These rules apply to any comparison. The TACAS 2027 submission's evaluation enforces them in one
-place, `eval/artifact/paper_tables.py`, which every table and figure imports
-([`papers/tacas-27/README.md`](papers/tacas-27/README.md)).
-
 - **Steady-state vs end-to-end.** `samples_per_s` excludes parse, construction, ELS, warmup and
-  mining (a median 21% of GPAP's wall); CMSGen's rate carries its setup. Print both; quote the
-  `e2e` column for a delivered-samples claim.
-- **Against another GPU sampler, one clock — its own.** Compare unique solutions per second on
-  the rival's own timer, less anything inside it that is not sampling (such as copying samples to
-  the host), against GPAP's steady-state unique/s. Report the rival's whole published benchmark
-  set, not a subset. The TACAS 2027 submission's protocol applies this rule
-  ([`PROTOCOL.md`](papers/tacas-27/PROTOCOL.md)).
+  mining; CMSGen's rate carries its setup. Print both; quote the `e2e` column for a
+  delivered-samples claim.
 - **Rare targets.** At random output pins CPU rejection sampling beats every CNF sampler, so a
   win there is not a sampling result. Quote `--target rare` and report `p_acc` / `amp` beside it.
 - **Screen degenerate cells first, then bucket**: vacuous pins (the pinned outputs are constant,
@@ -156,24 +125,18 @@ place, `eval/artifact/paper_tables.py`, which every table and figure imports
   zero implications). Vacuity belongs to an instance at a depth and a pin, so measure it per
   row (the rejection baseline's acceptance rate); a list of instance names is only a fallback
   for rows recorded without that measurement.
-- **The zero ledger is symmetric**: `CMSGen=0`, `GPAP=0` and `both=0` are columns that sum, with
-  the geomean's instances, to the instance count. A geomean over fewer than three instances is
-  flagged, not quoted.
-- **No best-of-encoders**: one row per (family, encoder). Selecting on the published ratio lets
-  the rival's number choose which of our runs is shown.
+- **No best-of-encoders**: one row per (family, encoder).
 - **A CMSGen ratio travels with its CPU** (`cpu` is in every row): the same suite reads 46× on
   one host and 99× on a host whose CPU is 0.41× as fast.
-- **Uniformity claims name a config and carry their control** — an exactly uniform sampler that
-  must pass on the same instances; a known-biased one that must fail shows the test can Reject
-  at all, and is cited from where it was measured rather than re-run per campaign — and an
-  Accept is "not caught", never "uniform" ([`findings/UNIFORMITY_FINDINGS.md`](findings/UNIFORMITY_FINDINGS.md) §4b).
+- **A uniformity claim names its config and carries its controls**
+  ([`findings/UNIFORMITY_FINDINGS.md`](findings/UNIFORMITY_FINDINGS.md) §4b).
 
 ## 9. Result JSON is versioned
 
 `gpap bench` writes `"schema": 4`. Readers take columns with `.get()`, so old and new rows can
 sit in one file; the version tells a reader which columns a row could possibly have. A field
 that changes meaning is a version bump, never a silent rename. Schema 4 dropped the `uniformity`
-column: the readout moved out of the library into `eval/uniformity/`.
+column.
 
 ## 10. Running the suite: `gpap bench`
 

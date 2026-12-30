@@ -13,8 +13,7 @@
 | start from working code | [../examples/](../examples/) and [../cpp/examples/](../cpp/examples/) |
 | understand how the engine works and what it guarantees | [ENGINE.md](ENGINE.md) |
 | run the engine through OpenCL instead of CUDA | [OPENCL.md](OPENCL.md) |
-| measure GPAP, or compare it with another sampler, without fooling yourself | [BENCHMARKING.md](BENCHMARKING.md) |
-| run an evaluation campaign of your own: GPAP against CMSGen and the GPU samplers | [EVAL_RUNBOOK.md](EVAL_RUNBOOK.md) |
+| measure GPAP without fooling yourself | [BENCHMARKING.md](BENCHMARKING.md) |
 
 Rates depend on the GPU and on its power state, so only ratios measured in one session on one
 machine are comparable ([BENCHMARKING.md](BENCHMARKING.md) §1).
@@ -28,8 +27,8 @@ machine are comparable ([BENCHMARKING.md](BENCHMARKING.md) §1).
 
 ## Papers
 
-Each paper that uses GPAP has its own folder under [papers/](papers/README.md): its evaluation
-explained, its protocol, and its artifact.
+[papers/](papers/README.md) lists the papers that use GPAP, each with its evaluation's repository
+and its artifact.
 
 ## The research log: `findings/`
 
