@@ -27,10 +27,10 @@ struct FormulaChange;
  *
  * What a change costs here is the change and the clauses from the first removed one on, not the
  * formula: clauses are added at the end, and a caller that removes what it added removes from
- * there. Two exceptions: the per-clause arrays are copied when they outgrow their room (at the
- * first change that adds, then by an eighth at a time), and the literals of a long clause that
- * the engine was created with are read off that formula's lists, a pass over them for each change
- * that removes such a clause. */
+ * there. Two exceptions, neither at every change: the arrays are copied when they outgrow their
+ * room (at the first change that adds, then by an eighth at a time) and the literals when removed
+ * clauses hold most of theirs; and the first change that removes a long clause the engine was
+ * created with writes out the literals of all of those, in one pass over that formula's lists. */
 class HostClauses {
   public:
     /* The clauses of `f`, which the caller may free: its lists are copied. Throws bad_alloc. */
@@ -40,7 +40,7 @@ class HostClauses {
     HostClauses &operator=(const HostClauses &) = delete;
 
     int32_t count() const { return (int32_t)sizes_.size(); }
-    int32_t num_long() const { return base_long_ + (int32_t)added_.size(); }
+    int32_t num_long() const { return base_long_ + (int32_t)own_.size(); }
     int32_t num_bin() const { return (int32_t)(bins_.size() / 2); }
     int32_t num_units() const { return (int32_t)units_.size(); }
     int64_t total_lits() const { return total_lits_; }
@@ -63,24 +63,26 @@ class HostClauses {
 
     /* Whether the `n` literals (DIMACS) are clause c's, each once, in any order. */
     bool is(int32_t c, const int32_t *lits, int64_t n, int32_t num_vars) const;
-    /* The literals (indices) of the long clauses at `places`, ascending, one clause after
-     * another; `lens` are their lengths. */
-    std::vector<int32_t> long_literals(const std::vector<int32_t> &places,
-                                       const std::vector<int32_t> &lens) const;
+    /* The literals (indices) of the long clauses at `places`, one clause after another: those a
+     * change removes, once make_room has seen it. */
+    std::vector<int32_t> long_literals(const std::vector<int32_t> &places) const;
     /* Every clause, by position, as gpap_formula_from_clauses takes them. */
     void write_out(std::vector<int32_t> *flat, std::vector<int32_t> *lens) const;
     /* The lists of the formula the engine was created on while no clause has come or gone, else
-     * NULL: the device then holds the only copy. */
+     * NULL: the device then holds the only copy. NULL also after a failed change that would have
+     * removed one of its long clauses (own_base). */
     const gpap_formula *lists() const { return changed_ ? nullptr : base_.get(); }
 
-    /* Take the room `apply` will need, so that it cannot fail; nothing else changes. */
+    /* Take the room `apply` will need, so that it cannot fail; the clauses stay as they are. */
     void make_room(const FormulaChange &g);
     void apply(const FormulaChange &g) noexcept;
 
   private:
-    int32_t base_slot(int32_t place) const {
-        return base_slots_.empty() ? place : base_slots_[(size_t)place];
-    }
+    /* The lengths and the literals of the long clauses still in base_, by place. */
+    void base_literals(std::vector<int32_t> *lens, std::vector<int32_t> *lits) const;
+    /* Move those clauses from base_ to own_, with room for `more` clauses of `more_lits` literals,
+     * and let base_ go. On bad_alloc nothing has changed. */
+    void own_base(size_t more, size_t more_lits);
 
     std::vector<int32_t> sizes_, places_;     /* by position */
     std::vector<int32_t> bins_, units_;       /* by place: two literals a pair, one a unit */
@@ -91,22 +93,22 @@ class HostClauses {
     int32_t ids_from_ = INT32_MAX;
     std::vector<int64_t> ids_;
 
-    /* The formula the engine was created on: its lists alone, and NULL once a change has left none
-     * of its long clauses. base_long_ of those are left, and they hold the first places;
-     * base_slots_ has their numbers in those lists, empty while none was removed, when a place is
-     * the number. */
+    /* The long clauses the engine was created with, as long as none of them was removed: that
+     * formula's lists alone, where a clause's number is its place, and how many there are, in the
+     * first places. The first removal moves them to own_ (own_base), so a caller that never
+     * removes one holds their literals once, and one that does pays the pass over the lists
+     * once. NULL and 0 from then on. */
     std::unique_ptr<const gpap_formula> base_;
     int32_t base_long_ = 0;
-    std::vector<int32_t> base_slots_;
-    /* The long clauses added since, in the places after those: where each one's literals start in
-     * added_lits_, and how many. A removed one's stay there until make_room drops them. */
-    struct Added {
+    /* The long clauses in the places after those: where each one's literals start in own_lits_,
+     * and how many. A removed one's stay there until make_room drops them. */
+    struct Long {
         int64_t at;
         int32_t len;
     };
-    std::vector<Added> added_;
-    std::vector<int32_t> added_lits_;
-    int64_t added_live_ = 0;                  /* literals of added_lits_ still in use */
+    std::vector<Long> own_;
+    std::vector<int32_t> own_lits_;
+    int64_t own_live_ = 0;                    /* literals of own_lits_ still in use */
     bool changed_ = false;
 };
 

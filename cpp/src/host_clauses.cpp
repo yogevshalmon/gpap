@@ -76,61 +76,96 @@ bool HostClauses::is(int32_t c, const int32_t *lits, int64_t n, int32_t num_vars
     if (n == 1) return given[0] == unit(p);
     if (n == 2) return given[0] == pair(p)[0] && given[1] == pair(p)[1];
     if (p >= base_long_) {
-        const Added &a = added_[(size_t)(p - base_long_)];
-        std::vector<int32_t> own(added_lits_.begin() + a.at, added_lits_.begin() + a.at + a.len);
+        const Long &a = own_[(size_t)(p - base_long_)];
+        std::vector<int32_t> own(own_lits_.begin() + a.at, own_lits_.begin() + a.at + a.len);
         std::sort(own.begin(), own.end());
         return own == given;
     }
     /* As many distinct literals as the clause has, each one of its own: the long part of the list
      * a literal's negation walks holds the clauses the literal is in, ascending. */
-    const int32_t slot = base_slot(p);
     for (const int32_t l : given) {
         const auto list = base_->occ_clauses.begin();
         if (!std::binary_search(list + base_->occ_mid[(size_t)(l ^ 1)],
-                                list + base_->occ_offsets[(size_t)(l ^ 1) + 1], slot))
+                                list + base_->occ_offsets[(size_t)(l ^ 1) + 1], p))
             return false;
     }
     return true;
 }
 
-std::vector<int32_t> HostClauses::long_literals(const std::vector<int32_t> &places,
-                                                const std::vector<int32_t> &lens) const {
-    std::vector<int64_t> to(places.size() + 1, 0);             /* where each one's next literal goes */
-    for (size_t i = 0; i < places.size(); ++i) to[i + 1] = to[i] + lens[i];
-    std::vector<int32_t> lits((size_t)to.back());
-    const size_t n_base =
-        (size_t)(std::lower_bound(places.begin(), places.end(), base_long_) - places.begin());
-    for (size_t i = n_base; i < places.size(); ++i) {
-        const auto from = added_lits_.begin() + added_[(size_t)(places[i] - base_long_)].at;
-        std::copy(from, from + lens[i], lits.begin() + to[i]);
-    }
-    if (!n_base) return lits;
-    /* The clauses the engine was created with, off its lists: one pass over the part of each that
-     * can hold one of them. */
-    const int32_t first = base_slot(places[0]), last = base_slot(places[n_base - 1]);
-    std::vector<int32_t> which((size_t)(last - first) + 1, -1);    /* number in the lists -> i */
-    for (size_t i = 0; i < n_base; ++i) which[(size_t)(base_slot(places[i]) - first)] = (int32_t)i;
-    const int32_t *const cls = base_->occ_clauses.data();
-    for (int64_t l = 0; l < 2ll * base_->num_vars; ++l) {
-        const int32_t *e = cls + base_->occ_mid[(size_t)l];
-        const int32_t *const end = cls + base_->occ_offsets[(size_t)l + 1];
-        if (first) e = std::lower_bound(e, end, first);
-        for (; e != end && *e <= last; ++e) {
-            const int32_t i = which[(size_t)(*e - first)];
-            if (i >= 0) lits[(size_t)to[(size_t)i]++] = (int32_t)(l ^ 1);
-        }
+std::vector<int32_t> HostClauses::long_literals(const std::vector<int32_t> &places) const {
+    std::vector<int32_t> lits;
+    for (const int32_t p : places) {
+        const Long &c = own_[(size_t)(p - base_long_)];
+        lits.insert(lits.end(), own_lits_.begin() + c.at, own_lits_.begin() + c.at + c.len);
     }
     return lits;
 }
 
+/* One pass over the lists, each entry's literal to its clause's next free place. The lists name the
+ * clauses in no order that memory likes, so the entries wait in a buffer for every kNear clauses,
+ * whose literals lie together, and a full buffer is written at once: several times as fast on a
+ * large formula. A list's order is kept. */
+void HostClauses::base_literals(std::vector<int32_t> *lens, std::vector<int32_t> *lits) const {
+    lens->reserve((size_t)base_long_);
+    for (size_t c = 0; lens->size() < (size_t)base_long_; ++c)
+        if (is_long_clause(sizes_[c])) lens->push_back(sizes_[c]);
+    std::vector<int32_t> to(lens->size() + 1, 0);          /* literals fit an int32 (the builder) */
+    for (size_t p = 0; p < lens->size(); ++p) to[p + 1] = to[p] + (*lens)[p];
+    lits->resize((size_t)to.back());
+    if (lens->empty()) return;
+    constexpr size_t kNear = 1 << 12, kFull = 1 << 11;
+    struct Entry {
+        int32_t clause, lit;
+    };
+    const size_t n = (lens->size() - 1) / kNear + 1;
+    std::vector<Entry> wait(n * kFull);
+    std::vector<size_t> waiting(n, 0);
+    const auto write = [&](size_t b) {
+        const Entry *const e = &wait[b * kFull];
+        for (size_t i = 0; i < waiting[b]; ++i)
+            (*lits)[(size_t)to[(size_t)e[i].clause]++] = e[i].lit;
+        waiting[b] = 0;
+    };
+    for (int32_t l = 0; l < 2 * base_->num_vars; ++l) {
+        const size_t end = (size_t)base_->occ_offsets[(size_t)l + 1];
+        for (size_t e = (size_t)base_->occ_mid[(size_t)l]; e < end; ++e) {
+            const int32_t c = base_->occ_clauses[e];
+            const size_t b = (size_t)c / kNear;
+            wait[b * kFull + waiting[b]] = {c, l ^ 1};
+            if (++waiting[b] == kFull) write(b);
+        }
+    }
+    for (size_t b = 0; b < n; ++b) write(b);
+}
+
+void HostClauses::own_base(size_t more, size_t more_lits) {
+    std::vector<int32_t> lens, lits;
+    base_literals(&lens, &lits);
+    std::vector<Long> own;
+    own.reserve((size_t)num_long() + more);
+    const int64_t n_lits = (int64_t)lits.size();
+    int64_t at = 0;
+    for (const int32_t n : lens) {
+        own.push_back({at, n});
+        at += n;
+    }
+    for (const Long &c : own_) own.push_back({c.at + n_lits, c.len});
+    grow(lits, lits.size() + own_lits_.size() + more_lits);
+    lits.insert(lits.end(), own_lits_.begin(), own_lits_.end());
+    /* Nothing below allocates. */
+    own_.swap(own);
+    own_lits_.swap(lits);
+    own_live_ += n_lits;
+    base_long_ = 0;
+    base_.reset();
+}
+
 void HostClauses::write_out(std::vector<int32_t> *flat, std::vector<int32_t> *lens) const {
     *lens = sizes_;
-    std::vector<int32_t> places((size_t)num_long()), long_lens;
-    for (size_t p = 0; p < places.size(); ++p) places[p] = (int32_t)p;
-    long_lens.reserve(places.size());
-    for (const int32_t n : sizes_)
-        if (is_long_clause(n)) long_lens.push_back(n);
-    const std::vector<int32_t> lits = long_literals(places, long_lens);
+    std::vector<int32_t> base_lens, lits;
+    base_literals(&base_lens, &lits);
+    for (const Long &c : own_)
+        lits.insert(lits.end(), own_lits_.begin() + c.at, own_lits_.begin() + c.at + c.len);
     flat->clear();
     flat->reserve((size_t)total_lits_);
     const int32_t *next = lits.data();
@@ -151,23 +186,20 @@ void HostClauses::make_room(const FormulaChange &g) {
     grow(units_, units_.size() + n_add);
     if (!g.gone.empty() || ids_from_ != INT32_MAX)
         grow(ids_, (size_t)(count() - std::min(first, std::min(ids_from_, count()))) + n_add);
-    if (!g.gone_long.empty() && g.gone_long.front() < base_long_ && base_slots_.empty()) {
-        base_slots_.resize((size_t)base_long_);
-        for (int32_t p = 0; p < base_long_; ++p) base_slots_[(size_t)p] = p;
-    }
-    grow(added_, added_.size() + n_add);
+    if (!g.gone_long.empty() && g.gone_long.front() < base_long_) own_base(n_add, g.lits.size());
+    grow(own_, own_.size() + n_add);
     /* Drop the literals of clauses removed before once they are the larger part. */
-    if ((int64_t)added_lits_.size() > 2 * added_live_ + (1 << 16)) {
+    if ((int64_t)own_lits_.size() > 2 * own_live_ + (1 << 16)) {
         std::vector<int32_t> live;
-        live.reserve((size_t)added_live_ + g.lits.size());
-        for (Added &a : added_) {
+        live.reserve((size_t)own_live_ + g.lits.size());
+        for (Long &a : own_) {
             const int64_t to = (int64_t)live.size();
-            live.insert(live.end(), added_lits_.begin() + a.at, added_lits_.begin() + a.at + a.len);
+            live.insert(live.end(), own_lits_.begin() + a.at, own_lits_.begin() + a.at + a.len);
             a.at = to;
         }
-        added_lits_.swap(live);
+        own_lits_.swap(live);
     }
-    grow(added_lits_, added_lits_.size() + g.lits.size());
+    grow(own_lits_, own_lits_.size() + g.lits.size());
 }
 
 /* Nothing here allocates: make_room took the room. */
@@ -203,34 +235,9 @@ void HostClauses::apply(const FormulaChange &g) noexcept {
 
     take_out(bins_, g.gone_bin, 0, 2);
     take_out(units_, g.gone_unit);
-    const auto cut = std::lower_bound(g.gone_long.begin(), g.gone_long.end(), base_long_);
-    const int32_t base_gone = (int32_t)(cut - g.gone_long.begin());
-    if (base_gone) {
-        size_t to = (size_t)g.gone_long.front(), k = 0;
-        for (size_t p = to; p < base_slots_.size(); ++p) {
-            if (k < (size_t)base_gone && (size_t)g.gone_long[k] == p) ++k;
-            else base_slots_[to++] = base_slots_[p];
-        }
-        base_slots_.resize(to);
-    }
-    if (cut != g.gone_long.end()) {
-        size_t to = (size_t)(*cut - base_long_);
-        auto k = cut;
-        for (size_t i = to; i < added_.size(); ++i) {
-            if (k != g.gone_long.end() && (size_t)(*k - base_long_) == i) {
-                added_live_ -= added_[i].len;
-                ++k;
-            } else {
-                added_[to++] = added_[i];
-            }
-        }
-        added_.resize(to);
-    }
-    base_long_ -= base_gone;
-    if (!base_long_) {                         /* nothing reads the first formula's lists again */
-        base_.reset();
-        std::vector<int32_t>().swap(base_slots_);
-    }
+    for (const int32_t p : g.gone_long) own_live_ -= own_[(size_t)(p - base_long_)].len;
+    take_out(own_, g.gone_long, base_long_);   /* own_base: none stands before base_long_ */
+    if (!base_long_) base_.reset();            /* nothing reads the first formula's lists again */
 
     const int32_t *lit = g.lits.data();
     for (const int32_t n : g.lens) {
@@ -241,9 +248,9 @@ void HostClauses::apply(const FormulaChange &g) noexcept {
             bins_.push_back(std::min(lit[0], lit[1]));
             bins_.push_back(std::max(lit[0], lit[1]));
         } else {
-            added_.push_back({(int64_t)added_lits_.size(), n});
-            added_lits_.insert(added_lits_.end(), lit, lit + n);
-            added_live_ += n;
+            own_.push_back({(int64_t)own_lits_.size(), n});
+            own_lits_.insert(own_lits_.end(), lit, lit + n);
+            own_live_ += n;
         }
         lit += n;
     }
