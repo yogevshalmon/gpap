@@ -339,10 +339,11 @@ gpap_status put_back(gpap_engine *e, const int32_t *lits, const int64_t *offsets
 gpap_status run_vivify(gpap_engine *e, const int32_t *lits, const int64_t *offsets, int64_t n,
                        int64_t width, const gpap_vivify_options &o, double t0, int8_t *keep_out,
                        VivifyRun *run) {
-    /* launch_vivify's window: the prefix rule (< 0), the plain walk (0: a window of 1), or the
-     * windowed walk, two rows a clause, its work and base rows. */
+    /* launch_vivify's window: the prefix rule (< 0), the plain walk (0: a window of 1, or one that
+     * holds every clause and leaves nothing to share), or the windowed walk, two rows a clause,
+     * its work and base rows. */
     const int32_t window = o.window ? o.window : 8;
-    const int32_t kwin = o.prefix ? -1 : window >= 2 ? window : 0;
+    const int32_t kwin = o.prefix ? -1 : window >= 2 && width > window ? window : 0;
     /* The keep flags of one launch have the shape of its job matrix: at most kQueueMaxLits,
      * or one clause alone. Counted by begin, beside the matrix (queue_call_bytes), as are the
      * marks a first marking call takes. The rows a clause takes at most (`requested`), and a job

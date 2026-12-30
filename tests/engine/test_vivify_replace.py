@@ -45,7 +45,8 @@ def _by_hand(engine, lits, off, ids, keep):
 
 
 @pytest.mark.parametrize("shift", [0, 32])
-@pytest.mark.parametrize("options", [{}, dict(window=1), dict(prefix=True), dict(mark=4)], ids=str)
+@pytest.mark.parametrize("options", [{}, dict(window=1), dict(prefix=True), dict(mark=4, window=2)],
+                         ids=str)
 def test_a_replacing_call_is_the_call_and_the_update_by_hand(monkeypatch, options, shift):
     """The flags and the counts are the plain call's; the engine's clauses, their ids and their
     order, its baseline and its answers are those after the update by hand. Every fifth clause is named -1, "not the engine's":
@@ -111,7 +112,7 @@ def test_a_replacement_keeps_the_mark_of_the_clause_it_replaces(step):
     assert e.clause_marks()[-1] == 0
 
 
-@pytest.mark.parametrize("window", [0, 1])
+@pytest.mark.parametrize("window", [2, 1])
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 def test_marking_and_replacing_in_one_call_loses_no_conflict_it_found(mode, window):
     """After a call that marks and replaces, every long clause that reads 0 can go: each test of the
@@ -149,7 +150,7 @@ def test_a_replacing_call_that_shortens_nothing_leaves_the_formula_alone():
     keep, st = e.vivify(lits, off, replace=range(30))
     assert keep.all() and st.shortened == 0
     assert e.clause_ids().tolist() == list(range(30)) and e.next_clause_id == 30
-    assert e.K == 60                                                    # two rows a clause
+    assert e.K == 30                                    # a row a clause that fits the window
 
 
 def test_a_cut_call_replaces_the_clauses_it_finished():

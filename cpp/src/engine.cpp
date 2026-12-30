@@ -1577,10 +1577,11 @@ gpap_status QueuedCall::launch_vivify(const int32_t *jobs, int64_t n, int32_t L,
     const int wave = e->mode == GPAP_MODE_WAVE ? 1 : 0;
     const int32_t M = e->fs->num_long, NW = e->fs->nw, cap = e->trail_cap;
     /* The windowed kernel takes two rows a program (work and base): half the programs. With
-     * one row, all a tight limit may leave, the walk runs: its flags are the windowed
+     * one row, all a tight limit may leave, the walk runs, and so it does where every clause of
+     * the launch fits one window, which leaves nothing to share: its flags are the windowed
      * kernel's. window < 0: the prefix rule (_bcp_vivify_prefix_kernel), the walk's arguments.
      * A kernel the plug lacks is refused by name, never replaced by another. */
-    const bool win = window > 0 && rows >= 2;
+    const bool win = window > 0 && L > window && rows >= 2;
     const char *family = win ? "vivify_win" : window < 0 ? "vivify_prefix" : "vivify";
     const std::string key = vivify_key(family, *e->fs, wave, false);
     const std::string key_stop = vivify_key(family, *e->fs, wave, true);

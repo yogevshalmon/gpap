@@ -1081,7 +1081,9 @@ def _bcp_vivify_win_kernel(
     a queued job with the base row in place of the baseline. A base that conflicts on its own
     makes every test of its window conflict, so the window's literals go, in order, as the walk
     takes them. Every test is the walk's own set on the walk's own clause, so the flags are the
-    walk's.
+    walk's. A clause of one window has nothing outside it, so its base is the baseline: its tests
+    run with no base step and go back to the baseline's own arrays, which every row reads, so
+    they are in the cache where a base row is not.
 
     Why restoring from the base is complete: the base is a fixpoint, so a literal false in it is
     out of every packed sum and cannot be forced, and a binary edge onto it has its other end
@@ -1094,9 +1096,10 @@ def _bcp_vivify_win_kernel(
     next seeding reads those words.
 
     A window is a run of steps on ONE propagation site: step lo - 1 is the base, on the base
-    row, and steps lo..hi-1 are its tests, on the work row. Two sites would inline the WAVE
-    propagate twice, and test_kernel_table.py counts a WAVE kernel's barriers as one propagate's
-    more than its scalar twin's, which is what catches a dropped barrier."""
+    row (none for a clause of one window), and steps lo..hi-1 are its tests, on the work row.
+    Two sites would inline the WAVE propagate twice, and test_kernel_table.py counts a WAVE
+    kernel's barriers as one propagate's more than its scalar twin's, which is what catches a
+    dropped barrier."""
     k = tl.program_id(0).to(tl.int64)
     st_w = st_ptr + (2 * k) * M
     st_b = st_ptr + (2 * k + 1) * M
@@ -1120,13 +1123,16 @@ def _bcp_vivify_win_kernel(
             nl += (lit >= 0).to(tl.int32)
         tl.debug_barrier()          # the flags before any thread reads them
         alive = nl
+        own = (nl > WIN).to(tl.int32)       # 0: a clause of one window
+        src = tl.where(own != 0, st_b, init_ptr)
+        ab_src = tl.where(own != 0, ab_b, ab_init_ptr)
         lo = B * 0
         while (lo < nl) & (alive >= 2):
             hi = tl.minimum(lo + WIN, nl)
             if _kept_in(row_dec, row_keep, lo, hi, nl) > 0:
                 tb = B * 0                  # the base's trail length
                 live = B * 0 + 1            # 0 once the base conflicts: no test runs then
-                p = lo - 1
+                p = lo - own
                 while (p < hi) & (live != 0):
                     base = (p < lo).to(tl.int32)
                     q = tl.maximum(p, lo)
@@ -1172,11 +1178,11 @@ def _bcp_vivify_win_kernel(
                             if c != 0:
                                 tl.store(row_keep + p, (B * 0).to(tl.int8))
                                 alive -= 1
-                            # back to the base, from the base row
-                            _restore_row(st_w, ab_w, st_b, ab_b, tr_w, occ_off_ptr, occ_mid_ptr,
+                            # back to the base: from the base row, or from the baseline
+                            _restore_row(st_w, ab_w, src, ab_src, tr_w, occ_off_ptr, occ_mid_ptr,
                                          occ_cls_ptr, t, M, NW, W)
                     p += 1
-                if live != 0:
+                if (live != 0) & (own != 0):
                     # both rows back to the baseline, over the base's trail
                     _restore_row(st_w, ab_w, init_ptr, ab_init_ptr, tr_b, occ_off_ptr,
                                  occ_mid_ptr, occ_cls_ptr, tb, M, NW, W)

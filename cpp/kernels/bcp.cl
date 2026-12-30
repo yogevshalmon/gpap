@@ -1295,9 +1295,9 @@ void GPAP_KEY0(rebase)(__global const long *prm, GPAP_ROW_PARAMS(st), GPAP_ROW_P
  *   * THE WINDOWED WALK runs the walk's tests in windows of WIN positions. A window's BASE row
  *     propagates every kept literal outside the window false; the WORK row is brought to the
  *     base, runs each test of the window and goes back to the base after it. A base that
- *     conflicts removes the window's literals in order, as the walk would. Program k runs rows
- *     2k (work) and 2k + 1 (base), each found through its own piece: pieces hold whole rows,
- *     not pairs.
+ *     conflicts removes the window's literals in order, as the walk would. A clause of one
+ *     window has no base step: its base is the baseline. Program k runs rows 2k (work) and
+ *     2k + 1 (base), each found through its own piece: pieces hold whole rows, not pairs.
  *   * THE PREFIX RULE sets a clause's literals false one at a time, each on top of the ones
  *     before, reading each one's value before it sets it: already false, it goes; already true,
  *     the clause ends with it; a conflict ends the clause at the literal that caused it.
@@ -1550,12 +1550,16 @@ void gpap_vivify_win_scalar_row(__global const long *prm, const gpap_rows *st,
         __global char *row_keep = keep + (long)job * B;
         const int nl = gpap_keep_init(row_dec, row_keep, B);
         int alive = nl;
+        const int own = nl > WIN;                   /* 0: a clause of one window, whose base is
+                                                     * the baseline (bcp.py) */
+        __global const gpap_word *src = own ? (__global const gpap_word *)st_b : init;
+        __global const uint *ab_src = own ? (__global const uint *)ab_b : ab_init;
         for (int lo = 0; lo < nl && alive >= 2;) {
             const int hi = WIN < nl - lo ? lo + WIN : nl;   /* no overflow at a large WIN */
             if (gpap_kept_in(row_dec, row_keep, lo, hi) > 0) {
                 int tb = 0;                         /* the base's trail length */
                 int live = 1;                       /* 0 once the base conflicts: no test then */
-                for (int p = lo - 1; p < hi && live != 0; ++p) {
+                for (int p = lo - own; p < hi && live != 0; ++p) {
                     const int base = p < lo;
                     if (!base && (row_dec[p] < 0 || row_keep[p] == 0 || alive < 2)) continue;
                     __global gpap_word *st_r = base ? st_b : st_w;
@@ -1584,11 +1588,11 @@ void gpap_vivify_win_scalar_row(__global const long *prm, const gpap_rows *st,
                             row_keep[p] = 0;
                             alive -= 1;
                         }
-                        gpap_restore_row(st_w, ab_w, st_b, ab_b, tr_w, occ_off, occ_mid, occ_cls,
-                                         t.tail, M, NW);   /* back to the base, from its row */
+                        gpap_restore_row(st_w, ab_w, src, ab_src, tr_w, occ_off, occ_mid, occ_cls,
+                                         t.tail, M, NW);   /* back to the base */
                     }
                 }
-                if (live != 0) {            /* both rows to the baseline, over the base's trail */
+                if (live != 0 && own != 0) {        /* both rows back, over the base's trail */
                     gpap_restore_row(st_w, ab_w, init, ab_init, tr_b, occ_off, occ_mid, occ_cls,
                                      tb, M, NW);
                     gpap_restore_row(st_b, ab_b, init, ab_init, tr_b, occ_off, occ_mid, occ_cls,
@@ -1653,11 +1657,15 @@ void gpap_vivify_win_wave_row(__global const long *prm, const gpap_rows *st, con
         __global const int *row_dec = dec + (long)job * B;
         __global char *row_keep = keep + (long)job * B;
         int alive = nl;                             /* alike in every lane */
+        const int own = nl > WIN;                   /* 0: a clause of one window, whose base is
+                                                     * the baseline (bcp.py) */
+        __global const gpap_word *src = own ? (__global const gpap_word *)st_b : init;
+        __global const uint *ab_src = own ? (__global const uint *)ab_b : ab_init;
         for (int lo = 0; lo < nl && alive >= 2;) {
             const int hi = WIN < nl - lo ? lo + WIN : nl;
             if (gpap_kept_in(row_dec, row_keep, lo, hi) > 0) {
                 int tb = 0, live = 1;               /* alike in every lane */
-                for (int p = lo - 1; p < hi && live != 0; ++p) {
+                for (int p = lo - own; p < hi && live != 0; ++p) {
                     const int base = p < lo;
                     if (!base && (row_dec[p] < 0 || row_keep[p] == 0 || alive < 2)) continue;
                     __global gpap_word *st_r = base ? st_b : st_w;
@@ -1697,11 +1705,11 @@ void gpap_vivify_win_wave_row(__global const long *prm, const gpap_rows *st, con
                     } else {
                         if (lane == 0 && conflicted != 0) row_keep[p] = 0;
                         if (conflicted != 0) alive -= 1;
-                        gpap_wave_restore(st_w, ab_w, st_b, ab_b, tr_w, occ_off, occ_mid, occ_cls,
+                        gpap_wave_restore(st_w, ab_w, src, ab_src, tr_w, occ_off, occ_mid, occ_cls,
                                           seg_s, tail, M, NW);   /* back to the base */
                     }
                 }
-                if (live != 0) {            /* both rows to the baseline, over the base's trail */
+                if (live != 0 && own != 0) {        /* both rows back, over the base's trail */
                     gpap_wave_restore(st_w, ab_w, init, ab_init, tr_b, occ_off, occ_mid, occ_cls,
                                       seg_s, tb, M, NW);
                     gpap_wave_restore(st_b, ab_b, init, ab_init, tr_b, occ_off, occ_mid, occ_cls,

@@ -647,16 +647,18 @@ def test_the_cpp_engine_vivifies_as_the_reference(vivify_case, options):
 def test_each_cpp_vivify_option_reaches_the_core(tmp_path):
     """Each field of `gpap::VivifyOptions` reaches `gpap_vivify`, shown where the kept literals
     cannot show it (they are the same at every window). The rows a call ran on, `Engine::k()`
-    after it, are two a clause with a shared window (the default, and `--window 4`) and one a
-    clause with `--window 1` and under the prefix rule. And a value out of range is refused by
+    after it, are two a clause where a clause of 9 literals passes the window (the default, 8, and
+    `--window 4`), and one a clause where nothing is shared: at `--window 1`, at `--window 9`,
+    which holds every clause, and under the prefix rule. And a value out of range is refused by
     the core, with the core's message: a negative window, a negative budget. So is a literal the
     formula has no variable for. The example itself refuses a formula whose units conflict."""
-    formula = [[1, 2, 3], [-1, 2], [-2, 3], [3, 4], [-4, 5, 6]]
-    clauses = [[1, 2, 3], [2, 3], [4, 3, 5, 6]]
-    cnf = _write_cnf(tmp_path / "f.cnf", 6, formula)
-    file = _write_cnf(tmp_path / "c.cnf", 6, clauses)
+    formula = [[1, 2, 3], [-1, 2], [-2, 3], [3, 4], [-4, 5, 6], [7, 8, 9, 10]]
+    clauses = [[1, 2, 3], [2, 3], [4, 3, 5, 6, 7, 8, 9, 10, 1]]
+    cnf = _write_cnf(tmp_path / "f.cnf", 10, formula)
+    file = _write_cnf(tmp_path / "c.cnf", 10, clauses)
     want = [ref_walk(formula, c)[0] for c in clauses]
-    for options, rows in (((), 6), (("--window", "4"), 6), (("--window", "1"), 3)):
+    for options, rows in (((), 6), (("--window", "4"), 6), (("--window", "1"), 3),
+                          (("--window", "9"), 3)):
         r = _vivify(cnf, file, *options)
         assert r.returncode == 0, r.stderr
         got, stats = _vivified(r.stdout)
@@ -670,9 +672,9 @@ def test_each_cpp_vivify_option_reaches_the_core(tmp_path):
                              (("--prefix", "--window", "-1"), "window must be >= 0")):
         r = _vivify(cnf, file, *options)
         assert r.returncode == 1 and f"gpap_vivify: {message}" in r.stderr, (options, r.stderr)
-    r = _vivify(cnf, _write_cnf(tmp_path / "far.cnf", 7, [[1, 7]]))
-    assert r.returncode == 1 and "literal 7 out of range" in r.stderr, r.stderr
-    r = _vivify(_write_cnf(tmp_path / "unsat.cnf", 6, formula + [[5], [-5]]), file)
+    r = _vivify(cnf, _write_cnf(tmp_path / "far.cnf", 11, [[1, 11]]))
+    assert r.returncode == 1 and "literal 11 out of range" in r.stderr, r.stderr
+    r = _vivify(_write_cnf(tmp_path / "unsat.cnf", 10, formula + [[5], [-5]]), file)
     assert r.returncode == 1 and "UNSAT on its own units" in r.stderr, r.stderr
 
 
