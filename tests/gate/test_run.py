@@ -326,7 +326,7 @@ def test_a_case_nobody_compared_is_counted_out(gated):
     part = {"behave": "if case['id'] == 'random:1:1' and call != 'check': "
                       "status, code = 'refused', 6"}
     r = gated(part, part)
-    assert r.exit_code == 0 and "random 1/2" in r.line and "calls 12/22" in r.line
+    assert r.exit_code == 0 and "random 1/2" in r.line and "calls 13/24" in r.line
 
 
 def test_a_call_compared_on_no_case_is_no_pass(gated, monkeypatch):
@@ -334,7 +334,7 @@ def test_a_call_compared_on_no_case_is_no_pass(gated, monkeypatch):
     call, names it, and does not pass. Why the old side has no answer is said too."""
     part = {"behave": "if call == 'rows': status, code, message = 'refused', 6, 'no 9 GB here'"}
     r = gated(part, part)
-    assert r.exit_code == 2 and "NEVER COMPARED: rows" in r.line and "calls 20/22" in r.line
+    assert r.exit_code == 2 and "NEVER COMPARED: rows" in r.line and "calls 22/24" in r.line
     r = gated(part, {})
     assert r.exit_code == 2 and "NEVER COMPARED: rows" in r.line
     assert "the old side" in r.text and "no 9 GB here" in r.text
@@ -539,19 +539,28 @@ def test_a_setting_that_changed_nothing_did_not_run(gated, monkeypatch):
 
 
 def test_what_a_call_says_of_itself_is_read_on_every_formula(gated):
-    """`update` holds its engine to a fresh one and answers whether they agree. Both sides say that they do not, on a real formula: the same
+    """`update` holds its engine to a fresh one and `marks` to what it found with every clause, and
+    each answers whether they agree. Both sides say that they do not, on a real formula: the same
     answer twice, and wrong."""
-    def says(*fresh):
-        return {"behave": f"if call == 'update': more = {{'fresh': np.array({list(fresh)})}}"}
+    def says(fresh=(True, True, True), **no):
+        marks = {k: no.get(k, True) for k in ("enough", "placed", "handed")}
+        return {"behave": f"""
+            if call == 'update': more = {{'fresh': np.array({list(fresh)})}}
+            if call == 'marks': more = {{k: np.bool_(v) for k, v in {marks}.items()}}
+        """}
 
     def go(old, new):
         return gated(old, new, only="repo:10.sk_1_46", oracle=True)
 
-    bad = says(True, False, False)
+    for name in ("enough", "placed", "handed"):
+        bad = says(**{name: False})
+        r = go(bad, bad)
+        assert r.exit_code == 1 and "WRONG: 1 case" in r.line and "marks: " in r.text
+    bad = says(fresh=(True, False, False))
     for old in (bad, None):
         r = go(old, bad)
         assert r.exit_code == 1 and "WRONG: 1 case" in r.line and "step 2" in r.text
-    assert go(says(True, True, True), says(True, True, True)).exit_code == 0
+    assert go(says(), says()).exit_code == 0
 
 
 def test_the_line_says_what_was_asked_for(gated, monkeypatch):
@@ -616,7 +625,7 @@ def test_a_version_held_to_itself_is_no_pass(gated, side, monkeypatch):
     monkeypatch.setattr(gate_run, "prepare", lambda spec, repo: one)
     r = gate(Options(base="v1", head="v1", which="none", random_n=2, settings=False, oracle=False))
     assert r.exit_code == 2 and "BOTH SIDES ARE THE SAME SOURCES" in r.line
-    assert "calls 22/22" in r.line
+    assert "calls 24/24" in r.line
 
 
 def test_a_feature_that_never_ran_is_a_warning(gated):
@@ -787,7 +796,7 @@ def test_what_is_not_made_is_said_with_its_reason(gated, monkeypatch):
         "64-bit", "no-queue", "no-restore")})
     r = gated({}, {"behave": "notes = {'shift': 32}"}, settings=True)
     assert "not made on 2 cases: mine: over 100 clauses" in r.text
-    assert "not made under no-queue, no-restore: vivify, vivify_prefix, update: refused there" in r.text
+    assert "not made under no-queue, no-restore: vivify, vivify_prefix, marks, update: refused there" in r.text
     assert "mine (over 100 clauses)" in r.line
     monkeypatch.setattr(gate_run, "SETTING_CLAUSES", 100)
     r = gated({}, {}, settings=True)

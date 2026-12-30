@@ -94,4 +94,4 @@ def test_what_needs_a_formula_that_is_not_refuted_may_be_refused():
     alone may be refused there and no other: `update` stops vivifying once its engine is refuted."""
     said = {call: outcome({"call": call, "status": "refused", "code": 5, "message": "",
                            "notes": {"root_conflict": True}}) for call in CALLS}
-    assert {k for k, v in said.items() if v == "rule"} == {"vivify", "vivify_prefix"}
+    assert {k for k, v in said.items() if v == "rule"} == {"vivify", "vivify_prefix", "marks"}

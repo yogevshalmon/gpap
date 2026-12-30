@@ -17,7 +17,7 @@ import numpy as np
 FAILED = ("error", "crash", "timeout", "not tried")
 ANSWERS = ("ok", "rule")        # the outcomes gpap.h fixes
 #: What it refuses where the formula's units conflict.
-MAY_REFUSE = ("vivify", "vivify_prefix")
+MAY_REFUSE = ("vivify", "vivify_prefix", "marks")
 BAD = ("different", "broken")   # the verdicts that fail a run
 ERR_MEMORY = 6                  # GPAP_ERR_MEMORY
 #: How a verdict names what it compares: whose line `base` is, and when each of the two was said.

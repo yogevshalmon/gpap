@@ -19,7 +19,7 @@ import numpy as np
 
 #: Every call the gate makes, in the order a worker makes them (gpap/gate/worker.py says how).
 CALLS = ("check", "rows", "apply", "probe1", "probe2", "probe3", "fixpoint", "vivify",
-         "vivify_prefix", "mine", "update", "sample", "sample_simplified", "encode")
+         "vivify_prefix", "marks", "mine", "update", "sample", "sample_simplified", "encode")
 
 SETS = 20_000                   # more than the queue has rows, or the call runs in chunks instead
 SET_WIDTH = 8

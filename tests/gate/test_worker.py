@@ -175,6 +175,33 @@ def test_what_a_call_reports_is_what_the_report_looks_for(planted):
     assert {name for name, _ in said} - {"cut_searches"} <= set(FEATURES)
 
 
+def test_the_marked_clauses_are_enough(planted):
+    """With every clause that vivification left unmarked taken out, it finds the same again, and
+    what it found is what it finds without marks."""
+    c, _, _, results, _, out = planted
+    got = answer(out, c.id, "marks")
+    assert got["enough"] and got["placed"] and got["handed"]
+    assert results[c.id, "marks"]["features"]["unmarked"] > 0
+    assert np.array_equal(got["keep"], answer(out, c.id, "vivify")["keep"])
+
+
+@pytest.mark.parametrize("kernel", ["scalar", "wave"])
+def test_a_mark_is_handed_on_with_either_kernel(tmp_path, monkeypatch, kernel):
+    """Which clause sets a literal first is a matter of the kernel's order, and with it which clauses
+    are marked. Not here: once 1, 2 and 3 are false, [1, 2, 3, 4] and the formula's first clause
+    want 4 both ways, so one sets it and the other conflicts, and both are used. Testing 6 marks
+    the added clause that way; it then loses its 4, and what is left has its mark."""
+    monkeypatch.setenv("GPAP_KERNEL", kernel)
+    c, _ = small(tmp_path, [[1, 2, 3, -4], [1, 2, 3, 4, 5], [1, 2, 3, 4, -5], [6, 7]])
+    c.calls, a = ["marks"], dict(np.load(c.inputs))
+    a["viv_lits"] = np.array([1, 2, 3, 4, 1, 2, 3, 6] * 2, np.int32)    # the first half is added
+    a["viv_off"] = np.arange(0, 17, 4)
+    np.savez(c.inputs, **a)
+    results, _, out = run(tmp_path, [c])
+    assert answer(out, "small", "marks")["handed"]
+    assert results["small", "marks"]["features"]["marks_handed"] > 0
+
+
 @pytest.mark.skipif(OPENCL, reason="the OpenCL backend does not sample")
 def test_the_sampled_rows_are_models(planted):
     """Every configuration delivers rows, and each satisfies the formula."""

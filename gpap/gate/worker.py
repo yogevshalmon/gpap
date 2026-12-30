@@ -237,6 +237,69 @@ def vivify_prefix(c: Context) -> dict:
     return _vivified(c, prefix=True)
 
 
+def marks(c: Context) -> dict:
+    """What a caller reads from the marks to drop the clauses no call uses. Which clauses get a mark
+    can change from run to run, so the marks stay out of the answer, which says whether what
+    gpap.h promises of them held here:
+
+    - `enough`: without the clauses a call left unmarked it finds the same again. The first removal
+      is the largest a caller makes, often most of the formula. The second is by number, after a
+      later call by the prefix rule on half of the clauses: what is left is what that one used.
+    - `placed`: a mark is the number of the last call that used the clause and stays with it when
+      others go, and only clauses of three literals or more have one.
+    - `handed`: an added clause has no mark, one put in place of another has that one's, and
+      neither moves a mark of the others."""
+    from gpap.engine._core import MARK_NONE
+    eng = c.engine()
+    lits, off = c.inputs["viv_lits"], c.inputs["viv_off"]
+    half = off[:len(off) // 2 + 1]
+    some = lits[:half[-1]]
+
+    def drop(which) -> bool:
+        """Remove the clauses marked `which`; did the other marks stay where they were?"""
+        mark = eng.clause_marks()
+        eng.update_clauses(remove=eng.clause_ids()[mark == which])
+        return np.array_equal(eng.clause_marks(), mark[mark != which])
+
+    keep, _ = eng.vivify(lits, off, mark=2)
+    mark = eng.clause_marks()
+    c.saw(unmarked=(mark == 0).sum())
+    placed = (np.isin(mark, (0, 2, MARK_NONE)).all()
+              and (mark != MARK_NONE).sum() == eng.num_long and drop(0))
+    enough = np.array_equal(keep, eng.vivify(lits, off)[0])
+    later, _ = eng.vivify(some, half, prefix=True, mark=1)
+    placed = placed and np.isin(eng.clause_marks(), (1, 2, MARK_NONE)).all() and drop(2)
+    enough = enough and np.array_equal(later, eng.vivify(some, half, prefix=True)[0])
+    handed = _handed(c, eng, split(lits, half), MARK_NONE)
+    c.ran(eng._core)
+    return {"keep": np.asarray(keep, dtype=bool), "enough": np.bool_(enough),
+            "placed": np.bool_(placed), "handed": np.bool_(handed)}
+
+
+def _handed(c: Context, eng, clauses, none: int) -> bool:
+    """Do `clauses`, added to the engine, start without a mark, does each one that vivification
+    shortens in place give the mark it got since to the clause that stands for it, and do all the
+    others keep theirs? The new clauses take the next ids in the call's order (gpap.h), and ids
+    ascend in every readout."""
+    if not clauses:
+        return True
+    old, n = eng.clause_marks(), eng.num_clauses
+    ids = np.arange(eng.next_clause_id, eng.next_clause_id + len(clauses))
+    size = np.array([len(cl) for cl in clauses])
+    eng.update_clauses(add=clauses)
+    if not np.array_equal(eng.clause_marks(), np.concatenate([old, np.where(size > 2, 0, none)])):
+        return False
+    lits, off = flatten(clauses)
+    eng.vivify(lits, off, mark=3)
+    was = eng.clause_marks()
+    keep, _ = eng.vivify(lits, off, replace=ids)
+    left = np.add.reduceat(keep.astype(np.int64), off[:-1])
+    short = left < size
+    new = np.where(left > 2, was[n:], none)[short]
+    c.saw(marks_handed=(new == 3).sum())
+    return np.array_equal(eng.clause_marks(), np.concatenate([was[:n], was[n:][~short], new]))
+
+
 def mine(c: Context) -> dict:
     """Entailed clauses of the three widths a caller gets by default, bounded by work and never by
     time. The third is mined on an engine that has been given what the second found. To drop what
@@ -416,8 +479,8 @@ def encode(c: Context) -> dict:
 
 
 RUNNERS = {f.__name__: f for f in (check, rows, apply, probe1, probe2, probe3, fixpoint, vivify,
-                                   vivify_prefix, mine, update, sample, sample_simplified,
-                                   encode)}
+                                   vivify_prefix, marks, mine, update, sample,
+                                   sample_simplified, encode)}
 
 
 # ------------------------------------------------------------------ the process
