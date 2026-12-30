@@ -12,7 +12,8 @@
 > (NVIDIA's driver 595.71.05) and one core of its AMD EPYC 7742, at `gpu-viv` `9b00512`; §10 on
 > 2026-12-23, an Athena A100, one core of its AMD EPYC 7742 and one of an Intel Gold 6230, at main
 > `993082b`, §11 on 2026-12-24, an Athena A100 at `41ef2b8`, and §12 that day, the same card, at
-> `2ccec53`, the first commit of pull request 136, on their own inputs. Inputs of §1 to §9:
+> `2ccec53`, the first commit of pull request 136, on their own inputs; §13 on 2026-12-30, the
+> laptop's RTX 4080, against main `de9c4d3`, on its own inputs. Inputs of §1 to §9:
 > 14 formulas (§1 to §4) and 33 (§5 on), each with the clauses one CaDiCaL run learned, recorded
 > per epoch; the formula is the CNF, the units learned before the base epoch and the clauses of
 > at most 8 literals learned before it; the clauses to shorten are the next ones of 2 to 60
@@ -65,7 +66,7 @@ adds nothing measurable: seeding and loops are 2% of the time (§1).
 The walk at windows 2 to 64, the RTX 4080, the 14 formulas, 8,000 clauses: 4 and 8 are equal
 and fastest; 2 is 0.55x to 0.96x of 8, 16 is 0.68x to 0.97x, 64 is 0.38x to 0.87x. The flags
 are identical at every window. A smaller window propagates more bases, a larger one seeds more
-literals in each test. The default is 8.
+literals in each test. The default is 8. A clause no longer than the window has no base: §13.
 
 ## 4. The prefix rule first, then the walk: lost (2026-12-07)
 
@@ -372,5 +373,36 @@ solver, an Athena A100, the engine held to 8 GB. Milliseconds, the median of six
   clauses of two literals, `cheap/upd_binary_laptop.txt`). As many out as in: 16 ms for 10,000 clauses, 57 ms for
   100,000 and 184 ms for 500,000, where the rebuild takes 81, 87 and 122 ms.
 - **Not measured:** the table's changes on another card.
+
+## 13. Clauses that fit the window, and rows kept under a limit (2026-12-30)
+
+Two changes that leave every answer as it was, each against main `de9c4d3` on a laptop's RTX 4080
+(CUDA, WSL2), the old library timed before and after the new one. The clauses are what Glucose 4
+learned on each formula in 30,000 conflicts or 40 s, of 3 to 60 literals; the formulas are 13 of the
+gate's, of 8,300 to 1.1 million clauses. Geometric means of old time over new, with the worst and
+the best formula. Data: `$GPAP_RESULTS/viv_rounds_20261222/short_rows/`.
+
+**A clause no longer than the window** has no literal outside it, so there is nothing for its tests
+to share. It now skips the base step (§3), and a launch of such clauses alone runs one row a clause,
+not two. One call, the best of 7:
+
+| clauses in the call | 500 | 4,000 |
+|---|---|---|
+| of 3 to 8 literals | 1.10x (0.96, 1.32) | 1.11x (1.04, 1.22), 10 formulas |
+| of 3 to 60 | 1.02x (0.92, 1.12) | 1.10x (0.90, 1.42) |
+
+The old library against itself moves by up to 30% on one formula, most on calls of a few
+milliseconds, so only the means say anything.
+
+**Rows kept under a memory limit.** A smaller queued call used to give a bigger one's rows back,
+and the next call took and filled them again. Calls of 4,000 and 500 clauses in turn, with no change
+of the formula between them, on five formulas of 218,000 to 1.1 million clauses, medians of six: 4.6x
+(1.1, 18) under a limit of 4 GB, and 1.07x (0.94, 1.42) without one, where the rows stayed already.
+The two at 17x and 18x are those whose calls are the shortest: a pair of them took 240 ms, and now
+takes 13 to 14.
+
+**Not measured:** another card (taking memory is slow under WSL2, so expect less than 4.6x
+elsewhere), OpenCL, and calls with a change of the clauses between them, which still frees the rows
+(§12).
 
 Not measured: issue 109.
