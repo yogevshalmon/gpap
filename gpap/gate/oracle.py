@@ -255,9 +255,10 @@ class Oracle:
     # -------------------------------------------------------------- vivification, the live engine
 
     def _shortened(self, rule, inputs, arrays, also):
-        if self._p.unsat:
-            return ["answered, where gpap.h says to refuse: the formula's own units conflict"]
         off, keep, out = inputs["viv_off"], arrays["keep"], []
+        if self._p.unsat:                               # a call of no clauses has nothing to refuse
+            return ["answered, where gpap.h says to refuse: the formula's own units conflict"] * (
+                len(off) > 1)
         clauses = [int(np.searchsorted(off, i, side="right")) - 1 for i in also]
         whole = int(np.searchsorted(off, len(keep), side="right")) - 1
         for i in self._some(whole, clauses):
