@@ -933,7 +933,8 @@ try:
         vo = np.cumsum([0] + [len(cl) for cl in long]).astype(np.int64)
         scalar = _core.Engine(f, force_shift=32, mode="scalar")
         out["clock_hz"] = scalar.clock_hz
-        out["vivify"].append(scalar.vivify(vl, vo)[0].astype(int).tolist())
+        # window 2: the clauses have 3 and 4 literals, and one that fits the window shares nothing
+        out["vivify"].append(scalar.vivify(vl, vo, window=2)[0].astype(int).tolist())
         # Pinned, the queue runs its scalar kernel: every queued build of the word.
         c, p, _, _ = scalar.check_sets(lits, off, chunk=8)
         out["scalar_checks"].append([c.astype(int).tolist(), np.where(c, -1, p).tolist()])

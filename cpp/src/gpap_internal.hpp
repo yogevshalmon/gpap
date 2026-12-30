@@ -330,11 +330,12 @@ class QueuedCall {
      * which may be NULL, gets the literals the launch assumed added to it, which are the prefix
      * rule's tests. `stamp` > 0 goes on the clauses the launch used (FormulaState::clause_marks,
      * which must be ready); 0 marks nothing. `window` > 0 runs the windowed kernel
-     * (_bcp_vivify_win_kernel: a base shared by each window's tests, two rows a program) and
-     * gives the same flags; `window` < 0 runs the prefix rule (_bcp_vivify_prefix_kernel), which
-     * is weaker. `seconds_left` and `*done_out` as in `launch`: the flags are written for the
-     * `done` clauses that finished, a prefix. Every row is at the baseline after the launch, as
-     * after `launch`. Only where can_vivify(). */
+     * (_bcp_vivify_win_kernel: a base shared by each window's tests, two rows a program) where a
+     * clause of the launch is longer than the window and there are two rows, else the plain walk;
+     * the flags are the same. `window` < 0 runs the prefix rule (_bcp_vivify_prefix_kernel),
+     * which is weaker. `seconds_left` and `*done_out` as in `launch`: the flags are written for
+     * the `done` clauses that finished, a prefix. Every row is at the baseline after the launch,
+     * as after `launch`. Only where can_vivify(). */
     gpap_status launch_vivify(const int32_t *jobs, int64_t n, int32_t L, int8_t *keep_out,
                               int64_t *assumed_out, int32_t window, int32_t stamp,
                               double seconds_left, int64_t *done_out);

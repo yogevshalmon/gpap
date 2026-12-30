@@ -83,15 +83,16 @@ def _case(seed, rule):
 
 @pytest.mark.parametrize("stops", [False, True])
 @pytest.mark.parametrize("shift", [0, 32])
-@pytest.mark.parametrize("rule", [0, 4, -1])
+@pytest.mark.parametrize("rule", [0, 3, -1])
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 def test_the_marked_clauses_are_enough_for_what_the_call_found(monkeypatch, mode, rule, shift,
                                                                stops):
     """With every long clause the call did not mark removed, the same call gives the same flags:
     each literal a propagation set, and each conflict, came from a marked clause or one of two
     literals. In both modes, on both word types, in the plain builds and in those that stop at a
-    deadline (here after every clause). The control: with the marked ones removed instead, it does
-    not."""
+    deadline (here after every clause). The window is 3 because on these inputs one of 4 also
+    passes with a base that marks nothing. The control: with the marked ones removed instead, it
+    does not."""
     monkeypatch.delenv("GPAP_SHIFT", raising=False)
     nv, formula, clauses = _case(21, rule)
     lits, off = _flat(clauses)

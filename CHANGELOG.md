@@ -42,6 +42,8 @@ libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, 
   the vivify kernels take one more buffer and one more scalar, which a host plug passes on. C++
   `VivifyOptions::mark` and `replace`, `Engine::clause_marks`; Python `BCPEngine.vivify(mark=,
   replace=)`, `clause_marks`, `clause_ids`, `next_clause_id` and `update_clauses`.
+- In `gpap_vivify` a clause no longer than the window shares no propagation, so it runs without the
+  shared step, and a launch of such clauses takes one row a clause where it took two. Same results.
 - Under a memory limit, a queued call (a probe sweep, a flags-only check, `gpap_vivify`) keeps the
   rows of a bigger call before it, where it gave them back and filled its own again, and
   `gpap_assume_units` keeps them too. Only while no other engine of GPAP's own holds memory on the

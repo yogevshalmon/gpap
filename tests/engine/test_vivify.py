@@ -282,10 +282,11 @@ def test_vivify_null_options_and_stats_are_the_defaults():
     assert not np.array_equal(engine.vivify(lits, off, prefix=True)[0], want)
 
 
-@pytest.mark.parametrize("window", [2, 8])
+@pytest.mark.parametrize("window", [2, 4])
 def test_vivify_window_on_one_clause_gives_the_walks_flags(window):
     """Proves the windowed kernel's flags are the walk's on a call of one clause, the fewest rows
-    a call takes (the windowed kernel runs two rows a clause)."""
+    a call takes: two, which only the windowed kernel does, so the clause is longer than the
+    window."""
     rng = random.Random(6)
     nv = 40
     formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
@@ -296,23 +297,58 @@ def test_vivify_window_on_one_clause_gives_the_walks_flags(window):
     for c in clauses:
         lits, off = _flat([c])
         keep, _ = _run(engine, lits, off, window)
+        assert engine.K == 2, "the plain walk ran"
         assert _kept(lits, off, keep) == [ref_walk(formula, c)[0]]
+
+
+@pytest.mark.parametrize("shift", [0, 32])
+@pytest.mark.parametrize("mode", ["scalar", "wave"])
+def test_a_clause_that_fits_the_window_shares_nothing(mode, shift):
+    """Proves that clauses no longer than the window get the walk's flags, tests and assumed
+    literals, alone and beside longer ones. A call of such clauses alone takes one row a clause, so
+    it runs with no shared base. In a call that holds longer ones too the windowed kernel runs both
+    kinds, two rows a clause, and that it skips the short ones' empty base step shows in its time
+    alone; it has more clauses than rows, so one program runs a long one and then short ones, and
+    the rows it leaves are at the baseline: a second call on them, the plain walk's, gives the same
+    flags."""
+    rng = random.Random(12)
+    nv = 40
+    formula = random_cnf(rng, nv, 120, kmin=2, kmax=3)
+    clauses = implied_clauses(rng, formula, nv, 300)
+    window = 6
+    short = [c for c in clauses if len(c) <= window]
+    long = [c for c in clauses if len(c) > window]
+    assert len(short) > 40 and len(long) > 40, "precondition: both kinds"
+    engine = _core.Engine(_core.Formula.from_clauses(nv, formula), mode=mode, force_shift=shift)
+    for call, many, rows in ((short, 1, 1), (long + short, 1, 2), (long + short, 100, 2)):
+        ref = [ref_walk(formula, c) for c in call]
+        flat = _flat(call * many)
+        keep, st = _run(engine, *flat, window)
+        assert _kept(*flat, keep) == [w for w, _ in ref] * many
+        assert st.tests == many * sum(t for _, t in ref) and st.removed > 0
+        assert st.assumed == many * sum(ref_assumed(formula, c, window) for c in call)
+        jobs = len(call) * many
+        assert engine.K == rows * jobs if many == 1 else engine.K < 2 * jobs, "the rows of a clause"
+        assert np.array_equal(_run(engine, *flat, 1)[0], keep)
 
 
 @pytest.mark.parametrize("mode", ["scalar", "wave"])
 def test_every_rule_keeps_a_literal_when_every_literal_is_false_at_the_root(mode):
     """Proves a clause keeps at least one literal, as gpap_vivify promises, in both modes, when
-    every literal is false at the root: only an unsatisfiable formula implies such a clause, here one whose
-    conflict unit propagation does not reach, so the root is consistent and the call runs.
-    Fails if the prefix rule drops every literal it finds false."""
-    formula = [[-1], [-2], [3, 4], [3, -4], [-3, 4], [-3, -4]]
-    engine = _core.Engine(_core.Formula.from_clauses(4, formula), mode=mode)
-    lits, off = _flat([[1, 2]])
-    for window in (-1, 0, 4):
-        keep, _ = _run(engine, lits, off, window)
-        assert keep.sum() >= 1, f"window {window} emptied the clause"
-    keep, _ = _run(engine, lits, off, -1)
-    assert _kept(lits, off, keep) == [ref_prefix(formula, [1, 2])[0]]
+    every literal is false at the root: only an unsatisfiable formula implies such a clause, here
+    one whose conflict unit propagation does not reach, so the root is consistent and the call
+    runs. At window 2 the clause of three has a base, which the windowed kernel runs. Fails if
+    the prefix rule drops every literal it finds false."""
+    formula = [[-1], [-2], [-5], [3, 4], [3, -4], [-3, 4], [-3, -4]]
+    engine = _core.Engine(_core.Formula.from_clauses(5, formula), mode=mode)
+    for clause in ([1, 2], [1, 2, 5]):
+        lits, off = _flat([clause])
+        for window in (-1, 0, 2):
+            keep, _ = _run(engine, lits, off, window)
+            assert keep.sum() >= 1, f"window {window} emptied the clause"
+            assert engine.K == (2 if window == 2 and len(clause) == 3 else 1)
+        keep, _ = _run(engine, lits, off, -1)
+        assert _kept(lits, off, keep) == [ref_prefix(formula, clause)[0]]
     assert engine.queue_mode() == mode
 
 
@@ -344,7 +380,7 @@ def test_vivify_refuses_options_out_of_range(bad):
     assert e.value.status == 1                                  # GPAP_ERR_ARG
 
 
-@pytest.mark.parametrize("rule", [8, 1, -1])
+@pytest.mark.parametrize("rule", [4, 1, -1])
 def test_vivify_stats_count_what_the_flags_show(rule):
     """Proves the stats: every clause walked, `removed` the literals whose flag is 0,
     `shortened` the clauses with one, tests run, the call complete, its time measured."""
@@ -366,10 +402,12 @@ def test_vivify_over_several_launches_gives_the_walks_flags(monkeypatch):
     the reference BCP: under a budget it does not reach, with launches that cannot stop
     ($GPAP_QUEUE_CLOCK=0), the queue's block rule (cpp/src/queue_blocks.hpp) hands out 4,096
     clauses and then the rest (a buffer limit, $GPAP_OPENCL_MAX_BUFFER, cuts more launches), so
-    later launches' flags come from blocks that start past the first clause. Fails if a block's
-    flags are read from the wrong place, or the budget ends a call it does not cut."""
+    later launches' flags come from blocks that start past the first clause. Clauses go longest
+    first, so the first launch runs on the windowed kernel, two rows a clause, and the next, whose
+    clauses all fit the window, on the plain one, on the same rows. Fails if a block's flags
+    are read from the wrong place, or the budget ends a call it does not cut."""
     if os.environ.get("OCLGRIND_LOG"):
-        pytest.skip("20,000 clauses are past what Oclgrind simulates in a laptop's memory; the "
+        pytest.skip("16,000 clauses are past what Oclgrind simulates in a laptop's memory; the "
                     "launches' blocks are checked on every other device")
     rng = random.Random(12)
     nv = 40
@@ -377,16 +415,20 @@ def test_vivify_over_several_launches_gives_the_walks_flags(monkeypatch):
     engine = _core.Engine(_core.Formula.from_clauses(nv, formula))
     base = implied_clauses(rng, formula, nv, 400)
     ref = [ref_walk(formula, c) for c in base]
-    clauses = [base[i % len(base)] for i in range(20000)]
+    clauses = [base[i % len(base)] for i in range(16000)]
     want = [ref[i % len(base)][0] for i in range(len(clauses))]
     lits, off = _flat(clauses)
     monkeypatch.setenv("GPAP_QUEUE_CLOCK", "0")
-    before = engine.queue_stats()[0]
-    keep, st = engine.vivify(lits, off, seconds=1000.0)
+    before, window = engine.queue_stats()[0], 6
+    longer = sum(len(c) > window for c in clauses)
+    assert 0 < longer <= 4096 < len(clauses), "precondition: the first launch takes every long one"
+    keep, st = engine.vivify(lits, off, seconds=1000.0, window=window)
     assert engine.queue_stats()[0] - before >= 2, "the call ran in one launch"
     assert _kept(lits, off, keep) == want
     assert st.stop == 0 and st.walked == st.clauses == len(clauses)   # GPAP_PROBE_COMPLETE
     assert st.tests == sum(ref[i % len(base)][1] for i in range(len(clauses)))
+    assumed = [ref_assumed(formula, c, window) for c in base]
+    assert st.assumed == sum(assumed[i % len(base)] for i in range(len(clauses)))
     assert st.removed == sum(len(c) - len(w) for c, w in zip(clauses, want))
     assert st.shortened == sum(len(w) < len(c) for c, w in zip(clauses, want))
 
@@ -413,10 +455,11 @@ def test_vivify_budget_ends_with_the_clauses_that_finished(monkeypatch, rule):
     base = implied_clauses(rng, formula, nv, 400)
     clauses = [base[i % len(base)] for i in range(20000)]
     lits, off = _flat(clauses)
-    want, full = engine.vivify(lits, off)
-    assert full.walked == len(clauses)
+    want, full = engine.vivify(lits, off, window=4)                     # the windowed kernel
+    assert full.walked == len(clauses) and max(map(len, base)) > 4
     monkeypatch.setenv("GPAP_QUEUE_CLOCK", "1" if rule == "clock" else "0")
-    keep, st = _or_skip_without_a_clock(engine, lambda: engine.vivify(lits, off, seconds=1e-6))
+    keep, st = _or_skip_without_a_clock(
+        engine, lambda: engine.vivify(lits, off, seconds=1e-6, window=4))
     assert st.stop == 2 and 0 < st.walked < len(clauses)               # GPAP_PROBE_DEADLINE
     order = _longest_first(off)
     for rank, i in enumerate(order):
