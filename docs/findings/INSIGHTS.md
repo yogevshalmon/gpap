@@ -18,7 +18,7 @@ again before relying on it, or before calling the direction closed.
 |---|---|
 | what `gpap gate` catches: 23 planted mistakes, and which call or setting saw each (2026-12-29, 2026-12-30) | [GATE_FINDINGS.md](GATE_FINDINGS.md) |
 | the packed word's layout: a split passed at launch, and an int64 word (2026-12-14, 2026-12-18) | [PACKED_WORD_FINDINGS.md](PACKED_WORD_FINDINGS.md) |
-| vivification on the GPU: where its time goes, which rule and formula to choose, its speed against one core and CaDiCaL, on OpenCL (2026-12-08); short clauses in rounds (2026-12-23), dropping the unused ones and what a change of the clauses costs (2026-12-24) | [VIVIFY_FINDINGS.md](VIVIFY_FINDINGS.md) |
+| vivification on the GPU: where its time goes, which rule and formula to choose, its speed against one core and CaDiCaL, on OpenCL (2026-12-08); short clauses in rounds (2026-12-23), dropping the unused ones and what a change of the clauses costs (2026-12-24), clauses that fit the window (2026-12-30) | [VIVIFY_FINDINGS.md](VIVIFY_FINDINGS.md) |
 | the width-1 failed-literal fixpoint in the core: folds, the chase, marks and kept states (2026-11-27) | [FIXPOINT_FINDINGS.md](FIXPOINT_FINDINGS.md) |
 | the WAVE kernel's relaxed atomics, and the dispatch threshold re-measured (2026-11-26) | [KERNEL_AB_FINDINGS.md](KERNEL_AB_FINDINGS.md) |
 | what the default batch takes of a GPU (2026-11-25) | [MEMORY_FINDINGS.md](MEMORY_FINDINGS.md) |
@@ -195,6 +195,11 @@ which still holds them.
   `occ[lit]` is decremented twice. Gated by a regression test.
 
 ## Probing, vivification, mining and clause changes
+
+- **Clauses that fit the window, and rows kept under a memory limit (2026-12-30):** a vivify call on
+  clauses of at most 8 literals runs 1.1 times as fast when they skip the shared step, and calls
+  of 4,000 and 500 clauses in turn under 4 GB run 4.6 times as fast (1.1 to 18) when the small one
+  keeps the big one's rows; a laptop's RTX 4080. [VIVIFY](VIVIFY_FINDINGS.md), §13
 
 - **Changing a live engine's clauses on the device (2026-12-24):** 4,000 clauses added earlier out
   and 4,000 in take an A100 2 to 30 ms on formulas of 32,000 to 19 million clauses, where
