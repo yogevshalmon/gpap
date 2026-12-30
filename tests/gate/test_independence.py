@@ -1,5 +1,5 @@
-"""What `gpap/gate` may lean on. The paper's evaluation layer and `gpap bench` leave this repository
-(issue 105), and the gate is what stays to say that nothing changed when they do."""
+"""What `gpap/gate` may lean on. `gpap bench` leaves this repository as the paper's evaluation did
+(issue 105), and the gate is what stays to say that nothing changed when it does."""
 import ast
 from pathlib import Path
 
@@ -8,7 +8,7 @@ import pytest
 from tests.conftest import REPO_ROOT
 
 GATE = sorted((Path(REPO_ROOT) / "gpap" / "gate").glob("*.py"))
-LEAVING = ("eval", "gpap.benchmark")
+LEAVING = ("gpap.benchmark",)
 
 
 def imported(path):
@@ -34,5 +34,5 @@ def test_the_check_sees_an_import_in_a_function(tmp_path):
 
 @pytest.mark.parametrize("path", GATE, ids=lambda p: p.name)
 def test_the_gate_needs_nothing_that_is_leaving(path):
-    """No module of the gate imports the evaluation layer or the benchmark driver."""
+    """No module of the gate imports the benchmark driver."""
     assert not [m for m in imported(path) if leaving(m)]

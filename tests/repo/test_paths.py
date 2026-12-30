@@ -1,6 +1,5 @@
 """`gpap/paths.py`: where built tools, fetched benchmarks and scratch files go. `tmp_dir()`'s
-fallback and symlink refusal are exercised directly, since a healthy box never takes them.
-`eval/paths.py` is tested in tests/experiments/test_eval_paths.py."""
+fallback and symlink refusal are exercised directly, since a healthy box never takes them."""
 import os
 
 import pytest
@@ -26,7 +25,7 @@ def test_gpap_home_is_repo_local_and_the_env_var_wins(tmp_path, monkeypatch):
 @pytest.mark.parametrize("value", ["~/x", "rel"])
 def test_a_gpap_home_override_is_expanded_and_made_absolute(value, monkeypatch):
     """A `~` is expanded and a relative root made absolute, so neither depends on the caller's
-    working directory. tests/experiments/test_eval_paths.py checks the eval roots the same way."""
+    working directory."""
     monkeypatch.setenv("GPAP_HOME", value)
     got = str(paths.gpap_home())
     assert os.path.isabs(got), f"GPAP_HOME={value!r} stayed relative: {got}"
@@ -38,7 +37,7 @@ def test_a_gpap_home_override_is_expanded_and_made_absolute(value, monkeypatch):
 def test_scratch_lands_in_the_one_root_and_is_named_for_its_contents(monkeypatch, tmp_path):
     monkeypatch.setenv("GPAP_HOME", str(tmp_path / "h"))
     f = paths.scratch_file("b10-c25", ".cnf")
-    d = paths.scratch_dir("rivals_demotic")
+    d = paths.scratch_dir("abc-b10")
     try:
         assert os.path.dirname(f) == str(paths.tmp_dir()) == os.path.dirname(d)
         assert os.path.basename(f).startswith("b10-c25-") and f.endswith(".cnf"), \

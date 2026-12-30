@@ -31,18 +31,22 @@ again before relying on it, or before calling the direction closed.
 | what a bigger GPU buys | [CROSS_GPU_FINDINGS.md](CROSS_GPU_FINDINGS.md) |
 | entailed-clause mining and redundancy | [MINING_FINDINGS.md](MINING_FINDINGS.md) |
 | uniformity: Barbarik, TV, the B knob | [UNIFORMITY_FINDINGS.md](UNIFORMITY_FINDINGS.md) |
-| rival-comparison fairness, protocol v1.0, and main's changes since (§17g 2026-11-25, §17h 2026-12-07, §17i 2026-12-09) | [RIVAL_FAIRNESS_FINDINGS.md](RIVAL_FAIRNESS_FINDINGS.md) |
 | what `--out` cost, and what the console says | [CLI_DELIVERY_FINDINGS.md](CLI_DELIVERY_FINDINGS.md) |
-| reproducing the campaign, and the Docker images | [ARTIFACT_FINDINGS.md](ARTIFACT_FINDINGS.md) |
 
 **Historical record** — kept so a settled question is not re-opened. **Quote no rate from these.**
 
 | topic | file | why it is here |
 |---|---|---|
-| the 2026-08 L4 campaign | [L4_EVAL_FINDINGS.md](L4_EVAL_FINDINGS.md) | superseded by protocol v1.0; its screens survive in `paper_tables.py` |
 | the sampler's development log | [GPU_SAMPLING_FINDINGS.md](GPU_SAMPLING_FINDINGS.md) | the only record of seven retired configurations, judged on the June engine ↻ |
 | GPU inprocessing for CDCL, retired | [ELS_INPROCESSING_FINDINGS.md](ELS_INPROCESSING_FINDINGS.md) | the only record of a deleted subsystem, measured on the pure-PyTorch engine ↻ |
 | porting to AMD / Intel / Apple | [PORTABILITY.md](PORTABILITY.md) | an analysis; only the interface of its §6 is implemented (2026-11-13) |
+
+**Moved out on 2026-12-30:** the comparison with other samplers, the TACAS 2027 campaign and its
+artifact, to [gpap-tacas27](https://github.com/yogevshalmon/gpap-tacas27), public with the paper's
+camera-ready. A finding that names `eval/`, `RIVAL_FAIRNESS_FINDINGS.md`, `L4_EVAL_FINDINGS.md` or
+`ARTIFACT_FINDINGS.md` means this repository at
+[`3ba6af8`](https://github.com/yogevshalmon/gpap/tree/3ba6af8cb8b319f9d56a61bf1ee01c1c470260f9),
+which still holds them.
 
 ## Engine & memory model
 
@@ -139,9 +143,8 @@ again before relying on it, or before calling the direction closed.
   operation goes through `cpp/include/gpap/gpu_api.hpp`; libgpap opens libcuda at run time, so it
   builds and runs without the NVIDIA driver; the OpenCL backend mines byte-identical clauses.
   [OPENCL](OPENCL_FINDINGS.md) §1, §11
-- **Three path roots, one owner each (2026-09-13).** `.gpap/` holds machinery and all scratch
-  (`gpap/paths.py`), `.experiments/` a run's output and `$GPAP_RESULTS` the record
-  (`eval/paths.py`); nothing else names them, and shell asks Python instead of re-deriving them
+- **A managed directory has one owner (2026-09-13).** `.gpap/` holds machinery and all scratch, and
+  only `gpap/paths.py` names it; shell asks Python instead of re-deriving it
   (`tests/repo/test_suite_hygiene.py`).
 - **A printed number means one thing (2026-09-12).** The CLI prints each phase as it happens,
   and a rate renders once (`gpap/verdict.py::fmt_pct`). [CLI_DELIVERY](CLI_DELIVERY_FINDINGS.md)
@@ -286,8 +289,9 @@ again before relying on it, or before calling the direction closed.
 - **Barbarik: the shipped portfolio Accepts 65/65 with zero Rejects (2026-10-13),** as do pinned
   `b8` and CMSGen; `soft` is Rejected on 64/65 and opt-in.
   [UNIFORMITY_FINDINGS.md](UNIFORMITY_FINDINGS.md) §4b
-- **Uniformity claims live in `eval/uniformity/`, never in the library (2026-09-01):** exact
-  where the solution set is enumerable, Barbarik for certificates.
+- **The library makes no uniformity claim (2026-09-01):** exact tests where the solution set is
+  enumerable (`tests/sampling/test_uniformity.py`), Barbarik for certificates, in the paper's
+  repository.
 - **`B >= |support|` is exactly uniform (2026-07-30):** rejection sampling, yield = `p_accept`.
   [UNIFORMITY_FINDINGS.md](UNIFORMITY_FINDINGS.md) §3
 - **The bandit is the default's TV cost (2026-07-30, 2026-08-28):** it picks B=1 for throughput;
@@ -324,22 +328,6 @@ again before relying on it, or before calling the direction closed.
 - **New circuit families (2026-07-12):** of 231 HWMCC'17 AIGs only 7 fire at T=25; EPFL splits
   into GPAP-only wins, hard-for-both arithmetic and rejection-easy cells.
 
-## The comparison and the paper's campaign
-
-- **The paper reports the 2026-10-12 re-run.** With Recurrent's host copy deducted, its Table 2
-  ratio fell 21.5→18.7×, and GPAP loses four small circuits on its own table.
-  [RIVAL_FAIRNESS_FINDINGS.md](RIVAL_FAIRNESS_FINDINGS.md) §17e
-- **Protocol v1.0, frozen 2026-09-06:** publish only quantities each tool defines; a review fixes
-  bugs and prose, never a metric, configuration, screen, budget or cell set. §17,
-  [PROTOCOL.md](../papers/tacas-27/PROTOCOL.md)
-- **Three tools on one constraint (2026-09-03):** Table 1 is read off Table 2's rows. §14
-- **Every fairness audit had been flattering us (2026-08-24 → 09-06):** the rival's batch and
-  steps, CMSGen's floored counts, the encoder argmax, the screen order, the probe cap. §2–§16e
-- **Superseded, quote nothing:** `l4_protocol_20260903` and `l4_protocol_20260904` (the
-  September tables), the August family sweeps, the first rival runs (2026-07-12/13), and every
-  GPAP-vs-CMSGen ratio before 2026-08-26 (CMSGen was charged for writing its samples until
-  2026-07-27 and its counts were floored until 2026-08-26).
-
 ## Measurement methodology (the traps that actually bit)
 
 - **Python's collector moves per-instance times (2026-11-26):** two builds that allocate
@@ -363,22 +351,6 @@ again before relying on it, or before calling the direction closed.
 - **A missing instance is a bug, not a gap (2026-09-03):** a refusal is a row with its reason.
 - **A bigger GPU is worth ~1.8×, tracking SM count; 4× the batch buys +2.8% (2026-08-03).** ↻
   [CROSS_GPU](CROSS_GPU_FINDINGS.md)
-
-## The artifact
-
-- **A reproduction is asked for verdicts, not rates (2026-09-09):** rates describe the card.
-  [ARTIFACT_FINDINGS.md](ARTIFACT_FINDINGS.md) §6
-- **Another card can only flatter us, and both directions are counted (2026-09-09):**
-  `GPAP_VRAM_BUDGET_MIB`, and the walked-down grants. §1, §2
-- **The rows do not time a per-cell constant (2026-09-09):** the cost model is constant + per
-  gate + fraction. §3
-- **A gate that cannot fail is not a gate (2026-09-10):** make silence fail. §8
-- **A leak gate knows only the shapes it was given (2026-09-13):** generators print
-  `display_path`, and `check_leaks.sh` holds every shape that shipped. §9
-- **The image compiles the engine for the GPU it finds (2026-10-19):** one linked without a GPU
-  would load CI's stub `libcuda`. §10
-- **PID 1 drops the signals it has no handler for, and `grep -q` under `pipefail` can fail its
-  own pipeline (2026-10-19).** §11
 
 ## Measured and lost — do not retry without new evidence
 

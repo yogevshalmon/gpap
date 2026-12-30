@@ -1,10 +1,9 @@
 """What a recorded row MEANS, shared by every printer: the soundness tri-state, its reader and
 its fold, plus the one rendering of a success rate.
 
-A LEAF module on purpose — stdlib only, no numpy, no engine. The table generators
-(`eval/artifact/paper_tables.py`, `verify_artifact.py`) read these off frozen JSONs on machines
-with no GPU and no CUDA wheels, and reaching them through `gpap.sampling.pipeline` dragged the
-whole sampler in, which made regenerating a table need the engine and its dependencies. It sits
+A LEAF module on purpose — stdlib only, no numpy, no engine. A script that builds tables from
+recorded JSONs reads these on machines with no GPU, and reaching them through
+`gpap.sampling.pipeline` dragged the whole sampler in, engine and dependencies included. It sits
 at the TOP level rather than under `gpap.sampling` because importing any module of that package
 first executes its `__init__`, which constructs the sampler — the very import this exists to avoid.
 

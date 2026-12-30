@@ -37,7 +37,7 @@ SCHEMA = 4          # results-JSON schema version (docs/BENCHMARKING.md §9)
 #   1: flat rows;  2: + encode_s / encoder / sim_baseline / per_seed
 #   3: + one row per (instance, ENCODER) with `enc_key`; engine provenance; CMSGen work-rate
 #      stats + emission mode (`cms_*`); error rows; resumable incremental output
-#   4: - `uniformity` (the readout moved to eval/uniformity/; schema-3 files still read)
+#   4: - `uniformity` (the readout left the library; schema-3 files still read)
 
 
 
@@ -295,7 +295,7 @@ def _build_argparser():
     ap.add_argument("--also-plain", action="store_true", help="also run GPAP without simplification")
     ap.add_argument("--verify-cpu", action="store_true", help="also CPU-verify a few models vs clauses")
     # Off, like every other entry point: the re-check is a self-test, not part of measuring
-    # throughput. `eval/run_full_eval.sh` turns it on for the campaign.
+    # throughput.
     ap.add_argument("--verify-sound", action="store_true",
                     help="re-check on the GPU that every emitted model satisfies every clause")
     ap.add_argument("--max-clauses", type=_POS_INT, default=None,

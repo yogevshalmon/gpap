@@ -1,5 +1,5 @@
-"""Invariants of the documentation whose breakage is silent. Code, the eval layer and the
-generated paper cite `docs/` by file and section number, and a dead pointer fails nothing.
+"""Invariants of the documentation whose breakage is silent. The code and the papers' repositories
+cite `docs/` by file and section number, and a dead pointer fails nothing.
 
   * a doc path named anywhere in the source trees exists;
   * a `FINDINGS.md §N` citation resolves to a real section of that file;
@@ -23,7 +23,7 @@ REPO = pathlib.Path(REPO_ROOT)
 FINDINGS = REPO / "docs" / "findings"
 
 #: Trees whose files may cite a doc, `docs/` included.
-SOURCE_TREES = ("cpp", "gpap", "eval", "scripts", "tests", "examples", "docs")
+SOURCE_TREES = ("cpp", "gpap", "scripts", "tests", "examples", "docs")
 #: ...plus the front doors, which are not in any tree.
 ROOT_DOCS = ("README.md", "CLAUDE.md", "CONTRIBUTING.md", "CHANGELOG.md", "THIRD_PARTY.md")
 SOURCE_SUFFIXES = (".py", ".c", ".h", ".cpp", ".hpp", ".sh", ".md", ".tex", ".toml", ".cff")
@@ -92,8 +92,8 @@ def test_every_doc_path_named_in_the_tree_exists():
 
 
 def test_every_findings_section_citation_resolves():
-    """Every findings section citation names a real section. Generated paper text cites
-    section numbers, so sections are append-only: renumbering would silently repoint citations.
+    """Every findings section citation names a real section. Papers cite section numbers too, so
+    sections are append-only: renumbering would silently repoint citations.
     """
     dead = []
     for path, text in _tracked_files():
@@ -127,9 +127,7 @@ def test_every_findings_file_opens_with_its_status_block(path):
         f"is written down). That distinction is what makes the file safe to delete, or not.")
 
 
-#: Path shapes that name one machine, mirrored from eval/artifact/check_leaks.sh (which gates the
-#: shipped tree; this test gates the checkout). tests/experiments/test_artifact_gate.py proves
-#: the script refuses each.
+#: Path shapes that name one machine.
 _LEAK_SHAPES = (r"/home/[a-z][\w.-]*/", r"/Users/[A-Za-z][\w.-]*/",
                 r"-home-[a-z][\w.-]*-", r"/claude-[0-9]+/")
 
@@ -154,8 +152,9 @@ def test_every_relative_markdown_link_resolves():
     """A dead link in a README is invisible until a reader clicks it."""
     dead = []
     docs = [p for p in (REPO / "docs").rglob("*.md")] + [REPO / n for n in ROOT_DOCS]
-    docs += [REPO / "cpp" / "README.md", REPO / "eval" / "README.md",
-             REPO / "examples" / "README.md", REPO / "eval" / "colab" / "README.md"]
+    docs += [REPO / "cpp" / "README.md", REPO / "examples" / "README.md",
+             REPO / "benchmarks" / "circuits" / "README.md",
+             REPO / "benchmarks" / "sampling" / "README.md"]
     for path in sorted(set(d for d in docs if d.is_file())):
         text = path.read_text()
         for m in MD_LINK.finditer(text):
@@ -233,8 +232,7 @@ def test_the_readme_images_are_pinned_to_the_release_tag():
 
 
 def _export_ignored():
-    """Paths `.gitattributes` keeps out of every `git archive` (the artifact packager and
-    GitHub's zip download)."""
+    """Paths `.gitattributes` keeps out of every `git archive` (GitHub's zip download)."""
     out = []
     for line in (REPO / ".gitattributes").read_text().splitlines():
         body = line.split("#")[0].strip()
@@ -261,27 +259,3 @@ def test_no_shipped_file_names_a_path_no_archive_carries():
     assert not named, (
         "these SHIPPED files name a path that `.gitattributes` keeps out of every archive, so "
         "the reference dangles for everyone who unpacks one:\n  " + "\n  ".join(named))
-
-
-def _fenced_lines(text):
-    """Every non-blank line inside a fenced code block, the commands and quoted outputs, with the
-    indentation of a block nested in a list item removed."""
-    lines, inside = set(), False
-    for line in text.splitlines():
-        if line.strip().startswith("```"):
-            inside = not inside
-        elif inside and line.strip():
-            lines.add(line.strip())
-    return lines
-
-
-@pytest.mark.parametrize("folder", sorted(p.parent for p in (REPO / "docs" / "papers").glob("*/AE_README.md")),
-                         ids=lambda p: p.name)
-def test_an_artifact_detail_never_restates_its_ae_readme(folder):
-    """A venue's AE README is the evaluation guide, the one the image gate reads, and ARTIFACT.md
-    is the detail behind it. No command or quoted output appears in both: a copy drifts, and a
-    reviewer who reads the two would find them disagree."""
-    guide = _fenced_lines((folder / "AE_README.md").read_text())
-    detail = _fenced_lines((folder / "ARTIFACT.md").read_text())
-    assert guide, "the AE README quotes no command"
-    assert not guide & detail, f"in both AE_README.md and ARTIFACT.md: {sorted(guide & detail)}"

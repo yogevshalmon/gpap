@@ -1,17 +1,10 @@
 """Where GPAP puts what it GENERATES, and the one place that decides it.
 
-Three roots, told apart by what losing one costs:
+One root, `.gpap/`: DISPOSABLE MACHINERY. Built tools, fetched third-party sources, fetched
+formulas, and ALL scratch. Delete it and you lose only time. `$GPAP_HOME` moves the whole root.
+Where a run's results are kept is its caller's business: the library names no such directory.
 
-    `.gpap/`           DISPOSABLE MACHINERY: built tools, fetched third-party sources, fetched
-                       benchmark sets, and ALL scratch. Delete it and you lose only time.
-                       `$GPAP_HOME` moves the whole root.
-    `.experiments/`    a run's OUTPUT, on its way to the record.     -> eval/paths.py
-    `../gpap-results`  the RECORD itself, outside the checkout.      -> eval/paths.py
-
-This module owns the first. The other two are the experiment layer's and live in `eval/paths.py`,
-because the library must not know what a campaign is.
-
-**Nothing outside those two modules names a directory.** That is the whole convention, and it is
+**Nothing outside this module names a directory.** That is the whole convention, and it is
 what makes the rule unspellable-two-ways rather than merely documented: shell scripts ASK
 (`python3 -m gpap.paths home`) instead of recomputing, so bash and Python cannot end up disagreeing
 about symlinks, `..` or `~` — there is one implementation and nothing to keep in step.
@@ -47,9 +40,8 @@ def gpap_home() -> Path:
     """The disposable-machinery root: `$GPAP_HOME`, else `<repo>/.gpap`, else `./.gpap`."""
     env = os.environ.get("GPAP_HOME")
     if env:
-        # expanduser AND absolute, the same normalization eval/paths.py applies to its two
-        # roots: a relative `$GPAP_HOME` used to stay relative, so the directory a shell
-        # `mkdir -p`ed depended on where the caller stood.
+        # expanduser AND absolute: a relative `$GPAP_HOME` used to stay relative, so the
+        # directory a shell `mkdir -p`ed depended on where the caller stood.
         return Path(env).expanduser().absolute()
     root = repo_root()
     return (root or Path.cwd()) / DIRNAME
@@ -61,12 +53,12 @@ def bin_dir() -> Path:
 
 
 def src_dir() -> Path:
-    """Checkouts of optional third-party sources (abc, cmsgen, the rival samplers, barbarik)."""
+    """Checkouts of optional third-party sources (abc, cmsgen)."""
     return gpap_home() / "src"
 
 
 def benchmarks_dir() -> Path:
-    """Downloaded benchmark sets (`scripts/fetch_benchmarks.sh`)."""
+    """Downloaded formulas: `gpap gate --fetch` keeps its set here."""
     return gpap_home() / "benchmarks"
 
 
@@ -99,8 +91,7 @@ def _writable(d: Path, *, follow_symlink: bool = True) -> bool:
 
 def tmp_dir() -> Path:
     """THE scratch directory, for every layer: files a run writes and then deletes — the CNF a
-    circuit is unrolled to, the intermediate AIGs the ABC route hands to `abc`, a rival harness's
-    working copies, a screen's throwaway output.
+    circuit is unrolled to, the intermediate AIGs the ABC route hands to `abc`.
 
     `$GPAP_HOME/tmp` (so `<repo>/.gpap/tmp` by default) rather than the system temp directory,
     for the reason at the top of this file plus two of its own. `/tmp` is a tmpfs capped at half
@@ -109,10 +100,9 @@ def tmp_dir() -> Path:
     sample it; the checkout's disk has room either way. And the path is PRINTED, where
     `.gpap/tmp/b10-c25-kzdub143.cnf` says what it holds and `/tmp/tmpuo7r0zb0.cnf` does not.
 
-    One directory, no per-file judgement — that question used to be re-answered per harness and
-    the answers drifted to five. A caller that passes an explicit scratch directory still wins:
-    `python -m gpap.benchmark --scratch` (what the campaign drivers run) puts converted CNFs
-    beside the rows they produced, on purpose, so a row's input stays auditable.
+    One directory, no per-file judgement. A caller that passes an explicit scratch directory
+    still wins: `python -m gpap.benchmark --scratch` puts converted CNFs beside the rows they
+    produced, on purpose, so a row's input stays auditable.
 
     Falls back to the system temp directory when there is no checkout and no `$GPAP_HOME` (an
     installed wheel, where `./.gpap` would mean a directory in wherever the user happens to
@@ -153,7 +143,7 @@ def scratch_dir(stem: str) -> str:
 #: What `python3 -m gpap.paths <role>` prints, so a shell script asks instead of recomputing.
 #: Only the roles a script actually asks for. Everything else is reachable as a function, and an
 #: unused spelling of a path is the thing this module exists to prevent.
-ROLES = {"home": gpap_home, "benchmarks": benchmarks_dir, "tmp": tmp_dir}
+ROLES = {"home": gpap_home, "tmp": tmp_dir}
 
 
 def _main(argv) -> int:

@@ -3,8 +3,7 @@ Subject: [PATCH] cmsgen: --nowrite, --statsevery, --maxtime (GPAP eval only)
 
 Three additions to meelgroup/cmsgen @ 8210aa9, all OFF by default (stock behaviour is
 bit-identical unless the new flags are passed). They exist so a GPU-vs-CPU sampling
-comparison can be made on equal terms; the measurements behind them are in GPAP's
-docs/findings/RIVAL_FAIRNESS_FINDINGS.md (§1, §7).
+comparison can be made on equal terms (GPAP's docs/BENCHMARKING.md §4b).
 
   --nowrite       Generate the samples but emit none: no samplefile is opened, no sample is
                   formatted, and the every-10-samples console line is suppressed. This is the

@@ -1,7 +1,7 @@
 """The build's two probes, which run before libgpap exists: `kernel_available()` (could Triton
-compile the kernels here?) and cpp/tools/cuda_device.py (which CUDA device is visible?). The build,
-the Docker entry point and the artifact scripts read the second; a probe that broke would only
-make them report "no GPU", so each answer is checked here."""
+compile the kernels here?) and cpp/tools/cuda_device.py (which CUDA device is visible?). The build
+and the Docker entry point read the second; a probe that broke would only make them report "no
+GPU", so each answer is checked here."""
 import os
 import subprocess
 import sys

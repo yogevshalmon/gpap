@@ -6,8 +6,8 @@
 
 It prints nothing, and exits 0, where there is no driver or no device. The kernels are compiled
 ahead of time for one architecture (cpp/tools/build_kernels.py), so the build asks which one this
-machine has, before libgpap exists to answer; the artifact's scripts ask for the card's name and
-memory at the same point. Triton's own query needs torch, which gpap does not install (GitHub
+machine has, before libgpap exists to answer; a script may ask for the card's name and memory at
+the same point. Triton's own query needs torch, which gpap does not install (GitHub
 issue 107). The driver honours CUDA_VISIBLE_DEVICES, as the engine does, so this names the device
 the engine would run on. Once libgpap is built, `gpap info` and `gpap.engine.device_info` say the
 same and more.
