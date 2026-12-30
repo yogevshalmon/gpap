@@ -11,13 +11,13 @@
 > paper campaign 2026-10-13 (`uniformity_20261013`, e821180); all on the RTX 4080 Laptop. A
 > distributional result does not depend on the card.
 > **Rule lives in:** `gpap/sampling/pipeline.py` (the portfolios, `--allow-soft`), the warnings
-> on `sound_check` in `cpp/include/gpap/gpap.h` and `.hpp`, and `eval/uniformity/` — which makes
-> the claims the library does not: `metrics.py` (statistics), `fuzz_uniformity.py` (exact
-> oracle), `barbarik_gpap.py` + `barbarik_screen.py` + `barbarik_table.py` (the certificate).
-> **Gated by:** `tests/experiments/test_uniformity_fuzz.py`, `tests/experiments/test_barbarik_harness.py`,
-> `tests/sampling/test_sampler.py`.
-> **SECTION NUMBERS ARE AN API** — cited from `gpap/`, `cpp/`, `eval/`, the tests and the
-> generated paper prose. Append; never renumber.
+> on `sound_check` in `cpp/include/gpap/gpap.h` and `.hpp`. The tools that made the claims,
+> `eval/uniformity/` below, moved to [gpap-tacas27](https://github.com/yogevshalmon/gpap-tacas27) on 2026-12-30: `metrics.py`
+> (statistics), `fuzz_uniformity.py` (exact oracle), `barbarik_gpap.py` + `barbarik_screen.py` +
+> `barbarik_table.py` (the certificate).
+> **Gated by:** `tests/sampling/test_uniformity.py` (§3), `tests/sampling/test_sampler.py`.
+> **SECTION NUMBERS ARE AN API** — cited from `gpap/`, `cpp/`, the tests and the
+> paper's repository. Append; never renumber.
 
 GPAP's sampler is the GPU-parallel form of CMSGen's Algorithm 1, and neither has a uniformity
 guarantee. What is settled:
@@ -204,6 +204,6 @@ PYTHONPATH=. .venv/bin/python eval/uniformity/fuzz_uniformity.py --kinds circuit
     --configs b16 --pipelines circuit b8 --cmsgen .gpap/bin/cmsgen --controls 0.0 0.05
 ```
 
-- `tests/experiments/test_uniformity_fuzz.py` gates the invariants (the oracle, both controls,
-  soundness at every B, `B >= |support|` indistinguishable from uniform) in under a second. It
-  does not gate small-B uniformity, a property of the algorithm class.
+- `tests/sampling/test_uniformity.py` gates the invariants (both controls, soundness at every B,
+  `B >= |support|` indistinguishable from uniform). It does not gate small-B uniformity, a property
+  of the algorithm class.

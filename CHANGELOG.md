@@ -48,6 +48,12 @@ libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, 
   compares every answer of the library, on real formulas fetched by hash and on random ones, which
   are also held to a pure-Python propagator (issue 135).
 
+### Repository
+- The TACAS 2027 evaluation and the comparison with other samplers moved to a repository of their
+  own (issue 105; [docs/papers/README.md](docs/papers/README.md)): `eval/`, the `eval` extra,
+  `scripts/fetch_benchmarks.sh`, and the benchmarks no test, example or gate reads. The releases up
+  to 0.5.0 keep them.
+
 ## 0.5.0 — 2026-12-14
 
 libgpap 0.5.0 moves the soname to 2: rebuild C and C++ callers against it. gpap no longer
@@ -305,7 +311,8 @@ width-1 failed-literal fixpoint and vivification in the core, and embedding in a
 ### Evaluation
 - `eval/colab/colab_supervisor.py` drives the VM through `colab ssh` and needs google-colab-cli
   0.8 or later, which removed the `console` it used; it refuses an older CLI at start
-  ([eval/colab/README.md](eval/colab/README.md)). The TACAS 2027 artifact keeps its own copy.
+  ([its README](https://github.com/yogevshalmon/gpap/blob/v0.5.0/eval/colab/README.md)). The TACAS
+  2027 artifact keeps its own copy.
 
 ## 0.4.0 — 2026-11-23
 
@@ -428,6 +435,6 @@ never published.
 
 ### Evaluation
 - `eval/`: campaign drivers, and harnesses that run CMSGen and the GPU samplers on the same
-  constraints as GPAP ([docs/EVAL_RUNBOOK.md](docs/EVAL_RUNBOOK.md)).
+  constraints as GPAP ([the runbook](https://github.com/yogevshalmon/gpap/blob/v0.3.0/docs/EVAL_RUNBOOK.md)).
 - The TACAS 2027 submission's evaluation and artifact, in
-  [docs/papers/tacas-27/](docs/papers/tacas-27/README.md).
+  [its folder](https://github.com/yogevshalmon/gpap/blob/v0.3.0/docs/papers/tacas-27/README.md).

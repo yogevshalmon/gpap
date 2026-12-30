@@ -26,7 +26,7 @@ answer it: what the device loses beyond what GPAP counts (§2), how much headroo
 fails loudly needs (§3), and what more rows buy (§4). The rival harness takes its memory budget
 from the same rule (`gpap_mem_available`, `eval/rivals/rival_common.py`), so a change to the
 rule changes both sides' budget at once
-([RIVAL_FAIRNESS_FINDINGS.md](RIVAL_FAIRNESS_FINDINGS.md)).
+([RIVAL_FAIRNESS_FINDINGS.md](https://github.com/yogevshalmon/gpap/blob/3ba6af8cb8b319f9d56a61bf1ee01c1c470260f9/docs/findings/RIVAL_FAIRNESS_FINDINGS.md)).
 
 ## 2. What lies outside GPAP's count
 

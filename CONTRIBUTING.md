@@ -13,7 +13,6 @@ gpap info                          # confirms the library loads and sees the GPU
 
 pytest -m "not gpu and not slow"   # host-only checks, no GPU needed (this is what CI runs)
 pytest                             # the default suite: engine, applications, repository checks
-pytest tests/experiments           # the evaluation layer's tests, run separately
 ruff check .
 ```
 
@@ -23,8 +22,8 @@ A second backend runs part of the engine through OpenCL (`GPAP_BACKEND=opencl`,
 [docs/OPENCL.md](docs/OPENCL.md)), on any OpenCL device and without the NVIDIA driver; it needs
 nothing at build time, and `scripts/setup_opencl.sh` installs a runtime where the system has
 none.
-Optional tools build from pinned sources: `scripts/build_abc.sh` (the ABC circuit encoder),
-`scripts/build_cmsgen.sh` (CMSGen, for comparisons) and `scripts/fetch_benchmarks.sh`.
+Optional tools build from pinned sources: `scripts/build_abc.sh` (the ABC circuit encoder) and
+`scripts/build_cmsgen.sh` (CMSGen, for `gpap bench`).
 
 ## Layout
 
@@ -48,21 +47,17 @@ gpap/                    the Python package
   verdict.py             the soundness-verdict readers, importable without numpy
   cli.py, benchmark.py   the `gpap` command and the `gpap bench` suite driver
 examples/                runnable Python examples (C++ examples are in cpp/examples/)
-eval/                    the evaluation layer: campaign drivers, rival harnesses, uniformity
-                         tests, the paper's table generator and artifact tooling
 scripts/                 build and fetch scripts
 benchmarks/              small committed instances
-docs/                    guides, design, measurement protocol, findings; papers/ holds one
-                         folder per paper
-tests/                   pytest; tests/experiments covers eval/, tests/reference holds the
-                         pure-Python oracles the kernels are checked against
+docs/                    guides, design, measurement protocol, findings; papers/ lists the
+                         papers and their repositories
+tests/                   pytest; tests/reference holds the pure-Python oracles the kernels are
+                         checked against
 ```
 
-Three directories are never committed, and only `gpap/paths.py` and `eval/paths.py` name them
-(shell scripts ask those modules):
-- `.gpap/` — built tools, fetched sources and benchmark sets, scratch (`$GPAP_HOME` moves it);
-- `.experiments/` — a run's output while it is being produced;
-- `$GPAP_RESULTS` (default `../gpap-results`) — where finished campaigns are kept.
+`.gpap/` holds built tools, fetched sources and formulas, and scratch (`$GPAP_HOME` moves it). It
+is never committed, and only `gpap/paths.py` names it; shell scripts ask that module. In the
+findings, `$GPAP_RESULTS` is where the maintainers keep raw data, outside the repository.
 
 ## Where things go
 
@@ -73,10 +68,13 @@ Each kind of fact has one home; everything else links to it.
 | what the code does, and its invariants | the code and its comments |
 | why we decided it, with the measurement | `docs/findings/` (dated) |
 | how to use it | the guides and references in `docs/`, `cpp/README.md` |
-| a paper's claims and numbers | the paper and the files generated from the data; never retyped |
-| a paper's evaluation, protocol and artifact guide | its folder, `docs/papers/<venue-yy>/` |
+| a paper's claims, evaluation and artifact | the paper's own repository, listed in `docs/papers/README.md` |
 | how to work in the repo | this file |
 | open questions and planned work | GitHub issues |
+
+**GPAP against itself stays here; GPAP against other tools goes to a paper's repository.** That
+repository installs one GPAP release and holds no copy of it. What a paper needs and GPAP lacks
+lands here first, in a release.
 
 ## Conventions
 
@@ -193,27 +191,16 @@ Sampling and measurement:
 - Optional self-checks bill their time to `phases_diag`, never to `phases`, so no rate depends on
   them.
 - The `soft` configuration stays opt-in (`--allow-soft`): it fails the uniformity test. Claims
-  about uniformity come only from Barbarik with its controls (`eval/uniformity/`).
+  about uniformity come only from Barbarik with its controls
+  ([UNIFORMITY_FINDINGS.md](docs/findings/UNIFORMITY_FINDINGS.md) §4b).
 - Directions that were measured and lost are listed in `docs/findings/INSIGHTS.md`; do not retry
   one without new evidence.
-
-The evaluation:
-- The TACAS 2027 submission's evaluation protocol is frozen at the paper's tag,
-  `tacas27-artifact-rc1` ([PROTOCOL.md](docs/papers/tacas-27/PROTOCOL.md)): what the paper
-  reports is that tag's. On main, engine and evaluation changes may move a budget or a batch;
-  each one that does is logged in
-  [RIVAL_FAIRNESS_FINDINGS.md](docs/findings/RIVAL_FAIRNESS_FINDINGS.md) §17, as are proposals
-  to change the protocol itself.
-- The rules that decide which cells a table counts live once, in
-  `eval/artifact/paper_tables.py`; every table, figure and gate imports them. One row per
-  encoder: never report the better of two encoders.
 
 ## Definition of done
 
 - The code, its test and the one doc that owns the rule change together.
-- `pytest -m "not gpu and not slow"` passes, and `pytest` on a machine with a GPU. Run
-  `pytest tests/experiments` if you touched `eval/`, and `GPAP_BACKEND=opencl pytest` if you
-  touched a kernel, the GPU socket or a plug.
+- `pytest -m "not gpu and not slow"` passes, and `pytest` on a machine with a GPU; also
+  `GPAP_BACKEND=opencl pytest` if you touched a kernel, the GPU socket or a plug.
 - `gpap gate` (`--set wide` for the engine and kernels) says "same answers", or the PR says why not.
 - `ruff check .` is clean.
 - A performance claim comes with a measurement in `docs/findings/`;
@@ -222,4 +209,4 @@ The evaluation:
 ## Proposing a change
 
 Small fixes can go straight to a pull request. Open an issue first for anything that changes the
-C ABI, a default, or the evaluation protocol.
+C ABI or a default.

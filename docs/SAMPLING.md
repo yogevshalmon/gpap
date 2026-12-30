@@ -158,13 +158,12 @@ re-checks every emitted sample on the GPU. The stats report:
 
 Use the end-to-end rate to answer "how long until I have N samples". Use the steady-state rate
 to compare sampling engines, together with the other tool's equivalent number; see
-[BENCHMARKING.md](BENCHMARKING.md) for how to compare fairly.
+[BENCHMARKING.md](BENCHMARKING.md) for how to measure.
 
 ## Uniformity
 
 The library does not claim that its samples are uniformly distributed. Testing that needs either
-the full solution set or a statistical test such as Barbarik, and both live in the evaluation
-layer (`eval/uniformity/`). What we measured, and how, is in
+the full solution set or a statistical test such as Barbarik. What we measured, and how, is in
 [findings/UNIFORMITY_FINDINGS.md](findings/UNIFORMITY_FINDINGS.md) §4b.
 
 `--allow-soft` adds a configuration that succeeds more often on hard circuits, but it skews the

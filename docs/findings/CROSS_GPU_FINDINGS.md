@@ -6,7 +6,7 @@
 > **Measured:** 2026-08-03 on three cards — RTX 4080 Laptop (12 GB, 58 SM, the reference box),
 > Colab L4 (24 GB, 58 SM, sm_89), Colab A100-SXM4 (40 GB, 108 SM, sm_80).
 > **Rule lives in:** `gpap/sampling/pipeline.py` (`SINGLE_PORTFOLIOS`), `cpp/src/calibrate.cpp`
-> (the occupancy plateau), `eval/artifact/compare_campaign.py`. *2026-11-25: the cap is now 64
+> (the occupancy plateau). *2026-11-25: the cap is now 64
 > rows per resident warp, measured on three cards in [MEMORY_FINDINGS](MEMORY_FINDINGS.md) §8.*
 > **Record only:** §4, b12's unexplained 2× success cliff on the A100 — open.
 
