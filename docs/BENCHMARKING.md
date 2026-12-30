@@ -39,22 +39,23 @@ noise only. Any change to portfolio membership or chunk count shifts RNG consump
 low-success instances per-instance rates then swing ±20–40% either way; a "consistent 0.81×" can
 be pure draw luck.
 
-**Seed era boundary, 2026-09-01**: the sampling RNG moved from Python's torch generators into
-the core sampler (`gpap_sampler_*` — one deterministic stream shared by the C++ and Python
-faces). Same-seed model counts are comparable within an era, never across it; the gate below
-applies unchanged inside the new era, and it gains a cross-face variant
-(tests/sampling/test_face_parity.py: same seed + single config ⇒ identical rows on both faces).
+**Seed era boundary, 2026-09-01**: the sampling RNG moved into the core sampler, one stream for
+both faces (tests/sampling/test_face_parity.py). Same-seed counts never compare across it.
 
-**A pure refactor is gated on identical model counts**, not on rates:
+**A change that should not move an answer is gated by `gpap gate`**, not by rates:
 
-- pin the batch below both arms' analytic bounds (`--k-cap 20000` on the reference box; the
-  shipped cap does not pin K once the memory model differs between arms) and `pin_batch`;
-- one config, no bandit (`--portfolio b8|b1|s1`), fixed seed;
-- count-terminated (`-n`), never wall-terminated — a cell that stops on `--time-limit` compares
-  speed, not determinism;
-- mining off, or like-for-like — mining is wall-budgeted, so a faster arm mines a different
-  formula;
-- ⇒ identical model counts and success rates, plus model-set hashes on small instances.
+```bash
+gpap gate --fetch     # once: the formulas, by hash from a public database
+gpap gate             # this checkout against where it left main; --set wide for engine changes
+```
+
+It builds both versions and compares what the engine's contract fixes about each call in
+`gpap/gate/worker.py`; random formulas are also held to a pure-Python propagator, and the new
+version to itself under the settings that may change only speed. It passes (status 0) only where
+every formula, and every kind of call this backend has, was compared. The sampler runs unmined at a
+pinned batch, configuration, seed and count, since any of them left free changes the models by
+itself. Put the last line in the pull request: it names both versions, what part of a gate was
+asked for, and the calls that were not made, such as the sampler's on OpenCL.
 
 **A throughput verdict** needs an interleaved same-session A/B (§1b) at pinned config,
 best-of-N per arm, or a multi-seed (5+) fixed-config shootout comparing medians
