@@ -30,13 +30,13 @@ Optional tools build from pinned sources: `scripts/build_abc.sh` (the ABC circui
 ```
 cpp/                     the engine: libgpap, a C ABI and a header-only C++ wrapper
   include/gpap/gpap.h    the C ABI: formula, engine, selections, readout, counters, sizing
-  include/gpap/gpap.hpp  the C++ wrapper: Sampler / AssumptionChecker over Formula / Engine
+  include/gpap/gpap.hpp  the C++ wrapper: AssumptionChecker / Prober / Sampler over Formula / Engine
   include/gpap/gpu_api.hpp  the GPU socket: one plug per GPU library (src/gpu_cuda.cpp,
                          src/gpu_opencl.cpp) or a host's; opencl_launch.hpp: OpenCL's launch rules
-  src/                   formula builder, engine state, readout, batch sizing and kernel
-                         dispatch, the sampling loop, probing, batched checking
+  src/                   formula builder and clause changes, engine state, readout, batch sizing and
+                         kernel dispatch, checking and vivification, probing, the sampling loop
   kernels/bcp.py         the BCP kernels, in Triton (the reference)
-  kernels/bcp.cl         the fixpoint and support kernels in OpenCL C; follows bcp.py
+  kernels/bcp.cl         every kernel but the sampler's, in OpenCL C; follows bcp.py
   tools/build_kernels.py compiles the Triton kernels into the library ahead of time
 gpap/                    the Python package
   engine/                the Python face (ctypes): BCPEngine, AssumptionChecker, LiteralProbe, sizing
@@ -191,7 +191,7 @@ Sampling and measurement:
 - Optional self-checks bill their time to `phases_diag`, never to `phases`, so no rate depends on
   them.
 - The `soft` configuration stays opt-in (`--allow-soft`): it fails the uniformity test. Claims
-  about uniformity come only from Barbarik with its controls
+  about uniformity come only from Barbarik with its controls, run from the paper's repository
   ([UNIFORMITY_FINDINGS.md](docs/findings/UNIFORMITY_FINDINGS.md) §4b).
 - Directions that were measured and lost are listed in `docs/findings/INSIGHTS.md`; do not retry
   one without new evidence.

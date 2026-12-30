@@ -2,21 +2,27 @@
 
 > **Reader:** library users and contributors who want to know how the engine works — its data layout, kernels and batch sizing, and what it guarantees.
 
-GPAP's engine runs Boolean Constraint Propagation (BCP) over K independent partial assignments
-at once, entirely on the GPU. K ranges from a few thousand rows on the largest formulas to 64
-rows per warp the card keeps resident; each row is its own assumption set over the same
-formula, propagated to its own
-fixpoint, and no clause is ever scanned. The solution sampler, entailed-clause mining and
-batched assumption checking are all consumers of this one primitive.
+GPAP's engine runs Boolean constraint propagation (BCP) for many sets of assumed literals at once,
+entirely on the GPU. Every set is propagated to its own fixpoint over one shared formula, and no
+clause is ever scanned. The device holds rows, each the state of one propagation, and work reaches
+them in two ways:
+
+- **The queue** (§6b): a few rows, each taking one set after another inside a launch. Checks that
+  need only a flag and a count, probing, the failed-literal fixpoint, clause mining and
+  vivification run here.
+- **Chunks**: K rows and one launch, a set per row. Checks that read assignments back run here, and
+  so does sampling, whose rows each run a whole decide-and-propagate loop (§5).
 
 The engine is one C++ library, `libgpap` ([`cpp/`](../cpp/)), with a C ABI and two faces: Python
-through ctypes and C++ through `<gpap/gpap.hpp>`. The kernels are written in Triton
-([`cpp/kernels/bcp.py`](../cpp/kernels/bcp.py)) and compiled ahead of time into the library, so
-running it needs only the NVIDIA driver (`libcuda`). This page is for building on the engine or
-judging its claims; using it needs none of it — see [PYTHON_API.md](PYTHON_API.md) and
-[`cpp/README.md`](../cpp/README.md). The paper ([arXiv:2610.28805](https://arxiv.org/abs/2610.28805),
-Section 4) presents the same design with its rationale: the jobs, the sum-packed word, the
-one-bit-per-literal assignment and Wave.
+through ctypes and C++ through `<gpap/gpap.hpp>`. It reaches the GPU through one interface, with a
+*plug* per GPU library: CUDA, whose Triton kernels
+([`cpp/kernels/bcp.py`](../cpp/kernels/bcp.py)) are compiled into the library ahead of time, so it
+needs only the NVIDIA driver; OpenCL ([OPENCL.md](OPENCL.md)); or a host program's own
+([`cpp/README.md`](../cpp/README.md)). This page is for building on the engine or judging its
+claims; using it needs none of it: see [PYTHON_API.md](PYTHON_API.md) and
+[`cpp/README.md`](../cpp/README.md). The paper
+([arXiv:2610.28805](https://arxiv.org/abs/2610.28805), Section 4) gives the rationale of the core as
+of v0.3.1: the packed word, the bitmap and WAVE. The queue came later.
 
 ## 1. The formula on the GPU
 
@@ -35,9 +41,9 @@ The lists are one CSR array shared read-only by every row.
 | 2 (binary) | an implication edge in `occ`: the entry for `(~l \| b)` in `occ[l]` carries `b` itself | none | one bitmap `atomic_or` (§2) |
 | ≥ 3 (long) | a clause index in `occ`, plus one packed counter word per row | 4 bytes (8 on the int64 word, §2) | one `atomic_add` on that word (§2) |
 
-On circuit CNFs 59–82% of clauses are binary and only 10–23% are long, so per-row state is
-`4·M_long` bytes rather than `4·M`. Within each `occ[l]` segment the binary entries come first
-(`occ_mid[l]` marks the split).
+Only long clauses cost memory in every row: a row's clause state is `4·M_long` bytes, not `4·M`
+([findings/BINARY_OCC_FINDINGS.md](findings/BINARY_OCC_FINDINGS.md)). Within each `occ[l]` segment
+the binary entries come first (`occ_mid[l]` marks the split).
 
 ## 2. Two words that detect their own events
 
@@ -80,108 +86,27 @@ together, and the assignment is 8× smaller than a byte per literal.
 ```mermaid
 flowchart TD
     F["formula: clauses in DIMACS"] --> B["build (cpp/src/formula.cpp)<br/>occ CSR + occ_mid · packed init (M_long words) · unit list"]
-    B --> FL["flush cache: ONE K=1 fixpoint over the unit clauses<br/>= the starting state of every row"]
-    FL -->|"reset(K): broadcast the cached row<br/>(skipped when the rows are already clean, §6)"| S["live state, K rows<br/>packed (K, M_long) · bitmap (K, ⌈2N/32⌉) · trail · active/conflict flags · counters"]
-    S --> E1["entry point 1 — apply_and_propagate(K×L decisions)<br/>one fixpoint launch"]
-    S --> E2["entry point 2 — run_trajectory(order, n_support, B, seed)<br/>the whole decide+propagate loop, one launch per chunk"]
+    B --> FL["baseline (the flush cache): ONE K=1 fixpoint over the unit clauses<br/>= the starting state of every row"]
+    FL --> Q["the queue (§6b): a few rows, many sets a launch<br/>checks (flags, counts) · probes · fixpoint · vivify<br/>a row restores itself after each set"]
+    Q --> A["out: a flag and a count per set, or a keep flag per literal"]
+    Q -. "a fold moves it (fixpoint)" .-> FL
+    FL -->|"reset(K)"| S["chunks: K rows, a set or a trajectory each<br/>packed (K, M_long) · bitmap (K, ⌈2N/32⌉) · trail · flags · counters"]
+    S --> E1["entry point 1 — apply_and_propagate<br/>one fixpoint launch"]
+    S --> E2["entry point 2 — run_trajectory<br/>decide + propagate, sampling only (§5)"]
     E1 --> R
     E2 --> R
-    R["readout — the selection API<br/>select_complete · check_sound · var_bits (on device: only counts and bits cross the bus)<br/>conflict · active · assignment (copies, off the hot path)"]
+    R["readout — the selection API: only counts and bits cross the bus"]
 ```
 
 Construction runs the unit clauses to fixpoint once, at K=1; every row of every chunk starts
 from that state, so `reset(K)` is a broadcast of one cached row, never a per-chunk propagation.
 
-**The formula and the rows.** Inside an engine, what the formula puts on the device (the
-occurrence lists, the baseline the flush leaves, the soundness pairs) is a formula state of its
-own; the rows are the engine's; and the plug belongs to a device object that every formula
-state and engine holds, so it outlives every buffer (`cpp/src/gpap_internal.hpp`). A formula in
-use is never written, except its clauses' marks (below), which no propagation reads, and its
-baseline, which `gpap_assume_units`, `gpap_engine_recache_flush` and the fixpoint's folds move for
-the one engine that owns it.
-`gpap_engine_add_clauses` and `gpap_engine_update_clauses`, which also removes clauses, build
-the changed formula beside it, carry the baseline over (the new clauses' words read off its
-assignment, and what they force propagated on row 0), and swap it in. The engine then answers as
-one built on the clauses it now has would, every literal its baseline had fixed still assumed. Its
-rows go, since a row has a word per long clause, and a sampler made on it before refuses to run.
-
-**What a change costs.** The device makes the new arrays from the old ones: they differ by a few
-entries out, a few in, and the long clauses' numbers closed up, so the host uploads those alone
-and three support kernels copy the rest (`cpp/src/splice.cpp`). They come out as the builder
-would make them, item for item. On the host a change touches the clauses from the first removed
-one on, once the device has succeeded. The first one that removes a clause of three or more literals
-the engine was created with also writes out the literals of all of those, off that formula's lists,
-which it then frees (`cpp/src/host_clauses.hpp`). A plug without the three kernels, and a change
-whose own upload does not fit, get a rebuild on the host. What is left to pay is mostly the next
-call's rows ([VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §12), so clauses still go in batches:
-mining adds a width's clauses to its one probe engine (GitHub issues 65 and 131).
-
-**Clause ids.** A clause is removed by its id, which never changes and is never given again: its
-position in the formula the engine was built from, or the next number when it was added. On the
-device the clauses that stay close up, so a row is as wide as the long clauses there are now;
-`gpap_engine_clause_ids` lists the ids in that order, the column order of every per-clause
-readout, and `gpap_engine_clauses_from` those from an id on, with their marks.
-
-**Vivifying the engine's own clauses.** Two options of `gpap_vivify`, both off by default:
-- `replace` names the clause each vivified one is, and the call ends with one update that puts
-  what is left of each shortened clause in its place. That follows from the formula and the units
-  assumed, and implies the clause it replaces, so this is always sound.
-- `mark` puts the caller's number on every long clause that was the first to set a literal, or
-  that conflicted (an int32 a long clause on the formula's side, which `gpap_engine_clause_marks`
-  reads). Every conflict the call found follows from the clauses it marked and the binary ones, so
-  a caller can drop the learned clauses no recent call marked; the engine drops none itself. A mark
-  goes with its clause when the formula changes, and to the clause that replaces it.
-
-**Entry point 1 — batched assumption checking.** Each row receives its own assumed literals and
-is propagated to fixpoint in one launch. `check_sets` wraps it for any number of sets (the chunk
-loop is `cpp/src/check.cpp`, shared by both faces), and the probe (`cpp/src/probe.cpp`) feeds it
-every k-subset of a literal pool under a work budget — the primitive behind failed-literal
-detection and entailed-clause mining.
-
-**The width-1 fixpoint** (`gpap_probe_fixpoint`, `cpp/src/fixpoint.cpp`; GitHub issue 74) runs
-failed-literal detection to its end in the core, for both faces: probe every free literal, fold
-the negation of each failed one into the baseline, until every free literal has been probed from
-the final root without a conflict. The root is unique; the schedule only decides how soon it is
-reached:
-- **Versions.** A fold moves the root, and a literal is probed again only if it has not been
-  shown at the current one.
-- **The chase.** After a fold the literals it can have made fail come first: ring 0, the
-  negations of the free literals of every long clause that lost a literal; once ring 0 finds
-  nothing, a walk back from it along binary implications. A chain of failed literals, each
-  failing only once the last is folded, is followed inside one pass instead of a round per link.
-  The clause table this needs is built on the host at the first fold, from the occurrence lists
-  (read back from the device once the host has let its copy go, at the latest when the clauses
-  change): the device holds no clause-to-literal table.
-- **Fixed counts.** Blocks are counts, never the rows, the batch or a time, and folds happen
-  only between blocks, so the failed literals and their order are a function of the formula,
-  unless a budget cuts the call. A block runs in one launch, or, on a device whose long kernels
-  a watchdog kills, in launches of a slice each, or in the clock's launches where launches
-  cannot stop (§6b), none of them folding. A budget cuts a block, never reshapes one:
-  `max_tuples` ends it at the last probe it allows, and a deadline stops the block's launch
-  where it falls; where launches cannot stop, it is checked between launches, and a block that
-  would not fit before the deadline runs in launches no larger than the last one. The part of a
-  cut block that ran, a prefix, is folded, and the call stops.
-- **Marks.** A literal that is true in a state which did not conflict cannot fail: propagation
-  from it alone derives a subset of that state. A probe that ends without a conflict marks
-  every literal on its trail, and a marked literal is answered without a propagation until the
-  next fold moves the root.
-- **Kept states.** In a pass, a row may keep the state of its last probe and set the next
-  literal on top of it, so what several probes imply in common is propagated once. No conflict
-  there shows the literal does not fail; a conflict there, or a state that holds the literal's
-  negation, sends the row back to the baseline, where the probe is exact. A row keeps a state
-  for longer while its states end clean, and probes from the baseline after one conflicts.
-  Whether a formula's probes share enough to pay for that is measured, not guessed: a test
-  launch keeps a quarter of the rows at the baseline and lets the rest keep states, on the one
-  queue, so both kinds see the same literals, and the launches after it keep states only where
-  a probe on a kept state walked less, or where one kind took no job (a device that runs a work
-  group's rows one after another, as PoCL does on a CPU, gives every job to the first rows).
-
-Marks and kept states change how long a block takes and no verdict, so the rule for when a
-launch keeps states may read the rows and what the launches report (`cpp/src/fixpoint.cpp`).
-They need the probe kernel (§6b); `GPAP_MARKS=0` and `GPAP_PACK=0` switch them off (§8).
-
-On the queue, a fold happens in place between launches (§6b); elsewhere it is
-`gpap_assume_units` between chunks. Measured: [findings/FIXPOINT_FINDINGS.md](findings/FIXPOINT_FINDINGS.md).
+**Batched checking.** `check_sets` takes any number of sets (`cpp/src/check.cpp`, shared by both
+faces). A call that wants only flags and counts, for more sets than the queue has rows, runs on the
+queue (§6b). Any other call runs in chunks: a `reset`, then one launch with a set per row (entry
+point 1, `apply_and_propagate`). The probe (`cpp/src/probe.cpp`) feeds the same two paths every
+k-subset of a literal pool under a work budget, which is how failed literals and entailed clauses
+are found.
 
 **Entry point 2 — fused trajectory sampling.** Each row runs a whole randomized
 decide-and-propagate trajectory: take the next `B` free variables in a caller-supplied order,
@@ -194,11 +119,80 @@ worked example is in [`cpp/README.md`](../cpp/README.md), "Getting answers out: 
 API". The array accessors (`assignment`, `conflict`, `active`) are copies for tests and
 off-hot-path consumers.
 
+**The width-1 fixpoint** (`gpap_probe_fixpoint`; GitHub issue 74) runs failed-literal detection to
+its end in the core, for both faces: probe every free literal, fold the negation of each failed one
+into the baseline, until every free literal has been probed from the final root without a conflict.
+The root is unique. Blocks of probes are fixed counts, never the rows, the batch or a time, and
+folds happen only between blocks, so the failed literals and their order are a function of the
+formula, unless a budget cuts the call (`max_tuples` cuts it at the same probe on every device, a
+time budget does not); the part of a cut block that ran is folded, and the call stops.
+
+What makes it fast changes no verdict (the schedule is in `cpp/src/fixpoint.cpp`):
+- **The chase.** After a fold, the literals it can have made fail are probed first: the negations of
+  the free literals in clauses that lost one, then a walk back along binary implications.
+- **Marks.** A probe that ends without a conflict marks every literal it set: none of them can fail
+  until the next fold, so they are answered without a propagation.
+- **Kept states.** A row may keep the state of its last probe and set the next literal on top of it,
+  so what several probes imply in common is propagated once. A conflict there is probed again from
+  the baseline. A test launch measures whether a formula's probes share enough to pay for this.
+
+Marks and kept states need the probe kernel (§6b); `GPAP_MARKS=0` and `GPAP_PACK=0` switch them off
+(§8). On the queue a fold happens in place between launches; elsewhere it is `gpap_assume_units`
+between chunks. Measured: [findings/FIXPOINT_FINDINGS.md](findings/FIXPOINT_FINDINGS.md).
+
+**Vivification** (`gpap_vivify`) shortens clauses the formula implies, such as a solver's learned
+clauses. A literal goes when setting it true, and the clause's other remaining literals false,
+propagates to a conflict; what is left of the clause is then implied too. The call runs only on the
+queue (§6b) and returns a keep flag per literal. The default rule, the walk, tests every literal.
+The prefix rule makes one pass over a clause: less work, usually a weaker result. Use the walk
+unless time is short, pass thousands of clauses a call, and keep learned clauses of about eight
+literals or fewer in the engine's formula ([VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §9).
+Two options, both off by default, act on the engine's own clauses:
+- `replace` names the clause each vivified one is, and the call ends with one update that puts
+  what is left of each shortened clause in its place. That follows from the formula and the units
+  assumed, and implies the clause it replaces, so this is always sound.
+- `mark` puts the caller's number on every long clause that was the first to set a literal, or
+  that conflicted (an int32 a long clause on the formula's side, which `gpap_engine_clause_marks`
+  reads). Every conflict the call found follows from the clauses it marked and the binary ones, so
+  a caller can drop the learned clauses no recent call marked; the engine drops none itself. A mark
+  goes with its clause when the formula changes, and to the clause that replaces it.
+
+**The formula and the rows.** Inside an engine, what the formula puts on the device (the occurrence
+lists, the baseline the flush leaves, the soundness pairs) is a formula state of its own; the rows
+are the engine's; and the plug belongs to a device object that every formula state and engine holds,
+so it outlives every buffer (`cpp/src/gpap_internal.hpp`). A formula in use is never written, except
+its clauses' marks (above), which no propagation reads, and its baseline, which `gpap_assume_units`,
+`gpap_engine_recache_flush` and the fixpoint's folds move for the one engine that owns it.
+`gpap_engine_add_clauses` and `gpap_engine_update_clauses`, which also removes clauses, build the
+changed formula beside it, carry the baseline over (the new clauses' words read off its assignment,
+and what they force propagated on row 0), and swap it in. The engine then answers as one built on
+the clauses it now has would, every literal its baseline had fixed still assumed. Its rows go, since
+a row has a word per long clause, and a sampler made on it before refuses to run.
+
+**What a change costs.** The device makes the new arrays from the old ones: they differ by a few
+entries out, a few in, and the long clauses' numbers closed up, so the host uploads those alone
+and three support kernels copy the rest (`cpp/src/splice.cpp`). They come out as the builder
+would make them, item for item. On the host a change touches the clauses from the first removed
+one on, once the device has succeeded. The first one that removes a clause of three or more literals
+the engine was created with also writes out the literals of all of those, off that formula's lists,
+which it then frees (`cpp/src/host_clauses.hpp`). A plug without the three kernels, and a change
+whose own upload does not fit, get a rebuild on the host. What is left to pay is mostly the next
+call's rows ([VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §12), so clauses still go in batches:
+mining adds a width's clauses to its one probe engine (GitHub issues 65 and 131). The variables and
+the packed word are fixed at creation: a clause with a new variable, or one too long for the word,
+is refused. If long clauses may come, create the engine with `force_shift=32` (§2).
+
+**Clause ids.** A clause is removed by its id, which never changes and is never given again: its
+position in the formula the engine was built from, or the next number when it was added. On the
+device the clauses that stay close up, so a row is as wide as the long clauses there are now;
+`gpap_engine_clause_ids` lists the ids in that order, the column order of every per-clause
+readout, and `gpap_engine_clauses_from` those from an id on, with their marks.
+
 ## 4. Propagation: the scalar and WAVE kernels
 
-Both kernels drain a per-row trail of literals. One Triton program owns one row, so rows never
-race with each other; the only races are between lanes inside a WAVE program, and the atomics
-of §2 resolve exactly those.
+Both kernels drain a per-row trail of literals. A row's words belong to one program, so rows never
+race on them; the only races there are between the lanes of a WAVE program, and the atomics of §2
+resolve exactly those. (Queued rows share a job counter and, where a call uses them, marks.)
 
 - **Scalar** pops one literal and walks its occurrences serially: the binary prefix pushes the
   payload literal; each long entry does `word −= 1 + (¬l ≪ SHIFT)`, count 0 is a conflict and
@@ -232,26 +226,24 @@ its implication counter are unspecified, while its `conflict` flag is exact.
 repeat; a row ends on conflict, or with every variable assigned — a model by construction.
 `order` is the decision priority — the independent support first, completion variables after —
 and a decision group never straddles that boundary: phase 1 reaches a fixpoint over the support
-before any completion variable is decided (straddling it once collapsed an instance's success
-from 100% to 0%).
+before any completion variable is decided.
 
 The selection API reads the models out, and `check_sound` re-verifies every clause of every
 selected row on the device — binaries and units against the bitmap, long clauses against their
 words — independently of the propagate kernels' own bookkeeping.
 
-Two compile-time variants: **VSCAN** (WAVE only) screens `W` order entries per step with one
-bitmap gather instead of walking them one by one — the same picks, 12–19% faster where it
-applies. **SOFT** chooses the lower-risk polarity from the clauses each literal would touch; it is
-opt-in (`--allow-soft`) because it biases the distribution enough for Barbarik to reject it.
+Two compile-time variants: **VSCAN** (WAVE only) screens `W` order entries per step with one bitmap
+gather instead of walking them one by one — the same picks, faster where it applies. **SOFT**
+chooses the lower-risk polarity from the clauses each literal would touch; it is opt-in
+(`--allow-soft`) because it biases the distribution enough for Barbarik to reject it.
 
 ## 6. CLEAN mode: launches that leave no trace
 
-Probing and mining run `reset → apply → read the flags` millions of times, and the reset
-broadcast (`K·M_long` words per chunk) was 50–94% of their wall while a probe dirtied at most a
-few percent of the words. `apply_clean` runs the same fixpoint and then, inside the same launch,
-rewrites the words it touched back to the baseline — the trail is still in registers and the
-words still in L2 — so the engine knows those rows are clean and the next `reset` skips the
-broadcast. The restore covers every word a row could have touched (`∪ occ[l]` over its trail),
+In chunks, every launch follows a reset that copies the baseline into all K rows (`K·M_long` words),
+though a set changes few of them. `apply_clean` runs the same fixpoint and then, inside the same
+launch, rewrites the words it touched back to the baseline, so the engine knows those rows are clean
+and the next `reset` skips that copy. The queue (§6b) restores its rows the same way.
+The restore covers every word a row could have touched (`∪ occ[l]` over its trail),
 which is why it is safe on conflicted rows that stopped mid-walk: over-restoring writes baseline
 over baseline. Only the clause words are restored; the bitmap keeps the fixpoint, so readouts
 that need the post-apply state (`sat_rows`, `check_sound`, `recache_flush`) refuse after a clean
@@ -272,13 +264,13 @@ the literals on the row's trail. The second is complete because the baseline is 
 no clause can force a literal that is false there, so a bit set during a set belongs to a literal
 on the trail or to the negation of one, and a literal shares its word with its negation.
 
-What runs on it: the probe sweeps (`gpap_probe_*`, so mining too), `gpap_check_sets` when it
-returns flags and counts only, and `gpap_vivify` (a clause a set, issue 106; the rule is in
-`gpap.h`, which rule and formula to choose in
-[findings/VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §9). A
-call that reads a row after its set, for assignments or sat counts, stays in chunks: a queued
-row is back at the baseline by then. The answers are the chunked sweep's, in the same order,
-because a set starts from the baseline whichever row runs it and BCP is confluent.
+What runs on it: the probe sweeps and the fixpoint (`gpap_probe_*`, so mining too),
+`gpap_check_sets` when it returns flags and counts only, and `gpap_vivify` (§3), a clause a set. Two
+kinds of call stay in chunks: one that reads a row after its set, since a queued row is back at the
+baseline by then, and, vivification apart, one with no more sets than the queue has rows. So does a
+call whose launch buffers leave no room for a row under a tight memory limit; vivification is
+refused there, so split the call. The answers are the chunked sweep's, in the same order, because a
+set starts from the baseline whichever row runs it and BCP is confluent.
 
 A queued call has three steps. Between them the engine refuses, by name, every call that would
 change the rows or the kernel (reset, apply, trajectory, `recache_flush`, `set_mode`, another
@@ -329,32 +321,25 @@ The sizes:
   fits what is left of the budget, which is checked between launches, so a sweep ends within
   about one launch of it. Growth starts from the sets a launch took, which a block cut to keep
   its job matrix in bounds makes fewer. Whether a device has a watchdog, and the switch that
-  overrides it, are in the knob table (§8). Sizing these launches from
-  counted work did not hold against a budget
-  ([PROBE_QUEUE_FINDINGS.md](findings/PROBE_QUEUE_FINDINGS.md) §13). No answer depends on the
-  sizes.
-- **Stops.** Where the device has a clock (every CUDA device and, on OpenCL, NVIDIA's driver:
-  only a clock whose rate is stated counts, [OPENCL.md](OPENCL.md)), a launch stops itself at
-  its deadline; `gpap_engine_clock_hz` says whether an engine's can. The counter the rows take sets from is the launch's header: the next set, the
-  launch's first set, and a deadline on the device's clock, which the host maps from its own
-  through a stamp of the device's clock taken before the launch. Before each set a row reads the clock; past
-  the deadline it may take only the launch's first set, which one row alone can win, so a
-  launch finishes at least one set, and the sets it finished are a prefix, which the host reads
-  back from the counter. A row stops only between sets, so every row is at the baseline after
-  a stopped launch too. A launch's deadline is the caller's budget or, on a watchdog device, a
-  slice (`kQueueWatchdogSliceS`; `GPAP_QUEUE_SLICE=<seconds>` overrides it, 0 for one set a
-  launch), whichever comes first: the call resumes a slice's stop from the prefix, with the
-  same sets, and ends at the caller's with the sets that finished. So a fixpoint's block is
-  resumed, never folded part-way, unless the budget cut it. A sweep fills a block's sets on the
-  host before its launch, which for a whole block can take longer than a near deadline leaves:
-  under a budget the fill stops once half the time left has passed, so the launch has the
-  rest. The core checks a device's clock once per backend, device and process, when the first
-  engine opens the device, and a clock that does not count at its stated rate counts as none.
-  Each queued kernel is built twice: a launch with a
-  deadline runs the build that reads the clock, and one without runs the plain build, whose
-  claim loop is the one it had before the stop, so a call with no deadline pays nothing for it.
-  `GPAP_QUEUE_CLOCK=0` runs a call as on a device without a clock, on the clock's rule, for
-  A/Bs; `GPAP_QUEUE_CLOCK=1` refuses a call on a device without one.
+  overrides it, are in the knob table (§8). No answer depends on the sizes.
+- **Stops.** Where the device has a clock (every CUDA device and, on OpenCL, NVIDIA's driver: only a
+  clock whose rate is stated counts, [OPENCL.md](OPENCL.md)), a launch stops itself at its deadline;
+  `gpap_engine_clock_hz` says whether an engine's can. The counter the rows take sets from is the
+  launch's header: the next set, the launch's first set, and a deadline on the device's clock, which
+  the host maps from its own through a stamp of the device's clock taken before the launch. Before
+  each set a row reads the clock; past the deadline it may take only the launch's first set, which
+  one row alone can win, so a launch finishes at least one set, and the sets it finished are a
+  prefix, which the host reads back from the counter. A row stops only between sets, so every row is
+  at the baseline after a stopped launch too. A launch's deadline is the caller's budget or, on a
+  watchdog device, a slice (`kQueueWatchdogSliceS`), whichever comes first: the call resumes a
+  slice's stop from the prefix, with the same sets, and ends at the caller's with the sets that
+  finished. So a fixpoint's block is resumed, never folded part-way, unless the budget cut it. A
+  sweep fills a block's sets on the host before its launch, which for a whole block can take longer
+  than a near deadline leaves: under a budget the fill stops once half the time left has passed, so
+  the launch has the rest. The core checks a device's clock once per backend, device and process,
+  when the first engine opens the device, and a clock that does not count at its stated rate counts
+  as none. Each queued kernel is built twice: a launch with a deadline runs the build that reads the
+  clock, and one without runs the plain build. The switches for A/Bs are in §8.
 
 `GPAP_QUEUE=0` runs every sweep in chunks, as before the queue, and `gpap_engine_queue_stats`
 says which path ran. So does `GPAP_CLEAN=0`: a queued row restores itself with CLEAN mode's
@@ -373,6 +358,8 @@ row_bytes = w·M_long  +  4·⌈2N/32⌉  +  4·trail_cap  +  flags and counters
 K         = min( rows the memory bounds leave ,  cap )
 cap       = 64 · resident warps                   (262,144 where they are unknown: OpenCL)
 ```
+
+This is the batch of a chunk; a queued call takes at most the resident warps of it (§6b).
 
 | memory bound | where it applies | bytes it leaves for the call |
 |---|---|---|
@@ -402,15 +389,14 @@ exactly `N`, whatever the decision batch `B` or the assumption width. The `+32` 
 wavefront: the vectorised append writes at `tail + prefix_sum` with no bound test, so a wavefront
 is the granularity a broken invariant would overshoot by. There is deliberately no `B` term (one
 used to charge callers for a trail that was never allocated). The model is verified against
-measured VRAM (1.00–1.04×). Because `K × M_long` is roughly the memory budget however
-large the formula, a chunk's wall is roughly constant, and models per chunk = K × success is the
-throughput proxy the sampling pipeline uses to decide whether mined clauses paid.
+measured VRAM.
 
 The cap is a saturation limit, not a safety one: a card's rate rises with its batch up to some
-multiple of the warps it keeps resident and only creeps after it, so the cap follows the card
-and `--k-cap auto` means a different batch on each card
-([findings/MEMORY_FINDINGS.md](findings/MEMORY_FINDINGS.md) §8). Overrides exist for measurement
-(`k_cap`, `pin_batch`) — pin them for any A/B, and for any comparison across cards.
+multiple of the warps it keeps resident and only creeps after it, so the cap follows the card and
+`--k-cap auto` means a different batch on each card
+([findings/MEMORY_FINDINGS.md](findings/MEMORY_FINDINGS.md) §8). Overrides exist for measurement:
+`chunk` for checks, `batch` for probes (C and C++), `k_cap` and `pin_batch` for the sampler. Pin
+them for any A/B, and for any comparison across cards.
 
 Free VRAM counts the rows the engine already holds: its next batch reuses those buffers, so a
 later call on one engine sizes the batch the first one did, not what the first left free
@@ -465,48 +451,44 @@ sampler's warmup rows leave, which under a tight limit would be no row at all (G
 
 | | effect | default |
 |---|---|---|
+| `GPAP_BACKEND=cuda\|opencl` | the GPU library a new engine uses ([OPENCL.md](OPENCL.md)) | `cuda` |
+| `GPAP_CUDA_LIB`, `GPAP_OPENCL_LIB` | the driver library to open instead of the system's | the system's |
 | `GPAP_KERNEL=scalar\|wave` | force the propagate kernel | auto (§4) |
 | `GPAP_SHIFT=<1..30\|32>` | pin the packed layout for every engine whose options pin none (§2): an int32 split, or the int64 word. A split that does not hold the formula refuses the engine; another value is an error | the formula's own |
 | `GPAP_CLEAN=0` | disable CLEAN mode, the reset skip and the queue (exact legacy behaviour); `gpap_vivify`, which has no chunked path, is refused | on |
 | `GPAP_QUEUE=0` | run probe sweeps and flags-only checks in chunks, one set per row per launch (§6b); `gpap_vivify` is refused | on |
-| `GPAP_QUEUE_WATCHDOG=0\|1` | run queued launches as on a device without (0) or with (1) a kernel watchdog: 1 stops each launch after a slice, or keeps the clock's short launches where launches cannot stop; 0 lets a call with no budget take full ones (§6b). Read by every probe sweep and flags-only check, queued or not, every vivify call, and a fixpoint where the plug has `rebase`; any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
-| `GPAP_QUEUE_CLOCK=0\|1` | run queued launches as on a device without (0) or with (1) a clock a launch stops itself at (§6b): 0 keeps the clock's short launches, for A/Bs, and the OpenCL plug then compiles its kernels without a clock ([OPENCL.md](OPENCL.md)); 1 refuses a call on a device without one. The engine reads it where `GPAP_QUEUE_WATCHDOG` is, and any other value refuses the call; the OpenCL plug reads it once, when it first lists its devices, so there a 0 holds for the process and any other value refuses the engine | what the device has |
+| `GPAP_QUEUE_WATCHDOG=0\|1` | run queued launches as on a device without (0) or with (1) a kernel watchdog: 1 stops each launch after a slice, or keeps the clock's short launches where launches cannot stop; 0 lets a call with no budget take full ones (§6b). Any other value refuses the call | what the device reports; a GPU that cannot say counts as 1 ([OPENCL.md](OPENCL.md)) |
+| `GPAP_QUEUE_CLOCK=0\|1` | run queued launches as on a device without (0) or with (1) a clock a launch stops itself at (§6b): 0 keeps the clock's short launches, for A/Bs; 1 refuses a call on a device without one, and so does any other value. The OpenCL plug reads it once, when it first lists its devices, and a 0 there holds for the process ([OPENCL.md](OPENCL.md)) | what the device has |
 | `GPAP_QUEUE_SLICE=<seconds>` | how long a queued launch runs on a watchdog device before it stops and the next one resumes it (§6b); 0 runs one set a launch. A finite number, at least 0; anything else refuses the call | `kQueueWatchdogSliceS` (`cpp/src/queue_blocks.hpp`) |
 | `GPAP_MARKS=0` | run the fixpoint's probes as plain queued jobs: no marks, no kept states (§3). Same results | on |
 | `GPAP_PACK=0` | start every probe of the fixpoint from the baseline: marks, no kept states (§3). Same results | on |
 | `GPAP_SPLICE=0` | rebuild a changed formula on the host and upload it whole (§3). Same results; `check` does both and fails the call where an array differs | on |
 | `vscan = -1` in `gpap_engine_options` | disable the warp-wide decision scan | on in WAVE |
 | `GPAP_LIB=/path/libgpap.so` | which library the Python face loads | `$GPAP_BUILD_DIR`, `build/`, `cpp/build/`, then the installed copy |
-| `GPAP_MEM_LIMIT=<size>` | the most device memory GPAP's engines hold: `8G`, `512M`, `75%`, `none` (§7). A malformed value is an error, never "no limit" | unset (no limit) |
+| `GPAP_MEM_LIMIT=<size>`, `GPAP_MEM_RESERVE=<size>` | the most device memory GPAP's engines hold, and what they leave free: `8G`, `512M`, `75%`, `none` (§7). A malformed value is an error, never "no limit" | no limit; 1 GiB left free |
 | `GPAP_VRAM_BUDGET_MIB=<MiB>` | caps the memory bound the batch is sized from, for every caller of `gpap_mem_available` (C, C++ and Python alike). For reproduction: it lets a larger card reproduce a smaller card's batch, and changes nothing on a card with less free memory. To limit memory, use `GPAP_MEM_LIMIT` | unset (no cap) |
 | `WAVE_W` in `cpp/tools/build_kernels.py` | lane width, a power of two, baked at build time | 32 (both ways of raising it measured out) |
 
 ## 9. What is guaranteed
 
-- **Two entry points** — `apply_and_propagate` (with `check_sets`, the probe, `apply_clean` and
-  the queue over it) and `run_trajectory` — plus readout. Application code never touches row state. The
-  sampling chunk loop over entry point 2 (chunks, the config bandit, stop valves, kept-row
-  buckets, accounting) is also the core's — `gpap_sampler_*` in `cpp/src/sample.cpp` — so the
-  Python and C++ sampler faces are marshalling over one implementation.
+- **What a call proves follows from the formula**: a probe's clauses, the fixpoint's units and a
+  vivified clause, also when a budget cut the call. Units given to `assume` and
+  clauses given to `vivify` are taken on trust: a vivified clause follows if the clause given did.
+- **An exhausted sweep is a proof** that no other set of that width from the pool conflicts under
+  propagation.
+- **A changed engine answers as a new one** built on the clauses it now has, with the literals
+  already fixed still assumed. After clauses are removed, what it proves follows from the formula
+  that had them.
 - **`conflict` and `active` are exact** on every row. A non-conflicted row holds the exact BCP
   fixpoint; a conflicted row's partial state is unspecified (§4).
-- **Every emitted model is verifiable** by anyone: a full assignment satisfying every clause,
-  checked on the device before it is returned and re-checkable on the host.
+- **Every emitted model satisfies every clause** by construction. `check_sound` can confirm it on
+  the device (`verify`, `--verify-sound`; off by default), and anyone can on the host.
 - **Validated** against a pure-Python reference BCP (`tests/reference/bcp.py`) and a reference
-  formula builder (`tests/reference/formula.py`), in both kernels and every packed layout, plus a
-  bit-identical model-count gate that re-runs on every kernel change.
+  formula builder (`tests/reference/formula.py`), in both kernels and every packed layout; `gpap
+  gate` compares every answer of a changed engine with the old one's
+  ([BENCHMARKING.md](BENCHMARKING.md) §3).
 
 ## 10. Where the evidence lives
 
-| decision | evidence |
-|---|---|
-| the sum-packed word — one `atomic_add` per clause update | [findings/INSIGHTS.md](findings/INSIGHTS.md), 2026-07-13 |
-| the assignment bitmap — one `atomic_or` per push | INSIGHTS.md, 2026-07-14 |
-| binary clauses as implication edges; only long clauses carry state | [findings/BINARY_OCC_FINDINGS.md](findings/BINARY_OCC_FINDINGS.md) |
-| the WAVE propagate and its shuffle-based lane schedule | [findings/WAVE_SHUFFLE_FINDINGS.md](findings/WAVE_SHUFFLE_FINDINGS.md) |
-| the `M ≥ 2048` dispatch rule; the wave/scalar ratio by formula size; WAVE's relaxed atomics | [findings/KERNEL_AB_FINDINGS.md](findings/KERNEL_AB_FINDINGS.md), INSIGHTS.md 2026-11-26 |
-| CLEAN mode | [findings/CLEAN_MODE_FINDINGS.md](findings/CLEAN_MODE_FINDINGS.md), [findings/MINING_FINDINGS.md](findings/MINING_FINDINGS.md) |
-| the queue | [findings/PROBE_QUEUE_FINDINGS.md](findings/PROBE_QUEUE_FINDINGS.md) |
-| the batch model, the cap, and why K is not a throughput lever | [findings/CROSS_GPU_FINDINGS.md](findings/CROSS_GPU_FINDINGS.md), INSIGHTS.md |
-| the C++ core and the ahead-of-time kernel build | [findings/CPP_BACKEND_FINDINGS.md](findings/CPP_BACKEND_FINDINGS.md) |
-| what was tried and lost — XOR word, 1-byte state, W > 32, in-kernel retry, clause renumbering | INSIGHTS.md, "Measured and lost" |
+The measurement behind each decision, and what was tried and lost:
+[findings/INSIGHTS.md](findings/INSIGHTS.md).

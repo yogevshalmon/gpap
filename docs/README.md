@@ -6,23 +6,21 @@
 
 | you want to… | read |
 |---|---|
-| sample solutions of a CNF formula or a circuit | [SAMPLING.md](SAMPLING.md) |
-| call GPAP from Python | [PYTHON_API.md](PYTHON_API.md) |
-| run GPAP in Docker, with nothing else to install | [DOCKER.md](DOCKER.md) |
-| call GPAP from C or C++ | [../cpp/README.md](../cpp/README.md) |
+| check assumption sets, probe literals, mine or shorten clauses, change a live formula, from Python | [PYTHON_API.md](PYTHON_API.md) |
+| the same from C or C++, or embedded in a solver | [../cpp/README.md](../cpp/README.md) |
 | start from working code | [../examples/](../examples/) and [../cpp/examples/](../cpp/examples/) |
+| sample solutions of a CNF formula or a circuit | [SAMPLING.md](SAMPLING.md) |
+| run GPAP in Docker, with nothing else to install | [DOCKER.md](DOCKER.md) |
 | understand how the engine works and what it guarantees | [ENGINE.md](ENGINE.md) |
 | run the engine through OpenCL instead of CUDA | [OPENCL.md](OPENCL.md) |
 | measure GPAP without fooling yourself | [BENCHMARKING.md](BENCHMARKING.md) |
-
-Rates depend on the GPU and on its power state, so only ratios measured in one session on one
-machine are comparable ([BENCHMARKING.md](BENCHMARKING.md) §1).
 
 ## Changing GPAP
 
 | you want to… | read |
 |---|---|
 | build, test, follow the conventions, know where a fact belongs | [../CONTRIBUTING.md](../CONTRIBUTING.md) |
+| show that a change moved no answer (`gpap gate`) | [BENCHMARKING.md](BENCHMARKING.md) §3 |
 | know why the engine is built the way it is | [findings/INSIGHTS.md](findings/INSIGHTS.md) |
 
 ## Papers

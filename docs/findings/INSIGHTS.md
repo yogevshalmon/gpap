@@ -42,9 +42,9 @@ again before relying on it, or before calling the direction closed.
 | porting to AMD / Intel / Apple | [PORTABILITY.md](PORTABILITY.md) | an analysis; only the interface of its §6 is implemented (2026-11-13) |
 
 **Moved out on 2026-12-30:** the comparison with other samplers, the TACAS 2027 campaign and its
-artifact, to [gpap-tacas27](https://github.com/yogevshalmon/gpap-tacas27), public with the paper's
-camera-ready. A finding that names `eval/`, `RIVAL_FAIRNESS_FINDINGS.md`, `L4_EVAL_FINDINGS.md` or
-`ARTIFACT_FINDINGS.md` means this repository at
+artifact, to [gpap-tacas27](https://github.com/yogevshalmon/gpap-tacas27). A finding that names
+`eval/`, `RIVAL_FAIRNESS_FINDINGS.md`, `L4_EVAL_FINDINGS.md` or `ARTIFACT_FINDINGS.md` means this
+repository at
 [`3ba6af8`](https://github.com/yogevshalmon/gpap/tree/3ba6af8cb8b319f9d56a61bf1ee01c1c470260f9),
 which still holds them.
 
@@ -175,6 +175,8 @@ which still holds them.
   the JIT path. [CPP_BACKEND](CPP_BACKEND_FINDINGS.md)
 - **Portability (2026-07-29):** AMD is a small port, Apple a kernel rewrite.
   [PORTABILITY](PORTABILITY.md)
+- **The warp-wide decision scan is WAVE only (2026-07-14):** 12–19% faster there with the same
+  picks; it lost in the scalar kernel.
 - **The assignment bitmap (2026-07-14):** one `atomic_or` per push is dedup and contradiction
   detection, +40–50%.
 - **The SUM-packed clause word (2026-07-13):** one `atomic_add` is the whole clause update, and
@@ -186,10 +188,13 @@ which still holds them.
   fragmentation, not tensor size, had set the old small K.
 - **This WSL2 box spills to host RAM instead of failing (2026-05-31).** An oversized K collapses
   throughput silently; validate K changes under a kill-switch.
+- **A decision group never crosses the support boundary (2026-07-02):** crossing it took b07 from
+  100% to 0% success at a large decision batch; without the split, b03 at 25 cycles gets 0% against
+  9%.
 - **An entry point that applies literals must skip those already TRUE (2026-07-03),** or
   `occ[lit]` is decremented twice. Gated by a regression test.
 
-## Sampler, mining and uniformity
+## Probing, vivification, mining and clause changes
 
 - **Changing a live engine's clauses on the device (2026-12-24):** 4,000 clauses added earlier out
   and 4,000 in take an A100 2 to 30 ms on formulas of 32,000 to 19 million clauses, where
@@ -286,6 +291,12 @@ which still holds them.
 - **Mining keeps units, binaries and ties (2026-11-17).** Rebuilt samplers had been sized beside
   the old one, and the one-order trial read noise as a loss: 9 of 60 instances flip to keep, the
   rest are unchanged. [MINING](MINING_FINDINGS.md), "Keep-or-revert, measured fairly"
+- **Mining (2026-08-19/21):** entailed clauses are kept only if they pay (models per chunk = K ×
+  success; since 2026-11-17 only finds of width ≥ 3 can be reverted); `subsumed` is the default
+  redundancy, and backbone units are the top lever. [MINING](MINING_FINDINGS.md)
+
+## Sampler and uniformity
+
 - **Barbarik: the shipped portfolio Accepts 65/65 with zero Rejects (2026-10-13),** as do pinned
   `b8` and CMSGen; `soft` is Rejected on 64/65 and opt-in.
   [UNIFORMITY_FINDINGS.md](UNIFORMITY_FINDINGS.md) §4b
@@ -306,10 +317,6 @@ which still holds them.
   steady-state rate, decay ε-greedy.
 - **A losing lever stays a bandit option:** `soft` lookahead is 0% success on `sk_` instances and
   10% → 88% on tight circuits.
-- **Mining (2026-08-19/21):** entailed clauses are kept only if they pay (models per chunk =
-  K × success; since 2026-11-17 only finds of width ≥ 3 can be reverted); `subsumed` is the
-  default redundancy, and backbone units are the top lever.
-  [MINING](MINING_FINDINGS.md)
 - **Simplification (2026-06/07):** ↻ unit propagation is model-preserving and the big lever
   (about 4.5× over plain); ELS adds 1.48×, sound when reconstruction is class-consistent. On a
   faster engine preprocessing is a larger share of the wall, so re-measure what ELS buys.
@@ -388,5 +395,5 @@ A ↻ entry lost on a much slower engine; today's engine is the new evidence to 
   §9. [ELS_INPROCESSING](ELS_INPROCESSING_FINDINGS.md)
 - **Where GPAP wins (2026-06/07):** ↻ sampling, cube-and-conquer cubing, and one-shot UNSAT
   proving on high-k random near-threshold instances. The novelty is many independent assumption
-  sets propagated incrementally in one fused kernel. Only sampling has been measured on the
-  current engine.
+  sets propagated incrementally in one fused kernel. Of these three, only sampling has been measured
+  on the current engine; the fixpoint and vivification results are above.

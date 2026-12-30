@@ -22,11 +22,12 @@ yet: it has no OpenCL runtime, and it builds the engine only where it sees a CUD
 
 ```bash
 docker build -t gpap .
-docker run --rm --gpus all -v gpap-cache:/cache -v "$PWD:/data" -w /data gpap sample formula.cnf -n 50000 --out samples.txt
+docker run --rm --gpus all -v gpap-cache:/cache -v "$PWD:/data" -w /data gpap python my_script.py
+docker run --rm --gpus all -v gpap-cache:/cache -v "$PWD:/data" -w /data gpap mine formula.cnf --out stronger.cnf
 ```
 
-The arguments after the image name are `gpap`'s ([SAMPLING.md](SAMPLING.md)); `bash`, `python`
-or `pytest` in their place run as themselves. `-v "$PWD:/data" -w /data` gives the command the
+What follows the image name is a program (`python`, `bash`, `pytest`) or else a `gpap` command;
+`gpap --help` lists them. `-v "$PWD:/data" -w /data` gives the command the
 current directory; add `--user "$(id -u):$(id -g)"` to own what it writes.
 
 The first run on a GPU compiles the engine for that GPU, in under a minute, because its kernels
