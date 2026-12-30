@@ -123,6 +123,40 @@ def test_a_long_life_of_adds_and_removals_keeps_the_added_clauses(monkeypatch):
     _assert_same(e, _engine(nv, kept), _sets(rng, nv, 100))
 
 
+def test_the_clauses_an_engine_was_created_with_go_a_few_at_a_time(monkeypatch):
+    """The host has the literals of the created clauses in that formula's lists alone until the first
+    of them goes, and then writes out those of all, 4,096 clauses together and 2,048 literals at
+    once. Here there are more of both, some lists are read before any removal (`replace` names a
+    clause) and clauses were added before the first created one goes. Every change is compared with a
+    rebuild, and at the end the engine answers as a new one."""
+    monkeypatch.setenv("GPAP_SPLICE", "check")
+    rng = random.Random(46)
+    nv = 3000
+    model = _model(rng, nv)
+    f0 = _planted(rng, nv, 10000, [2, 3, 4, 9], model)
+    e = _engine(nv, f0)
+    root = _root(e)
+    book = dict(enumerate(f0))
+    for step in range(6):
+        new = _planted(rng, nv, 300, [2, 3, 5], model)
+        out = [] if step == 0 else rng.sample(sorted(book), 40)
+        if step == 1:
+            out = [min(i for i in book if len(book[i]) > 2), len(f0) - 1]
+        named = [i for i in rng.sample(sorted(book), 30) if len(book[i]) > 2][:5]
+        for i in named:
+            e.vivify(*_flat([book[i][::-1]]), replace=[i])
+            with pytest.raises(_core.GpapError, match=f"not the clause with the id {i}"):
+                e.vivify(*_flat([[-book[i][0], *book[i][1:]]]), replace=[i])
+        following = e.next_clause_id
+        assert e.clause_ids().tolist() == sorted(book), "precondition: no clause lost a literal"
+        e.update_clauses(remove=out, add=new)
+        for i in out:
+            del book[i]
+        book.update({following + j: c for j, c in enumerate(new)})
+    assert e.clause_ids().tolist() == sorted(book)
+    _assert_same(e, _rebuilt(nv, [book[i] for i in sorted(book)], root), _sets(rng, nv, 100))
+
+
 def test_a_change_that_would_not_fit_beside_its_own_upload_is_rebuilt():
     """The device needs the change's own upload beside both formulas, more than a rebuild does. A
     limit that leaves room for the rebuild and not for the upload does not refuse the change: here
@@ -198,6 +232,32 @@ def test_the_fixpoint_after_a_change_is_a_fresh_engines():
     assert len(want[0]) > 0 and want[4] > 0, "precondition: a literal fails and the chase runs"
     assert fixpoint(a) == want
     assert fixpoint(old) != want
+
+
+def test_the_fixpoint_after_a_failed_removal_is_the_same():
+    """A change that fails once the host has written out the created clauses' literals leaves the
+    formula as it was and the host without that formula's lists: the fixpoint then reads them from
+    the device, and finds what it found before, in the same order."""
+    rng = random.Random(42)
+    nv = 300
+    f0 = _planted(rng, nv, 900, [2, 2, 3, 3, 4], _model(rng, nv))
+
+    def fixpoint(e):
+        with e.probe_fixpoint(batch=16) as s:
+            fx = s.fixpoint_stats()
+            return (s.conflicts().reshape(-1).tolist(), int(s.stats.probed), int(fx.folds),
+                    int(fx.chased))
+    a = _engine(nv, f0)
+    gone = next(i for i, c in enumerate(f0) if len(c) > 2)
+    gc.collect()
+    a.trim()
+    _core.set_mem_limit(f"{_core.mem_held(0) + 64}B", 0)
+    with pytest.raises(_core.GpapMemoryError):
+        a.update_clauses(remove=[gone])
+    _core.set_mem_limit(None, 0)
+    want = fixpoint(_engine(nv, f0))
+    assert want[2] > 0 and want[3] > 0, "precondition: a literal fails and the chase runs"
+    assert fixpoint(a) == want
 
 
 def test_replace_finds_the_clause_it_names_after_earlier_ones_went():

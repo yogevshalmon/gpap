@@ -142,7 +142,7 @@ ListChange list_change(const FormulaState &old, const FormulaChange &g, int64_t 
     lens.reserve(g.gone_long.size());
     for (const int32_t c : g.gone)
         if (is_long_clause(has.size(c))) lens.push_back(has.size(c));
-    const std::vector<int32_t> lits = has.long_literals(g.gone_long, lens);
+    const std::vector<int32_t> lits = has.long_literals(g.gone_long);
     changes.reserve(after.size() + lits.size() + g.lits.size());
     for (size_t i = 0; i < after.size(); ++i)
         changes.push_back(entry_change(has.pair(g.gone_bin[i / 2])[i % 2] ^ 1, kBinaryOut,

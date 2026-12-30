@@ -195,9 +195,9 @@ gpap_status gpap_engine_add_clauses(gpap_engine *e, const int32_t *flat_lits,
 gpap_status gpap_engine_clause_ids(const gpap_engine *e, int64_t *ids_out, int64_t *next_out);
 
 /* Remove the `n_remove` clauses whose ids are in `remove`, in any order, and add `n_add` clauses
- * as gpap_engine_add_clauses takes them, in one step and at its cost; either count may be 0. (Of
- * the clauses the engine was created with, removing any of 3 or more literals adds one pass over
- * the host's lists.)
+ * as gpap_engine_add_clauses takes them, in one step and at its cost; either count may be 0. (The
+ * first call that removes a clause of 3 or more literals the engine was created with also writes
+ * out the literals of all of those on the host: one pass over its lists, once an engine.)
  * The engine then answers as a new engine on the clauses that stay and the new ones would, with
  * every literal its baseline had fixed (its units, those given to gpap_assume_units, and what they
  * imply) still assumed; so an unsat formula stays unsat. To replace a clause by a shorter one,
