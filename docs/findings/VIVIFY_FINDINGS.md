@@ -352,12 +352,21 @@ solver, an Athena A100, the engine held to 8 GB. Milliseconds, the median of six
   the ids and marks of all clauses take 0.1 to 235 ms.
 - **Two medians stand out and are not explained:** 717,000 clauses on CUDA (its slowest update
   took 53 ms) and 7.1 million on OpenCL; the other backend takes 5 and 8 ms there.
-- **Removing clauses the engine was created with costs more:** where they have three or more
-  literals the host reads the first formula's lists once a change. On a laptop's RTX 4080 (CUDA,
-  2026-12-28, random formulas, half the clauses of two literals and half of three): 10 ms where
-  removing added ones takes 6 at 500,000 clauses, 30 for 7 at 2 million, 116 for 16 at 8 million; the
-  rebuild takes 4.3 s there. Data: `cheap/upd_created_laptop.txt`.
-- **A change of most of a formula is still faster rebuilt** (the same laptop and day, a million
+- **Clauses the engine was created with cost more once:** the first removal of one with three or
+  more literals writes out the literals of all of those on the host, 0.3 to 0.5 s at 8 million
+  clauses. After it such a removal takes 8, 12 and 31 ms at 500,000, 2 million and 8 million
+  clauses, where removing added ones takes 6, 7 and 16 (a laptop's RTX 4080, CUDA, 2026-12-30,
+  random formulas; the rebuild takes 4.3 s at 8 million). Reading them off the lists at every
+  removal, as this did first, took 10, 30 and 116 ms. Data: `cheap/upd_created_laptop.txt`.
+- **A long run does not slow down or fill up:** 3,679 updates of a million clauses, each with 4,000
+  random ones out and 4,000 in, 15 times the formula in all (the same laptop and day). The median
+  update stays at 12 to 14 ms and the formula at 26 MB on the device; the process holds 30 to 75 MB
+  more than at the start, with no trend. The first update took 115 ms. At the end a vivify call
+  answers as on a new engine. Data: `cheap/long_run_laptop.txt`.
+- **An update right after a vivify call also frees that call's rows,** which every update did
+  before too: 60 ms in place of 12 on that laptop, 47 of them the driver's. The laptop's other times
+  here, and the table's, are of updates with no call between them; the whole runs include it.
+- **A change of most of a formula is still faster rebuilt** (the same laptop, 2026-12-28, a million
   clauses of two literals, `cheap/upd_binary_laptop.txt`). As many out as in: 16 ms for 10,000 clauses, 57 ms for
   100,000 and 184 ms for 500,000, where the rebuild takes 81, 87 and 122 ms.
 - **Not measured:** the table's changes on another card.
