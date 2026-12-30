@@ -1,14 +1,16 @@
 """`gpap` command-line entry point — the print layer (library code uses `logging`).
 
 Subcommands: `sample` one instance, `bench` a suite, `mine` entailed clauses, `circuit2cnf`
-(.bench/.aig/.aag -> projected CNF) and `info`. The circuit-encoder flags (--encoder, --abc,
+(.bench/.aig/.aag -> projected CNF), `gate` (does a change keep the answers?) and `info`. The circuit-encoder flags (--encoder, --abc,
 --abc-opt) are shared by sample / mine / circuit2cnf; --mine auto|on|off by sample / bench.
 """
 import argparse
 import contextlib
 import math
 import os
+import signal
 import sys
+import traceback
 from gpap.verdict import fmt_pct
 
 CIRCUIT_EXTS = (".bench", ".aig", ".aag")
@@ -864,6 +866,84 @@ def _add_encoder_args(sp):
                          "— still reachable/SAT, but adversarial for rejection sampling)")
 
 
+def _shard(text):
+    """`I/N`, a share of a run: 1 <= I <= N."""
+    try:
+        i, n = map(int, text.split("/"))
+    except ValueError:
+        i = n = 0
+    if not 1 <= i <= n:
+        raise argparse.ArgumentTypeError(f"{text!r} is not I/N with 1 <= I <= N")
+    return i, n
+
+
+def _cmd_gate(args):
+    """Exit status: 0 the same answers; 1 a difference, a failed call or a wrong answer; 2 no
+    verdict: nothing to compare, a run that was not finished, or a formula or a kind of call that
+    this backend has and that was not compared."""
+    from gpap import paths
+    from gpap.gate import formulas, run
+    from gpap.gate.oracle import save_case
+
+    def print_to(stream, text) -> "OSError | None":
+        """A stream that cannot be written, a full disk or a pipe whose reader left, takes neither
+        the run nor its status with it: it is pointed at nothing, or Python fails at its end."""
+        try:
+            print(text, file=stream, flush=True)
+        except OSError as e:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+            return e
+
+    def say(line):
+        print_to(sys.stderr, line)
+
+    if args.fetch:
+        try:
+            run.checkout()                      # whose folder the formulas go to
+        except ValueError as e:
+            say(f"gate: {e}")
+            raise SystemExit(2) from None
+        picks, _ = run.choose(run.Options(which=args.which, only=args.only, random_n=0))
+        missing = formulas.fetch([p.entry for p in picks if p.entry is not None], say=say)
+        for name in missing:
+            say(f"missing: {name[:8]}")
+        raise SystemExit(1 if missing else 0)
+    opts = run.Options(base=args.base, head=args.head, which=args.which, random_n=args.random_n,
+                       seed=args.seed, only=args.only, no_base=args.no_base,
+                       settings=not args.no_settings, backend=args.backend, timeout=args.timeout,
+                       shard=args.shard, out=args.out)
+    if args.save:
+        case_id, name = args.save
+        run.checkout()
+        picks, missing = run.choose(run.Options(only=case_id))
+        if missing:
+            raise ValueError(f"{case_id} is not on this machine: "
+                             + run.fetch_command(args.which, case_id))
+        pick = picks[0]
+        case = run.write(pick, paths.tmp_dir() / "gate-save")
+        seed = pick.draw[0] if pick.draw else 1
+        for p in save_case(case, name, seed, f"found as {case_id}", run.saved_dir()):
+            print(p)
+        return
+    try:
+        signal.signal(signal.SIGTERM, signal.default_int_handler)   # a job's time limit is a Ctrl-C
+        report = run.gate(opts, say=say)
+        text = report.text
+    except KeyboardInterrupt:
+        say("gate: no verdict: interrupted")
+        raise SystemExit(2) from None
+    except (run.NoDevice, run.SideFailed, run.BuildFailed, ValueError, OSError) as e:
+        say(f"gate: no verdict: {e}")
+        raise SystemExit(2) from None
+    except Exception:                                     # noqa: BLE001 -- status 1 is a difference
+        traceback.print_exc()
+        say("gate: no verdict: the gate itself failed")
+        raise SystemExit(2) from None
+    if e := print_to(sys.stdout, text):
+        say(f"{report.line}\nthe report could not be printed ({e}): {report.folder}/report.txt")
+    raise SystemExit(report.exit_code)
+
+
 def _user_error_types():
     """Exceptions that mean "bad input or bad environment", not "gpap has a bug"; only these
     collapse to a one-line message, anything else keeps its traceback. `GpapError` is imported
@@ -1097,6 +1177,45 @@ def main(argv=None):
     c.add_argument("--pin-outputs", type=_NONNEG_INT, default=None)
     _add_encoder_args(c)
     c.set_defaults(func=_cmd_circuit2cnf)
+
+    g = sub.add_parser("gate", help="does a change keep gpap's answers? builds an old and a new "
+                                    "version and compares every answer (in a checkout)")
+    side = g.add_mutually_exclusive_group()
+    side.add_argument("--base", default=None, metavar="VERSION",
+                      help="the old side: a commit, branch or tag, or the folder of a built "
+                           "checkout (default: where this work left main)")
+    side.add_argument("--no-base", action="store_true",
+                      help="no old side: check this version by itself, against the reference "
+                           "propagator and its own settings, on the formulas those can check")
+    g.add_argument("--head", default=None, metavar="VERSION",
+                   help="the new side (default: this checkout, uncommitted changes included)")
+    g.add_argument("--set", dest="which", choices=["quick", "wide", "none"], default="quick",
+                   help="the formulas: 'quick' for every change, 'wide' (one of each family, up "
+                        "to tens of millions of clauses) for the engine and the kernels")
+    g.add_argument("--random", dest="random_n", type=_NONNEG_INT, default=100, metavar="N",
+                   help="random formulas beside them (default 100)")
+    g.add_argument("--seed", type=int, default=1, help="what the random formulas are drawn from")
+    g.add_argument("--only", default=None, metavar="CASE",
+                   help="one case by the name a report gives it, for example random:1:42")
+    g.add_argument("--no-settings", action="store_true",
+                   help="skip the runs under the settings that may change only speed")
+    g.add_argument("--backend", choices=["cuda", "opencl"], default=None,
+                   help="what both sides run on (default: $GPAP_BACKEND, else cuda)")
+    g.add_argument("--timeout", type=_POS_SECS, default=900.0, metavar="SECONDS",
+                   help="how long one call may take before it counts as hung")
+    g.add_argument("--shard", type=_shard, default=None, metavar="I/N",
+                   help="run the I-th of N shares, to spread a set over several GPUs; give each "
+                        "its own --out")
+    g.add_argument("--out", default=None, metavar="FOLDER",
+                   help="keep the answers and the report in this new folder (default: a folder "
+                        "of the gate's own, which holds the last few runs)")
+    g.add_argument("--fetch", action="store_true",
+                   help="download the set's formulas, or the one --only names, and stop; needs no "
+                        "GPU")
+    g.add_argument("--save", nargs=2, default=None, metavar=("CASE", "NAME"),
+                   help="keep a case in the repository under NAME, for every later run to replay, "
+                        "and stop; needs no GPU")
+    g.set_defaults(func=_cmd_gate)
 
     i = sub.add_parser("info", help="device, engine core, kernel/encoder availability, VRAM cap, "
                                     "power-limit warning")
