@@ -3,6 +3,8 @@ delivery and accounting, UNSAT reporting, the soundness tri-state, writers and d
 across faces. Each guards a failure that would mislead rather than crash.
 """
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -325,7 +327,23 @@ def test_unsat_proved_after_construction_is_still_printed(tmp_path, capsys, monk
 
 # ------------------------------------------------------------- the soundness tri-state
 # `pipeline.sound_verdict` reads a row's verdict and `merge_sound_check` folds two. Every
-# consumer (bench table, CLI, Colab driver, rival harnesses, paper_tables) imports them.
+# consumer (the bench table, the CLI, a paper's tables) imports them.
+
+def test_the_verdict_readers_import_without_numpy():
+    """`gpap.verdict` loads with the standard library alone, so a script can build a table from
+    recorded rows on a machine with neither numpy nor an engine. In a subprocess that blocks numpy,
+    and checks that the block works."""
+    probe = ("import sys\n"
+             "sys.modules['numpy'] = None\n"
+             "import gpap.verdict\n"
+             "try:\n"
+             "    import gpap.sampling.pipeline\n"
+             "except ImportError:\n"
+             "    print('ok')\n")
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
+                         cwd=REPO_ROOT, timeout=120)
+    assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr[-2000:]
+
 
 def test_the_three_states_are_read_back_verbatim():
     from gpap.sampling.pipeline import SOUND_BAD, SOUND_OFF, SOUND_OK, sound_verdict

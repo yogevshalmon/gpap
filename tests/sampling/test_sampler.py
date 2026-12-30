@@ -29,8 +29,8 @@ def test_wide_decision_rounds_are_accepted_and_sound():
     """B has no ceiling: the trail is sized by the variable count alone.
 
     Every trail push is deduplicated against the assignment bitmap, so a variable adds at most
-    one entry for any B. `B >= |support|` is the exactly-uniform configuration (barbarik's `bsup`
-    arm, tests/experiments/test_uniformity_fuzz.py), so a cap on B would remove it. B = 64/65
+    one entry for any B. `B >= |support|` is the exactly-uniform configuration
+    (tests/sampling/test_uniformity.py), so a cap on B would remove it. B = 64/65
     straddle a former fixed trail size; N and 4N go past the variable count."""
     rng = random.Random(7)
     N, M = 200, 60                                  # loose: most assignments satisfy it
@@ -310,6 +310,16 @@ def test_soft_is_not_in_any_default_portfolio():
     assert all(c[2] is Lookahead.NONE for c in (*CIRCUIT_PORTFOLIO, *DEFAULT_PORTFOLIO))
 
 
+def test_the_default_portfolios_hold_only_configurations_the_uniformity_test_covers():
+    """The bandit may pick any member of a default portfolio, so each must be one the Barbarik
+    harness has an arm for (docs/findings/UNIFORMITY_FINDINGS.md §4b). The harness lives in the
+    paper's repository: test a new configuration there before adding it here and to a default."""
+    from gpap.sampling.pipeline import CIRCUIT_PORTFOLIO, DEFAULT_PORTFOLIO
+    covered = {(True, 8, False), (True, 1, False), (False, 1, False)}      # b8, b1, s1
+    for c in (*CIRCUIT_PORTFOLIO, *DEFAULT_PORTFOLIO):
+        assert (bool(c[0]), c[1], bool(c[2])) in covered, f"no uniformity test covers {c.describe()}"
+
+
 @pytest.mark.gpu
 def test_config_breakdown_keys_stay_legacy_formatted():
     """Results-JSON config keys keep the pre-enum format, so old and new rows compare."""
@@ -325,11 +335,9 @@ def test_config_breakdown_keys_stay_legacy_formatted():
 
 @pytest.mark.gpu
 def test_timed_run_never_gathers_a_model_to_the_host():
-    """The timed run never gathers a model row to the host (emission symmetry).
-
-    Rivals are timed on generation alone, so `collect=False` asks the core for `keep_cap=0`.
-    This is the GPAP half of eval/rivals/check_emission_symmetry.py. The spy sits on the core
-    sampler's `bits`, where the gather happens; the `collect=True` run shows it can fire.
+    """The timed run never gathers a model row to the host, so a rate is of sampling alone
+    (docs/BENCHMARKING.md §4): `collect=False` asks the core for `keep_cap=0`. The spy sits on the
+    core sampler's `bits`, where the gather happens; the `collect=True` run shows it can fire.
     """
     from gpap.sampling.pipeline import Lookahead
     smp = GPUSampler.from_clauses(4, [[1, 2], [-1, 3], [-2, -3], [2, 3, 4]], DEV, k_cap=256,
