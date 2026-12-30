@@ -10,7 +10,15 @@ gpap sample b10.bench --cycles 25 -n 50000 --out stimuli.txt    # a sequential c
 
 From Python, `gpap.sample(path, n)` (a CNF) and `gpap.sample_circuit(path, cycles, n)` (a
 circuit) run the same pipeline and return the samples as a numpy array plus the same statistics
-(see [PYTHON_API.md](PYTHON_API.md)).
+(see [PYTHON_API.md](PYTHON_API.md)). A run on `b10`, a circuit that ships with the repository in
+`benchmarks/circuits/bench/seq/`:
+
+<div align="center">
+<img src="assets/demo/gpap_demo.gif" width="812"
+     alt="Terminal recording: gpap sample runs on b10.bench unrolled 25 cycles, encodes it to 7,851
+     variables and 19,682 clauses, mines 86 units that pay their way, and writes 50,000 input
+     stimuli in under seven seconds at about 20,000 samples per second">
+</div>
 
 ## What a sample is
 
@@ -40,7 +48,7 @@ A sample is **projected** onto the formula's support:
 | `--k-cap` | `auto` | ceiling on the batch of trajectories per launch; `auto` is a number of rows per warp the GPU keeps resident ([ENGINE.md](ENGINE.md) §7), so it differs from card to card |
 | `--mem-limit` | no limit | most GPU memory GPAP may hold: `8G`, `512M`, `75%` of the device ([ENGINE.md](ENGINE.md) §7) |
 | `--mem-reserve` | 1 GiB | GPU memory GPAP leaves free for everything else: `2G`, `512M`, `5%`, `none` ([ENGINE.md](ENGINE.md) §7) |
-| `--device` | 0 | which device of the backend `GPAP_BACKEND` names (`gpap info` lists them) |
+| `--device` | 0 | which CUDA device (`gpap info` lists them); sampling does not run on OpenCL ([OPENCL.md](OPENCL.md)) |
 | `--n-cov` | 0 (off) | after the run, collect this many full models to count distinct ones and verify them on the CPU; a self-check, kept out of every rate |
 
 **Portfolios.** A configuration is a variable order and a decision batch (how many variables a
@@ -116,7 +124,7 @@ which wire and cycle each support variable is (`c wire` comments, and `wire_map`
 `--encoder abc` first optimizes it with [berkeley-abc](https://github.com/berkeley-abc/abc),
 which usually gives a much smaller CNF with the same solution space on the inputs; build ABC
 with `scripts/build_abc.sh`, or point `--abc PATH` at a binary (otherwise `$GPAP_ABC`, then
-`PATH`, then the one the script built). `--abc-opt full|fast|auto` sets how hard ABC works. The default
+`PATH`, then the one the script built). `--encoder auto` uses ABC when it finds one. `--abc-opt full|fast|auto` sets how hard ABC works. The default
 stays `tseitin` so that a result never depends on whether ABC is installed. Encoding time is
 reported as `encode_s` and is not part of any rate.
 
@@ -156,9 +164,8 @@ re-checks every emitted sample on the GPU. The stats report:
 | `stop`, `chunk_capped` | why the run ended, and whether a limit cut it short |
 | `engine` | the kernel, the batch size and the packed layout the engine chose |
 
-Use the end-to-end rate to answer "how long until I have N samples". Use the steady-state rate
-to compare sampling engines, together with the other tool's equivalent number; see
-[BENCHMARKING.md](BENCHMARKING.md) for how to measure.
+Use the end-to-end rate to answer "how long until I have N samples", and the steady-state rate to
+compare two settings or versions of GPAP ([BENCHMARKING.md](BENCHMARKING.md)).
 
 ## Uniformity
 

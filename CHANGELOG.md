@@ -53,6 +53,8 @@ libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, 
   own (issue 105; [docs/papers/README.md](docs/papers/README.md)): `eval/`, the `eval` extra,
   `scripts/fetch_benchmarks.sh`, and the benchmarks no test, example or gate reads. The releases up
   to 0.5.0 keep them.
+- The README and the guides present GPAP as a library, with sampling as one of its uses; the sampler's
+  options and recording are in [docs/SAMPLING.md](docs/SAMPLING.md).
 - `gpap.circuits.abc_backend` loses `simplify_bench_abc`, `write_bench_from_aig` and
   `bench_equiv_check`, which only the evaluation used.
 
