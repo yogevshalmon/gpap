@@ -6,8 +6,9 @@
 
 GPAP propagates Boolean constraints on the GPU for thousands of partial assignments at once. The
 engine is one C++ library, `libgpap` (Triton kernels compiled ahead of time, a C ABI, and Python
-and C++ faces over it); its flagship application is a SAT and circuit solution sampler. Users start
-at [README.md](README.md); the documentation map is [docs/README.md](docs/README.md).
+and C++ faces over it); the applications built on it are assumption checking, probing, clause
+mining, vivification and solution sampling. Users start at [README.md](README.md); the
+documentation map is [docs/README.md](docs/README.md).
 
 @CONTRIBUTING.md
 

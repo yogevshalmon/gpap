@@ -12,10 +12,13 @@ GPAP's engine reaches the GPU through one small interface, the GPU socket
 | `cuda` (the default) | Triton, compiled ahead of time (`cpp/kernels/bcp.py`, `helpers.py`) | everything: it is the reference and the fast path |
 | `opencl` | OpenCL C, compiled on the device at first use (`cpp/kernels/bcp.cl`) | a host that can only load OpenCL source, or a device with no CUDA |
 
-The OpenCL backend exists to run **entailed-clause mining and batched assumption checking**
-where CUDA binaries cannot be loaded. It is a second implementation of part of the engine, held
-to the first by tests; it is not a replacement. It follows the CUDA backend in what a caller
-gets: the same answers, through the same API, with the differences below and their reasons.
+A host program with its own GPU layer can bring its own plug, which runs `bcp.cl` too
+([cpp/README.md](../cpp/README.md)).
+
+The OpenCL backend runs everything but sampling and the device-pointer calls, where CUDA binaries
+cannot be loaded. It is a second implementation of the kernels, held to the first by tests; it is
+not a replacement. It follows the CUDA backend in what a caller gets: the same answers, through the
+same API, with the differences below and their reasons.
 
 **No NVIDIA driver needed.** libgpap does not link `libcuda`. The CUDA plug opens it (`dlopen`)
 the first time the `cuda` backend is used, as the OpenCL plug opens the OpenCL library, so
@@ -35,8 +38,8 @@ argument) numbers the OpenCL devices, GPUs first, and `gpap info` lists them.
 | the WAVE propagate kernel | yes | yes; on the int64 word, where the device has `cl_khr_int64_base_atomics` (else as a device with no WAVE group, below) |
 | CLEAN mode | yes | yes |
 | the queue ([ENGINE.md](ENGINE.md) §6b), scalar and WAVE | yes | yes |
-| the width-1 fixpoint (`gpap_probe_fixpoint`), folding on the queue's rows | yes | yes |
-| the fixpoint's marks and kept states (the probe kernel, [ENGINE.md](ENGINE.md) §3) | yes | yes |
+| the width-1 fixpoint (`gpap_probe_fixpoint`), its folds, marks and kept states ([ENGINE.md](ENGINE.md) §3) | yes | yes |
+| adding and removing clauses, clause marks ([ENGINE.md](ENGINE.md) §3) | yes | yes |
 | sampling (`gpap sample`, `gpap_sampler_*`, `gpap_engine_trajectory`) | yes | no: refused |
 | clause vivification (`gpap_vivify`) | yes | yes; with `GPAP_KERNEL=scalar` where the device lacks the formula's WAVE kernel |
 | device pointers (`gpap_engine_apply_dev`, `gpap_engine_trajectory_dev`) | yes | no: refused |
@@ -57,20 +60,10 @@ Whether a watchdog kills the device's long kernels, only NVIDIA's extension
 not a GPU has none. `GPAP_QUEUE_WATCHDOG=0|1` overrides what the device reports or the plug
 assumes.
 
-A queued launch stops itself at its deadline on the device's clock ([ENGINE.md](ENGINE.md)
-§6b). Only a clock whose rate is stated counts, so only NVIDIA's driver has one: the plug
-compiles `bcp.cl` there with `%globaltimer`, which counts nanoseconds, through inline PTX.
-Every other device has none. `cl_khr_kernel_clock` (PoCL's CPU driver has it) leaves its rate to
-the device, so it would have to be measured, and the measurement's error would carry into
-every deadline; another vendor's GPU may also have a watchdog, and a launch that trusts a wrong
-clock runs into it. Their queued launches, like those of a device whose compiler refuses its
-clock, keep the clock's rule: short where time matters (on a CPU device, which has no watchdog,
-only under a budget). The core checks the clock once per backend, device and process and drops
-one that does not count where it should; `gpap_engine_clock_hz` (Python: `Engine.clock_hz`) and
-`gpap info` say whether an engine's queued launches can stop. `GPAP_QUEUE_CLOCK=0` compiles `bcp.cl` without a clock on every device: the plug reads it once,
-when it first lists its devices, for tests and as an escape hatch. As in Triton, each queued
-kernel comes in two builds: the plain one, for a launch with no deadline, on every device, and
-the one that stops (the `_stop` keys), only where the device has a clock.
+Only NVIDIA's own driver has a clock whose rate is stated, so only there does a queued launch stop
+itself at its deadline ([ENGINE.md](ENGINE.md) §6b). Every other device runs short launches under a
+time budget, and a GPU of another vendor always does, since it may have a watchdog. `gpap info`
+says which holds, and so does `gpap_engine_clock_hz`.
 
 ## Getting an OpenCL runtime
 
@@ -109,8 +102,8 @@ GPAP_BACKEND=opencl gpap mine f.cnf    # anything that does not sample
 hold engines on both backends; that is how the tests compare them. Any value other than `cuda`
 or `opencl` is an error. Under `opencl` the engine's device ordinal indexes the OpenCL devices,
 GPUs first, then the rest in the loader's order. `gpap_engine_backend` and
-`gpap_engine_device_name` (Python: `Engine.backend`, `Engine.device_name`) say what an engine
-runs on.
+`gpap_engine_device_name` say what an engine runs on (Python: `gpap.engine.device_info()`, for the
+backend a new engine gets).
 
 Two sizing rules differ from CUDA, because OpenCL cannot answer the questions CUDA can:
 
@@ -136,15 +129,14 @@ Two sizing rules differ from CUDA, because OpenCL cannot answer the questions CU
   ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §12).
 
 **On a CPU** (PoCL's CPU driver, which `scripts/setup_opencl.sh` installs) the backend gives the
-same answers, and two settings matter. Pin `GPAP_KERNEL=scalar`: the automatic choice is made
-for GPUs and takes WAVE on all but small formulas, the slower kernel on a CPU. Set a memory
-limit (`GPAP_MEM_LIMIT`): the device's memory is the host's RAM, the budget would take most of
-it, and a CPU gains little from a large batch
+same answers, and two settings matter. Pin `GPAP_KERNEL=scalar`: the automatic choice is made for
+GPUs and takes WAVE, the slower kernel on a CPU, on the queue always and in chunks on all but small
+formulas. Set a memory limit (`GPAP_MEM_LIMIT`): the device's memory is the host's RAM, the budget
+would take most of it, and a CPU gains little from a large batch
 ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §13).
 
 The launch shapes are fixed in the launch rules (`kSpecs`, `kGroup` in `opencl_launch.hpp`), from
 measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §9).
-`GPAP_KERNEL` and `GPAP_CLEAN` pin the kernel and the mode as on CUDA.
 
 
 ## How it is built
@@ -172,16 +164,16 @@ measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §
   the split ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §18). A device whose
   pieces program does not compile takes one piece, bounded as before, and a batch refused for
   that says why. CUDA sets no such limit, and the Triton kernels index one buffer.
-- **The kernels.** `cpp/kernels/bcp.cl` is plain OpenCL C 1.2, but for the device's clock,
-  which a host macro compiles in where the device has one. CMake embeds it in the library,
-  so the source a library compiles is always the one it was built with. It ships as source
-  because an OpenCL binary belongs to one device and one driver: the driver compiles it when
-  the plug first opens the device (again for pieces, and for the int64 word when an engine first
-  needs it), and every engine there shares the programs. The Triton kernels ship compiled for
-  one GPU architecture, and the CUDA plug refuses any other. Scalars travel in a parameter
-  buffer (the layout is at the top of the file), because some hosts pass buffers only. Every
-  launch is one-dimensional: an OpenCL built over CUDA allows 65,535 work groups in every
-  dimension but the first, and a batch has more rows than that.
+- **The kernels.** `cpp/kernels/bcp.cl` is plain OpenCL C 1.2, but for the device's clock, which a
+  host macro compiles in where the device has one. CMake embeds it in the library, so the source a
+  library compiles is always the one it was built with. It ships as source because an OpenCL binary
+  belongs to one device and one driver: the driver compiles it when the plug first opens the device
+  (again for pieces, and for the int64 word when an engine first needs it), and every engine there
+  shares the programs. The Triton kernels ship compiled for one GPU architecture, and the CUDA plug
+  refuses an older GPU or one of another major version. Scalars travel in a parameter buffer (the
+  layout is at the top of the file), because some hosts pass buffers only. Every launch is
+  one-dimensional: an OpenCL built over CUDA allows 65,535 work groups in every dimension but the
+  first, and a batch has more rows than that.
 - **A row.** The scalar kernel gives a row one work item, so it needs no atomics. The WAVE
   kernel gives a row one work group of 32 work items. Triton's lanes exchange values through
   warp shuffles, which OpenCL C does not have: here the lanes share the trail's tail and the
@@ -192,8 +184,9 @@ measurements ([findings/OPENCL_FINDINGS.md](findings/OPENCL_FINDINGS.md) §8, §
   fold moves every row to the new baseline with the `rebase` kernel, which gives a row one work
   group of 32 whatever kernel the queue runs, as Triton does. These kernels declare that group size
   (`reqd_work_group_size`), so a host that launches them itself cannot get it wrong silently:
-  any other launch is refused. A device that cannot form such a group has none of them: the
-  engine dispatches scalar, and the fixpoint runs in chunks.
+  any other launch is refused. A device that cannot form such a group has none of them: checks,
+  sweeps and the fixpoint run in chunks on the scalar kernel, and vivification is refused.
+  `GPAP_KERNEL=scalar` puts all but the fixpoint back on the queue.
 - **A conflicted row under WAVE.** The lanes race for the order of the trail, so a conflicted
   row's counters can differ between two launches. The kernel contract leaves a conflicted row
   unspecified; the conflict flags, and every surviving row, are exact.

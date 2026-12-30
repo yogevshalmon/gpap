@@ -2,47 +2,42 @@
 
 > **Reader:** anyone measuring GPAP — the rules that keep a number honest on this class of hardware.
 
-Every rule below was once a wrong number in this project. The measurements that established
-them are in [`findings/INSIGHTS.md`](findings/INSIGHTS.md) ("Measurement methodology") and in
-the findings files each section links. Comparing GPAP with other tools is a paper's work, and the
-rules for it live with the paper ([papers/](papers/README.md)); a section number missing here is
-one that moved there.
+Every rule below was once a wrong number in this project. The measurements that established them are
+in [`findings/INSIGHTS.md`](findings/INSIGHTS.md) ("Measurement methodology") and in the findings
+files each section links. Comparing GPAP with other tools is a paper's work, and the rules for it
+live with the paper ([papers/](papers/README.md)); a section number missing here is one that moved
+there. §1 to §3 hold for every measurement, §4 to §10 are about the sampler, and §11 is about
+checks, probes, mining and vivification.
 
 ## 1. Check the power state first
 
 `gpap info` reports the device and warns about a power cap. Laptop GPUs run under power caps and
-battery clock profiles that uniformly halve every rate (the reference box has been measured at
-40 W against an 80 W default). Read SM clocks during a run, not idle. Ratios measured in one
-power state are valid; absolute numbers across states or GPUs are not.
+battery clock profiles that lower every rate alike. Read SM clocks during a run, not idle. Ratios
+measured in one power state are valid; absolute numbers across states or GPUs are not.
 
 ### 1b. Clocks move during a run
 
-Sampled every 3 s through a full sweep on the reference laptop, the SM clock while >90% busy
-ranged 615–1710 MHz on mains power, and not monotonically with draw: the instance mix ahead of a
-row changes the clock that row is measured at. A few-percent difference between runs on
-different days is not resolvable, and a GPAP-only sweep is not comparable to a GPAP+CMSGen sweep
-(CMSGen's CPU stretch is a GPU idle stretch). Valid: interleaved A/Bs in one session with the arm
-order alternated (`scripts/perf_ab_trees.py` does this across two checkouts); model counts,
-which are clock-independent (§3); ratios within one sweep.
+The clock moves within a run, and the instances before a row change the clock that row runs at. So a
+few-percent difference between runs on different days is not resolvable, and neither is one between
+sweeps with different work in them. Valid: interleaved A/Bs in one session with the arm order
+alternated (`scripts/perf_ab_trees.py` does this for the sampler, across two checkouts); model
+counts, which are clock-independent (§3); ratios within one sweep.
 
-## 2. The box spills, it does not OOM
+## 2. Under WSL2 the GPU spills, it does not run out of memory
 
-On WSL2/WDDM an oversized batch migrates to host RAM over PCIe and throughput collapses silently.
-On CUDA half the memory reserve is kept at every allocation ([ENGINE.md](ENGINE.md) §7), so a pinned
-batch past the card fails with `MemoryError` instead; `--mem-reserve none` keeps only the refusal of a buffer past free memory,
-and OpenCL has none. Never probe for the largest K that "works"; validate every change to batch
-sizing, and any run with the reserve lowered, under an `nvidia-smi` kill-switch
-(`used > ~11 GB of 12 → pkill`). If it trips, the sizing is wrong: revert.
+There an oversized batch migrates to host memory over PCIe and throughput collapses silently. On
+CUDA half the memory reserve is kept at every allocation ([ENGINE.md](ENGINE.md) §7), so a pinned
+batch past the card fails with `MemoryError` instead; `--mem-reserve none` keeps only the refusal of
+a buffer past free memory, and OpenCL has none. Never probe for the largest K that "works". Validate
+every change to batch sizing, and any run with the reserve lowered, while watching `nvidia-smi`, and
+stop the run when less than half the default reserve (512 MiB) is left free, or, with the reserve
+lowered, when almost nothing is: if it gets there, the sizing is wrong.
 
 ## 3. The no-change gate, and what counts as a verdict
 
-The sampler is seeded, so same-seed repeats replay identical trajectories and measure timing
-noise only. Any change to portfolio membership or chunk count shifts RNG consumption, and on
-low-success instances per-instance rates then swing ±20–40% either way; a "consistent 0.81×" can
-be pure draw luck.
-
-**Seed era boundary, 2026-09-01**: the sampling RNG moved into the core sampler, one stream for
-both faces (tests/sampling/test_face_parity.py). Same-seed counts never compare across it.
+The sampler is seeded, so same-seed repeats replay identical trajectories and measure timing noise
+only. Any change to portfolio membership or chunk count shifts RNG consumption, and on low-success
+instances the rates then swing widely either way: a consistent loss can be pure draw luck.
 
 **A change that should not move an answer is gated by `gpap gate`**, not by rates:
 
@@ -61,42 +56,32 @@ asked for, and the calls that were not made, such as the sampler's on OpenCL.
 
 **A throughput verdict** needs an interleaved same-session A/B (§1b) at pinned config,
 best-of-N per arm, or a multi-seed (5+) fixed-config shootout comparing medians
-(`gpap bench --seeds 5 6 7`). Never compare two builds on one free-bandit run: at a 30 s budget
-the config bandit is a coin flip (1–2 mis-picks in 8 seeds), so the arms may simply have chosen
-different configs. `implications_per_s` is bandit-independent engine work and the right
+(`gpap bench --seeds 5 6 7`). Never compare two builds on one free-bandit run: the arms may simply
+have chosen different configs. `implications_per_s` is bandit-independent engine work and the right
 cross-build number when pinning is impossible.
 
 ## 4. Throughput is measured with nothing leaving the GPU
 
-The timed run is `collect=False`: models stay on the device, and the per-chunk soundness check
-is the only readout inside the window. Everything that delivers samples — the bit projection
-`--out` writes, `distinct_projections`, the coverage pass and the soundness self-test — runs off
-the timing path and is billed separately (`out_project_s`, `phases_diag`), and so is
-`unique_sps_est = raw × distinct_frac`. `distinct_frac ≈ 1.0` on every non-tiny space; on tiny
-circuit spaces the count is the honest number (b06-c5 has 64 solutions in total).
+The timed run is `collect=False`: models stay on the device, and inside the window a chunk reads
+back only counts: its complete rows and the decision rounds each row used. Everything that delivers
+samples — the bit projection `--out` writes, `distinct_projections`, the coverage pass and the
+soundness self-test — runs off the timing path and is billed separately (`out_project_s`,
+`phases_diag`), and so is `unique_sps_est = raw × distinct_frac`. `distinct_frac ≈ 1.0` on every
+non-tiny space; on tiny circuit spaces the count is the honest number.
 
 ### 4b. Charge both samplers for the same deliverable
 
-Stock CMSGen writes every sample as a full N-variable assignment, and on wide formulas that costs
-more than the sampling (27.sk_3_32, 50k samples: 0.42 s of generation becomes 3.6 s with the
-file). Comparing GPAP-without-emission against CMSGen-with-emission measures file I/O. Build
-CMSGen with `scripts/build_cmsgen.sh`, which applies `scripts/cmsgen_gpap_eval.patch`:
-
-| flag | why it exists |
-|---|---|
-| `--nowrite` | generate, emit nothing — the timed run |
-| `--statsevery N` | CMSGen's own propagation/decision counters, flushed (the `Cdec/s` / `Cimpl/s` columns) |
-| `--maxtime N` | CMSGen stops itself at the budget and prints an exact `final=1` count. Without it a killed run reports the last `--statsevery` multiple: 81 cells of one campaign read a floored `0` that scored as our win |
-
-`gpap bench` detects the flags, times the `--nowrite` run, records `cms_count_exact`, and marks
-a stock binary's row `cms_mode="write"` rather than hiding the handicap. The rate columns pair
-like with like: `cms_sps` (per CMSGen's own sampling wall) against GPAP's steady-state rate,
-`cms_sps_e2e` (per subprocess wall) against `wall_total`.
+`gpap bench --cmsgen` runs CMSGen, a CPU sampler, beside GPAP. Stock CMSGen writes every sample,
+which on wide formulas costs more than sampling them. `scripts/build_cmsgen.sh` builds it with
+`--nowrite` (emit nothing), `--statsevery` (its own work counters) and `--maxtime` (stop at the
+budget with an exact count). `gpap bench` uses them, and marks a stock binary's row
+`cms_mode="write"`. CMSGen runs on one CPU core, so quote a ratio with the `cpu` recorded in the
+results.
 
 ## 6. `--n-time` is a delivery target — quote the delivered count
 
 The batch is the unit of work, so a run overshoots to the end of a chunk (a small formula at the
-batch cap returns ~10⁶ models for `-n 100`) and can fall short when `--time-limit` or the
+batch cap returns far more than `-n 100`) and can fall short when `--time-limit` or the
 zero-progress stop fires (marked `<` after the count, `chunk_capped` in the JSON).
 `samples_per_s` is the best config's steady-state rate; `sps_e2e_total` includes setup. `--out`
 never extends the run — the file holds `min(-n, --max-samples, delivered)` rows
@@ -104,20 +89,18 @@ never extends the run — the file holds `min(-n, --max-samples, delivered)` row
 
 ## 7. Across GPUs
 
-Pin `--k-cap N` and the config on every arm, and give the run several chunks
-(`--n-time 2000000 --time-limit 20`; a run that ends in one chunk measures first-chunk overhead,
-~30% off). Read `engine.batch`, `engine.k_cap` and `succ` back from every row: success is a
-property of the formula and the config, so a success rate that differs across machines is a
-confound, not a result. The miner is wall-budgeted, so a faster GPU also learns a different
-clause set. Expect roughly the SM-count ratio (A100 ~1.8×, L4 ~0.85× of the reference laptop);
-K is hygiene, not a lever — 4× the batch bought +2.8%.
-[`findings/CROSS_GPU_FINDINGS.md`](findings/CROSS_GPU_FINDINGS.md).
+Pin `--k-cap N` and the config on every arm, and give the run several chunks (`--n-time 2000000
+--time-limit 20`; a run that ends in one chunk measures first-chunk overhead). Read `engine.batch`,
+`engine.k_cap` and `succ` back from every row: success is a property of the formula and the config,
+so a success rate that differs across machines is a confound, not a result. The miner is
+wall-budgeted, so a faster GPU also learns a different clause set. Expect roughly the ratio of the
+cards' SM counts; a bigger batch buys little
+([`findings/CROSS_GPU_FINDINGS.md`](findings/CROSS_GPU_FINDINGS.md)).
 
 ## 8. Which number to quote
 
 - **Steady-state vs end-to-end.** `samples_per_s` excludes parse, construction, ELS, warmup and
-  mining; CMSGen's rate carries its setup. Print both; quote the `e2e` column for a
-  delivered-samples claim.
+  mining. Print both; quote the `e2e` column for a delivered-samples claim.
 - **Rare targets.** At random output pins CPU rejection sampling beats every CNF sampler, so a
   win there is not a sampling result. Quote `--target rare` and report `p_acc` / `amp` beside it.
 - **Screen degenerate cells first, then bucket**: vacuous pins (the pinned outputs are constant,
@@ -126,8 +109,6 @@ K is hygiene, not a lever — 4× the batch bought +2.8%.
   row (the rejection baseline's acceptance rate); a list of instance names is only a fallback
   for rows recorded without that measurement.
 - **No best-of-encoders**: one row per (family, encoder).
-- **A CMSGen ratio travels with its CPU** (`cpu` is in every row): the same suite reads 46× on
-  one host and 99× on a host whose CPU is 0.41× as fast.
 - **A uniformity claim names its config and carries its controls**
   ([`findings/UNIFORMITY_FINDINGS.md`](findings/UNIFORMITY_FINDINGS.md) §4b).
 
@@ -145,8 +126,7 @@ instance to `--output` (the schema is §9). Circuits are unrolled the way `gpap 
 (`--cycles`, `--target`, `--pin-outputs`; [SAMPLING.md](SAMPLING.md)).
 
 - `--cmsgen BIN` adds a CMSGen arm on the very CNF GPAP sampled, with the same request and
-  budget. Build the binary with `scripts/build_cmsgen.sh`, whose patch lets it be timed without
-  writing samples (§4b).
+  budget (§4b).
 - `--encoders tseitin abc:fast` runs each circuit through each encoder in one process: one row
   per (instance, encoder), and never the better of the two (§8).
 - `--time-limit` is also the CMSGen arm's timeout, so `0` (no limit) is refused here.
@@ -158,3 +138,21 @@ instance to `--output` (the schema is §9). Circuits are unrolled the way `gpap 
   its cap), so a run on another machine can be checked against it (§7).
 - `--seeds` repeats each instance under several seeds; `--twise` adds 2-wise coverage, a spread
   metric and not a uniformity test; `--sim-baseline` adds the rejection-sampling baseline.
+
+## 11. Checks, probes, mining and vivification
+
+- **Time a loaded engine, after one untimed call**, which allocates the rows. A fixpoint moves the
+  engine's starting point, and `vivify` with `replace` changes its clauses, so a second one on the
+  same engine is a different, smaller job: time each once per new engine, and before a fixpoint make
+  the untimed call a plain sweep (`LiteralProbe.probe()`). The time `gpap mine` reports includes
+  building its engine. Elsewhere report parsing and building apart.
+- **Fix the work, not the time.** Under a `seconds` budget two builds do different work. Run without
+  one (`gpap mine --seconds 0`, with the same `--max-tuples`), and check that both arms return the
+  same answers and report the same work (`probed`, `VivifyStats.tests`). A fixpoint's `marked` and
+  `launches` may differ between runs.
+- **State the size of the call:** how many sets or clauses, and how long. A launch has a fixed cost,
+  so small calls are slower per set.
+- **State what is read back.** Flags and counts run on the queue; assignments and satisfied-clause
+  counts run in chunks ([ENGINE.md](ENGINE.md) §6b). `gpap_engine_queue_stats` says which path ran,
+  and `GPAP_QUEUE=0` is the chunked control (vivification has none).
+- **Alternate the arms in one session** (§1b), one engine alive at a time.

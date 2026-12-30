@@ -28,12 +28,14 @@ Unmodified copies of their source.
 
 ## Fetched by scripts, not redistributed
 
-Each is pinned to a commit.
+Each is pinned to a commit, a package build or a SHA-256.
 
 | component | script | upstream | licence |
 |---|---|---|---|
 | ABC, the optional circuit encoder | `scripts/build_abc.sh` | [berkeley-abc/abc](https://github.com/berkeley-abc/abc) `bcfdf59` | University of California, permissive (`copyright.txt`) |
-| CMSGen, the CPU sampler compared with | `scripts/build_cmsgen.sh` | [meelgroup/cmsgen](https://github.com/meelgroup/cmsgen) `8210aa9` | MIT |
+| CMSGen, for `gpap bench` | `scripts/build_cmsgen.sh` | [meelgroup/cmsgen](https://github.com/meelgroup/cmsgen) `8210aa9` | MIT |
+| PoCL, LLVM, ocl-icd, clinfo and Oclgrind, installed with micromamba | `scripts/setup_opencl.sh` | conda-forge | each package's |
+| the formulas of `gpap gate` | `gpap gate --fetch` | [benchmark-database.de](https://benchmark-database.de) | each formula's |
 
 ## In the Docker image
 

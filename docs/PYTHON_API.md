@@ -1,94 +1,90 @@
 # The GPAP Python API — a map
 
-> **Reader:** Python users choosing where to enter the API — the tiers, the conventions every public surface follows, and the engine's contract.
+> **Reader:** Python users choosing where to enter the API — which call answers which question, the conventions every public surface follows, and the engine's contract.
 
-What the tiers are, which one to use, and the conventions that hold everywhere. The reference
+Which call to use, and the conventions that hold everywhere. The reference
 documentation is the docstrings (every public module, class and method carries one); this page
 says where to look. C++ consumers get the same map in [`cpp/README.md`](../cpp/README.md) — the
 two APIs are faces of one engine, `libgpap`.
 
-## The tiers
+## The map
 
-```
-gpap.sample(path, n)                       tier 0 — one call, samples out
-│
-├── gpap.sampling                          tier 1 — the one-call faces
-│     pipeline.sample_file / sample_clauses    the full e2e sampling flow (ELS, mining,
-│     GPUSampler                               warmup, portfolios, contract-timed run)
-├── gpap.engine.AssumptionChecker              "propagate THESE assumption sets"
-├── gpap.engine.LiteralProbe                   "probe every k-subset of this literal pool"
-├── gpap.mining                                an application on LiteralProbe: the clauses
-│                                                a formula already entails
-│
-├── gpap.engine.BCPEngine / CnfFormula     tier 2 — the engine primitive
-│     reset(K) / apply_and_propagate / check_sets / vivify / run_trajectory + selection readout
-│
-└── gpap.engine._core                      tier 3 — private ctypes binding
-      └── libgpap (cpp/) — the ONE implementation; C++ callers enter at <gpap/gpap.hpp>
-```
+| you want to… | call | example |
+|---|---|---|
+| check many assumption sets | `gpap.engine.AssumptionChecker` | [`check_assumptions.py`](../examples/check_assumptions.py) |
+| find every failed literal, or every conflicting pair or triple from a pool | `gpap.engine.LiteralProbe`: `fixpoint`, `probe` | [`mine_clauses.py`](../examples/mine_clauses.py) |
+| mine clauses the formula already entails | `gpap.mining.mine_entailed`, `gpap mine` | [`mine_clauses.py`](../examples/mine_clauses.py) |
+| shorten clauses the formula implies | `BCPEngine.vivify` | in C++: [`vivify.cpp`](../cpp/examples/vivify.cpp) |
+| add or remove clauses in place | `update_clauses`, on `BCPEngine` and `LiteralProbe` | adding, in C++: [`probe.cpp`](../cpp/examples/probe.cpp) |
+| sample solutions of a CNF or a circuit | `gpap.sample`, `gpap.sample_circuit`, `gpap sample` | [`sample_solutions.py`](../examples/sample_solutions.py) |
+| write a loop of your own | `gpap.engine.BCPEngine` over a `CnfFormula` | |
+| cap the GPU memory | `gpap.set_mem_limit`, `gpap.set_mem_reserve` | |
 
-Use the lowest-numbered tier that answers your question. Sampling: `gpap.sample()` or the
-pipeline. Checking assumption sets: `AssumptionChecker`. Combinatorial probing (failed literals,
-entailed clauses, backbones, lookahead): `LiteralProbe`; `gpap.mining` is a worked application
-on it. A new application (your own decide/propagate loop, a different readout): `BCPEngine`,
-the tier the one-call faces are written on. Tier 3 is private: its surface tracks the C ABI.
+`BCPEngine` is the engine itself; `AssumptionChecker`, `LiteralProbe`, `gpap.mining` and
+`gpap.sampling` are built on the same engine. Use the most specific one that answers your question.
+Below them all, `gpap.engine._core` is the private ctypes binding to `libgpap` (`cpp/`), the one
+implementation; its surface tracks the C ABI.
+
+From clauses in memory: `AssumptionChecker.from_clauses(nv, clauses)`, `LiteralProbe(nv, clauses)`,
+or `f = CnfFormula(); f.init_formula(nv, clauses); eng = BCPEngine(f)`.
 
 ## Conventions that hold on every public surface
 
-- **Literals are DIMACS**: `+v` true, `-v` false, 1-based, exactly the numbers in the file. The
-  internal 2N index scheme (`+v -> 2(v-1)`, `-v -> 2(v-1)+1`) appears only on `BCPEngine`'s raw
-  `apply_and_propagate`, where it is documented.
-- **Nobody names K.** Every face sizes its batches from the formula and the GPU
+- **Literals are DIMACS**: `+v` true, `-v` false, 1-based, exactly the numbers in the file. Two
+  exceptions. The internal index of a literal (`+v -> 2(v-1)`, `-v -> 2(v-1)+1`;
+  `ext_lit_to_lit_index`) is what `BCPEngine.apply_and_propagate` takes and what the columns of
+  every `assignment` are. Arguments that name variables, not literals (`support`, `order`, the
+  `cols` of `BCPEngine.var_bits`), are 0-based; `info["cols"]` and `write_samples` use DIMACS
+  numbers.
+- **Nobody names K, the batch size.** Every face sizes its batches from the formula and the GPU
   (`gpap.engine.calibrate`, binding the model in `cpp/src/calibrate.cpp`). Overrides exist for
   measurement (`k_cap`, `pin_batch`, `chunk`), not for normal use. The knobs for normal use are
   memory: `gpap.set_mem_limit("8G")` caps what GPAP holds on the GPU, `gpap.set_mem_reserve("2G")`
   sets what it leaves free (1 GiB by default), and `gpap.engine.memory()` reports both
   ([ENGINE.md](ENGINE.md) §7). A batch that fits no row raises `MemoryError`, and so does an
   allocation that would leave less than half the reserve free.
-- **CUDA + a built `libgpap` are required** (`scripts/build_core.sh`; verify with `gpap info`).
-  There is no CPU execution path. `gpap.engine.core_available()` is the programmatic check
-  (a stale library raises `LibraryVersionError` there). Under `GPAP_BACKEND=opencl` mining and
-  checking run on an OpenCL device instead ([OPENCL.md](OPENCL.md)).
+- **A built `libgpap` and a GPU are required** (`scripts/build_core.sh`; `gpap info` checks both).
+  There is no CPU path on CUDA. In a program, `gpap.engine.core_available()` says the library loads
+  (a stale one raises `LibraryVersionError`) and `device_count()` that it sees a device. Everything
+  but sampling also runs under `GPAP_BACKEND=opencl` ([OPENCL.md](OPENCL.md)).
 - **A device is a number**: `device=` is a device of the backend `GPAP_BACKEND` names, 0 by
   default, as in the C ABI; `gpap info` and `gpap.engine.device_info()` list them.
 - **Return types**: numpy arrays everywhere, in host memory, as the C++ face returns vectors.
 - **Errors**: a packed layout pinned too narrow raises `ValueError`; a missing or stale
   library raises with the build instructions; out-of-range literals raise before any GPU work.
-- **`__all__` is the contract.** What `gpap`, `gpap.engine` and `gpap.sampling` export is the
-  supported API; anything reached another way may change without notice.
+- **`__all__` is the contract.** What `gpap`, `gpap.engine`, `gpap.mining` and `gpap.sampling`
+  export is the supported API; anything reached another way may change without notice.
 
-## The engine contract (what tier 2 guarantees)
+## The engine contract (what `BCPEngine` guarantees)
 
-Two entry points, defined once in [`gpap/engine/__init__.py`](../gpap/engine/__init__.py) and
-mirrored by the C++ tiers in [`cpp/include/gpap/gpap.hpp`](../cpp/include/gpap/gpap.hpp):
+Defined once in [`gpap/engine/__init__.py`](../gpap/engine/__init__.py) and mirrored in C++ by
+[`cpp/include/gpap/gpap.hpp`](../cpp/include/gpap/gpap.hpp):
 
-1. **Batched assumption checking** — `reset(K)` + `apply_and_propagate(...)`, or the packaged
-   `check_sets(flat_lits, offsets)` whose chunk loop runs in the core (`cpp/src/check.cpp`) so
-   every face validates, chunks and pads identically. `vivify(flat_lits, offsets)` takes clauses
-   the formula implies in the same shape and returns which literals each can lose
-   ([findings/VIVIFY_FINDINGS.md](findings/VIVIFY_FINDINGS.md) §9: which rule to choose). With
-   `replace=ids` it puts each shortened clause in place of the engine's own, and with `mark=n` it
-   numbers the clauses it used, which `clause_marks()` reads ([ENGINE.md](ENGINE.md) §3).
-2. **Fused trajectory sampling** — `run_trajectory(...)`: the whole randomized
-   decide+propagate loop in one launch per chunk.
+1. **Batched checking** — `check_sets(flat_lits, offsets)`, whose loop runs in the core
+   (`cpp/src/check.cpp`) so every face validates, splits and pads identically; or `reset(K)` +
+   `apply_and_propagate(...)`, one set per row, to read the rows yourself.
+2. **Fused trajectory sampling** — `run_trajectory(...)`: the whole randomized decide-and-propagate
+   loop in one launch per chunk.
 
-The formula can change in place: `update_clauses(remove=ids, add=clauses)`, on `BCPEngine` and
-`LiteralProbe`, removes clauses by the ids `clause_ids()` lists and adds DIMACS ones
-(`LiteralProbe.add_clauses` only adds). The engine then answers as one built on the clauses it now
-has, with every literal fixed before still assumed, whatever clause had fixed it. The rows go with
-each call, so pass clauses in batches ([ENGINE.md](ENGINE.md) §3). `clause_ids(start)`, and on
-`BCPEngine` `clause_marks(start)`, read only the clauses from an id on.
+**Vivification.** `vivify(flat_lits, offsets)` takes clauses the formula implies, in the shape of
+`check_sets`, and returns which literals each can lose. With `replace=ids` it puts each shortened
+clause in place of the engine's own, and with `mark=n` it puts the number `n` on each clause of
+three or more literals it used, which `clause_marks()` reads. Which rule to use and what each option
+means: [ENGINE.md](ENGINE.md) §3.
 
-`LiteralProbe.fixpoint(budget=None)` runs width 1 to its fixpoint in the core
-(`gpap_probe_fixpoint`, the loop the C++ face shares): every free literal probed, the negation of
-each failed one folded in, until no free literal fails. It returns a `FixpointResult`: the
-`failed` literals in the order found, their `units`, the probes, passes and folds, and
-`exhausted` when the fixpoint was reached. `marked` counts the probes answered without a
-propagation, because another probe had already shown the literal cannot fail; rows race for
-those, so it varies from run to run, as `launches` does on a GPU whose kernel watchdog sizes
-launches by the clock. Afterwards the probe's baseline is the fixpoint's
-root. The root is unique, and the failed list is a function of the formula: the same on every
-device and batch, unless the budget cuts the call ([ENGINE.md](ENGINE.md) §3).
+**Changing the formula.** `update_clauses(remove=ids, add=clauses)`, on `BCPEngine` and
+`LiteralProbe`, removes clauses by the ids `clause_ids()` lists and adds DIMACS ones. The engine
+then answers as one built on the clauses it now has, with every literal fixed before still assumed,
+whatever clause had fixed it. Each call frees the engine's rows, which the next one fills again, so
+pass clauses in batches ([ENGINE.md](ENGINE.md) §3). `clause_ids(start)`, and on `BCPEngine`
+`clause_marks(start)`, read only the clauses from an id on.
+
+**The fixpoint.** `LiteralProbe.fixpoint(budget=None)` (a budget is a `ProbeBudget(seconds=...,
+max_tuples=...)`) probes every free literal and folds in the negation of each failed one, until none
+fails. It returns the `failed` literals and their `units`; `exhausted` says the fixpoint was
+reached. Afterwards the probe starts from what it proved. Unless a budget cuts the call, the result
+depends on the formula alone ([ENGINE.md](ENGINE.md) §3). To vivify on what it proved, give the
+units to a `BCPEngine`: `eng.update_clauses(add=[[int(u)] for u in probe.fixpoint().units])`.
 
 Everything else is readout. Hot paths use the selection API (`make_pair_mask` +
 `select_complete` + `var_bits` / `check_sound` — counts and small matrices cross the bus, never
@@ -100,15 +96,6 @@ surviving rows (a conflicted row's non-`conflict` fields are snapshots — see
 `AssumptionChecker.check_assumptions`). The kernels are A/B'd against a pure-Python reference
 BCP (`tests/reference/bcp.py`), the formula builder against `tests/reference/formula.py`, and
 every emitted model is externally verifiable.
-
-## Runnable starting points
-
-| you want | start from |
-|---|---|
-| samples from a CNF / circuit | [`examples/sample_solutions.py`](../examples/sample_solutions.py), `gpap sample` |
-| assumption checking | [`examples/check_assumptions.py`](../examples/check_assumptions.py) |
-| entailed-clause mining | [`examples/mine_clauses.py`](../examples/mine_clauses.py), `gpap mine` |
-| C++ | [`cpp/examples/`](../cpp/examples/) (tier 1 + raw C ABI) |
 
 How the engine works: [`ENGINE.md`](ENGINE.md). Measurement protocol:
 [`BENCHMARKING.md`](BENCHMARKING.md). Settled results: [`findings/INSIGHTS.md`](findings/INSIGHTS.md).

@@ -1,6 +1,6 @@
 /* The C ABI, end to end — no C++, no Python, no PyTorch, no CUDA toolkit.
  *
- *   ./gpap_c_api                # both entry points on a 3-variable formula
+ *   ./gpap_c_api                # assumption checking on a 3-variable formula
  *   ./gpap_c_api formula.cnf    # sample that formula's solutions
  *
  * This is the reference for `gpap/gpap.h`. Everything here is the raw ABI: 0-based variable

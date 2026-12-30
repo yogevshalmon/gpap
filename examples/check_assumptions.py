@@ -52,7 +52,7 @@ def tutorial() -> None:
 
 def survey(path: str) -> None:
     """The shape of most real uses: a large population of candidate assumptions, filtered in
-    bulk. 200,000 sets is more than one launch holds, which the caller never has to know."""
+    bulk. The caller never sizes a batch: the engine splits the work."""
     checker = AssumptionChecker(path)
     nv = checker.formula.num_vars
     n_sets, n_lits = 200_000, 8
@@ -68,8 +68,7 @@ def survey(path: str) -> None:
 
     conflicted = int(r["conflict"].sum())
     print(f"{path}: {nv:,} vars, {checker.formula.num_clauses:,} clauses")
-    print(f"{n_sets:,} random {n_lits}-literal assumption sets, "
-          f"{checker.chunk_size(n_sets, n_lits):,} per launch")
+    print(f"{n_sets:,} random {n_lits}-literal assumption sets")
     print(f"  {n_sets - conflicted:,} survived BCP, {conflicted:,} conflicted  "
           f"({secs * 1e3:.1f} ms, {n_sets / secs:.2e} sets/s)")
     print(f"  {float(r['num_propagated'].mean()):.1f} implications per set on average")

@@ -73,8 +73,7 @@ static int survey(const char *path) {
                             std::chrono::steady_clock::now() - t0).count();
 
     std::printf("%s: %d vars, %d clauses\n", path, n_vars, checker.formula().num_clauses());
-    std::printf("%zu random %zu-literal assumption sets, %zu per launch\n",
-                sets.size(), kLits, checker.chunk_size(sets.size(), kLits));
+    std::printf("%zu random %zu-literal assumption sets\n", sets.size(), kLits);
     std::printf("  %zu survived BCP, %zu conflicted  (%.1f ms, %.2e sets/s)\n",
                 r.size() - r.num_conflicts(), r.num_conflicts(), secs * 1e3, r.size() / secs);
     return 0;
