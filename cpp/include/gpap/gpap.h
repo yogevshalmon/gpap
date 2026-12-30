@@ -154,7 +154,9 @@ int64_t gpap_engine_mem_held(const gpap_engine *e, gpap_mem_kind kind);
 /* Give an idle engine's rows back and keep its formula: afterwards it holds 0 ROWS bytes and
  * the FORMULA bytes it held before, and K reads 0 until a reset takes rows again (every check,
  * probe sweep and sampling chunk resets first). For a second engine on the same device to size
- * as if this one held no rows: a live sampler while mining runs. GPAP_ERR_ARG during a queued
+ * as if this one held no rows: a live sampler while mining runs. An idle engine otherwise keeps
+ * its rows, under a memory limit up to those of its biggest call while no other engine of GPAP's
+ * own holds memory on the device: trim it before creating another. GPAP_ERR_ARG during a queued
  * call. A refused reset leaves an engine in the same state. */
 gpap_status gpap_engine_trim(gpap_engine *e);
 
@@ -256,7 +258,9 @@ double gpap_engine_clock_hz(const gpap_engine *e);
 gpap_status gpap_engine_reset(gpap_engine *e, int32_t K);
 
 /* Entry point 1 — apply a (K, L) int32 matrix of INTERNAL literal indices (-1 = padding) and
- * BCP to fixpoint in one launch. Duplicates are skipped; l/~l pairs conflict the row.
+ * BCP to fixpoint in one launch. Duplicates are skipped; l/~l pairs conflict the row. Reset first:
+ * a queued call leaves its rows at the baseline too, but under a memory limit it may hold a
+ * bigger call's rows where this matrix would go, and the apply is then refused.
  * PRECONDITION, unchecked and the caller's: every entry is -1 or in [0, 2N). An index past the
  * row's bitmap writes into a LATER row's assignment, the call returns GPAP_OK, and no readout
  * can tell. gpap_check_sets and gpap_probe_* validate before any launch — prefer them.
@@ -329,10 +333,12 @@ gpap_status gpap_engine_flushed_assignment(gpap_engine *e, int8_t *out_host); /*
  * set after set and restoring itself) when it engages: more sets than its rows, $GPAP_QUEUE and
  * $GPAP_CLEAN not 0, a backend with the queue kernel. After GPAP_OK the engine is as
  * gpap_engine_reset(e, R) leaves it, R being the queue's rows: every row at the baseline, its
- * kernel the dispatch rule's (gpap_engine_queue_stats says whether it ran). Otherwise, and for a
- * call that reads row state, the sets run in chunks, one row per set: without `sat_out` every
- * launch is gpap_engine_apply_clean, so afterwards the engine refuses a packed readout until its
- * next reset or plain launch; `sat_out` takes the plain kernel. */
+ * kernel the dispatch rule's (gpap_engine_queue_stats says whether it ran). Under a memory limit it
+ * may hold more memory than that reset would leave it: the rows of a bigger call before, which
+ * gpap_engine_trim gives back. Otherwise, and for a call that reads row state, the sets run in
+ * chunks, one row per set: without `sat_out` every launch is gpap_engine_apply_clean, so afterwards
+ * the engine refuses a packed readout until its next reset or plain launch; `sat_out` takes the
+ * plain kernel. */
 gpap_status gpap_check_sets(gpap_engine *e, const int32_t *lits, const int64_t *offsets,
                             int64_t n, int32_t chunk, int8_t *conflict_out,
                             int32_t *propagated_out, int8_t *assign_out, int32_t *sat_out);
@@ -364,7 +370,8 @@ typedef struct {
                         * `replace` asks for comes after, on top of the budget */
     int32_t window;    /* the walk's tests share one base propagation among this many
                         * consecutive positions, on two rows a clause; 1 = no sharing, one row a
-                        * clause; 0 = the default, 8. The flags are the same at every window */
+                        * clause, as where no clause is longer than the window; 0 = the default,
+                        * 8. The flags are the same at every window */
     int32_t prefix;    /* 1 = the prefix rule instead of the walk: one propagation a clause,
                         * each literal read under the kept ones before it, false; usually a
                         * weaker result, also sound (on one clause either rule may keep fewer

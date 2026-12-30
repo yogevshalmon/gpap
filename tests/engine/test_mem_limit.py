@@ -11,7 +11,7 @@ import random
 import numpy as np
 import pytest
 
-from gpap.engine import _core
+from gpap.engine import AssumptionChecker, _core
 from tests.support import cuda_alloc, random_cnf
 
 
@@ -444,6 +444,165 @@ def test_under_a_limit_a_chunk_loops_short_last_chunk_keeps_the_first_chunks_row
     loop.check_sets(lits, off, chunk=100, assignments=True)
     assert loop.K == 50, "precondition: the last chunk was short"
     assert loop.mem_held_rows == one.mem_held_rows
+
+
+@pytest.mark.engine
+def test_under_a_limit_a_smaller_queued_call_keeps_a_bigger_ones_rows():
+    """A caller's vivify calls are rarely of one size, and rows given back are taken and filled
+    again. So a queued call of the only engine under a limit keeps the rows of a bigger one before
+    it, where a reset would refit them, and so does folding a unit in between. Under a limit, calls
+    of 500, 100 and 500 clauses, a row each (window 1), fill the rows once and hold one size
+    throughout, and the last two give a fresh engine's flags: the rows past the 100 are still at the
+    baseline."""
+    f = _formula()
+    nv = f.info.num_vars
+    lits, off = _flat(_sets(nv, 500, 3, seed=5))
+    few, few_off = lits[:off[100]], off[:101]
+    want = _core.Engine(f).vivify(lits, off, window=1)[0]
+    e = _core.Engine(f)
+    _core.set_mem_limit(_settled_held() + (64 << 20), 0)
+    e.vivify(lits, off, window=1)
+    held, full = e.mem_held_rows, e.reset_stats()[0]
+    keep, _ = e.vivify(few, few_off, window=1)
+    assert e.K == 100 and np.array_equal(keep, want[:few.size])
+    assert e.mem_held_rows == held, "the smaller call gave rows back"
+    keep, _ = e.vivify(lits, off, window=1)
+    assert np.array_equal(keep, want)
+    assert e.reset_stats()[0] == full, "a call filled rows that were still the baseline"
+    e.vivify(few, few_off, window=1)
+    e.assume_units([int(lits[0])])
+    assert e.mem_held_rows >= held, "folding a unit gave rows back"
+
+
+@pytest.mark.engine
+def test_under_a_limit_two_engines_leave_each_other_the_rows_they_do_not_use():
+    """Rows an idle engine keeps are room another engine under the same limit cannot use. So where
+    another holds memory on the device a smaller queued call gives a bigger one's rows back, and
+    folding a unit keeps no more than the last call used: the other engine then runs as many rows as
+    if the first had made its small call alone. The control: alone, the first engine keeps them,
+    until it folds a unit with another engine there."""
+    f = _formula()
+    nv = f.info.num_vars
+    lits, off = _flat(_sets(nv, 2000, 3, seed=5))
+    few, few_off = lits[:off[10]], off[:11]
+
+    def rows_left(big_first, fold):
+        a, b = _core.Engine(f), _core.Engine(f)
+        _core.set_mem_limit(_settled_held() + (4 << 20), 0)
+        if big_first:
+            a.vivify(lits, off, window=1)
+        a.vivify(few, few_off, window=1)
+        if fold:
+            a.assume_units([int(lits[0])])
+        b.vivify(lits, off, window=1)
+        rows = b.K
+        b.reset(100)
+        _core.set_mem_limit(None, 0)
+        return rows
+    for fold in (False, True):
+        want = rows_left(False, fold)
+        assert 100 < want < 2000, "precondition: the limit cuts the call"
+        assert rows_left(True, fold) >= 0.95 * want
+    a = _core.Engine(f)
+    _core.set_mem_limit(_settled_held() + (4 << 20), 0)
+    a.vivify(lits, off, window=1)
+    held = a.mem_held_rows
+    a.vivify(few, few_off, window=1)
+    assert a.mem_held_rows == held
+    b = _core.Engine(f)                                     # it finds the limit nearly full,
+    a.assume_units([int(lits[0])])                          # until the first folds
+    assert b.K == 1 and a.mem_held_rows < 0.05 * held
+
+
+@pytest.mark.engine
+def test_a_checker_whose_formula_changes_lets_its_old_engine_go_first():
+    """The caller of an AssumptionChecker sees no engine to trim. So under a limit that the first
+    formula's rows nearly fill, kept there by a flags-only call after a bigger one, a check on a
+    larger formula runs, with a fresh checker's answers. Fails if the new engine is built while
+    the old one holds its rows: refused, on every later check too."""
+    rng, nv = random.Random(1), 300
+    first = random_cnf(rng, nv, 900, kmin=3, kmax=3)
+    second = first + random_cnf(rng, nv, 200_000, kmin=4, kmax=4)
+    sets = _sets(nv, 6000, 3, seed=5)
+    base = _settled_held()
+    fresh = AssumptionChecker.from_clauses(nv, second)
+    want = fresh.check_assumptions(sets[:20])["conflict"]
+    fresh.engine.trim()
+    needs = _core.mem_held(0) - base
+    del fresh
+    checker = AssumptionChecker.from_clauses(nv, first)
+    checker.check_assumptions(sets[:1])
+    _core.set_mem_limit(_settled_held() + (16 << 20), 0)
+    checker.check_assumptions(sets, assignments=True)
+    checker.check_assumptions(sets[:5000])
+    left = _core.mem_limit(0) - _core.mem_held(0)
+    assert left < needs < _core.mem_limit(0) / 2, "precondition: the second fits only alone"
+    checker.formula.init_formula(nv, second)
+    assert np.array_equal(checker.check_assumptions(sets[:20])["conflict"], want)
+
+
+@pytest.mark.engine
+@pytest.mark.parametrize("units", [1, 400])
+def test_folding_units_gives_the_kept_rows_back_where_the_units_do_not_fit_beside_them(units):
+    """gpap_assume_units keeps the rows an engine holds for its next call, and no sizing counts
+    them beside the units' own buffer. So where both do not fit the rows go: after a limit was
+    lowered below them, and where many units need more than the limit leaves. Each fold runs, and
+    the root is a fresh engine's. Fails if the fold is refused, as it then was on every try."""
+    f = _formula()
+    nv = f.info.num_vars
+    lits, off = _flat(_sets(nv, 500, 3, seed=5))
+    free = np.array([v for v in range(1, nv + 1)], np.int32)[:units]
+    e = _core.Engine(f)
+    base, row = _settled_held(), _row_bytes(e) + 24
+    want = _core.Engine(f)
+    want.assume_units(free)
+    want = want.flushed_assignment()
+    for room in (100 * row + (128 << 10), None):            # lowered past the rows; just full
+        e = _core.Engine(f)
+        e.vivify(lits, off, window=1)
+        assert e.mem_held_rows > 400 * row, "precondition: the rows of 500 clauses are held"
+        _core.set_mem_limit(base + room if room else _core.mem_held(0) + 64, 0)
+        e.assume_units(free)
+        _core.set_mem_limit(None, 0)
+        assert np.array_equal(e.flushed_assignment(), want)
+        del e
+        gc.collect()
+
+
+@pytest.mark.engine
+def test_kept_rows_give_way_where_a_call_or_a_lowered_limit_needs_the_room():
+    """The rows a queued call keeps are the ones its own sizing left room for. Under a limit that
+    holds 500 rows, or a wide call's buffers beside fewer, but not both, the wide call runs with
+    fewer rows and the peak stays under the limit. And a limit lowered below what the engine
+    holds binds its next call, whose rows are all given back before one is taken: that call runs,
+    where a buffer taken while the others still held the old rows would be refused, on every call
+    from then on."""
+    f = _formula()
+    nv = f.info.num_vars
+    lits, off = _flat(_sets(nv, 500, 3, seed=5))
+    wide, wide_off = _flat(_sets(nv, 150, 300, seed=6))
+    want = _core.Engine(f).vivify(wide, wide_off, window=1)[0]
+    e = _core.Engine(f)
+    row = _row_bytes(e) + 24
+    base = _settled_held()
+    beside = _queue_call_bytes(150, 300) + 150 * 300            # the wide call's own buffers
+    room = 500 * row + beside // 2
+    _core.set_mem_limit(base + room, 0)
+    e.vivify(lits, off, window=1)
+    assert e.K == 500 and e.mem_held_rows + beside > room, "precondition: both do not fit"
+    _core.mem_reset_peak(0)
+    keep, _ = e.vivify(wide, wide_off, window=1)
+    assert _core.mem_peak(0) <= _core.mem_limit(0) and np.array_equal(keep, want)
+    _core.set_mem_limit(base + room + (1 << 20), 0)
+    few, few_off = lits[:off[10]], off[:11]
+    e.vivify(lits, off, window=1)
+    e.vivify(few, few_off, window=1)
+    assert e.K == 10 and e.mem_held_rows > 400 * row, "precondition: the big rows are held"
+    _core.set_mem_limit(base + 100 * row + (128 << 10), 0)
+    keep, _ = e.vivify(few, few_off, window=1)
+    assert e.mem_held_rows <= 101 * row
+    _core.set_mem_limit(None, 0)
+    assert np.array_equal(keep, _core.Engine(f).vivify(few, few_off, window=1)[0])
 
 
 @pytest.mark.engine

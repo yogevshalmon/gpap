@@ -42,6 +42,12 @@ libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, 
   the vivify kernels take one more buffer and one more scalar, which a host plug passes on. C++
   `VivifyOptions::mark` and `replace`, `Engine::clause_marks`; Python `BCPEngine.vivify(mark=,
   replace=)`, `clause_marks`, `clause_ids`, `next_clause_id` and `update_clauses`.
+- Under a memory limit, a queued call (a probe sweep, a flags-only check, `gpap_vivify`) keeps the
+  rows of a bigger call before it, where it gave them back and filled its own again, and
+  `gpap_assume_units` keeps them too. Only while no other engine of GPAP's own holds memory on the
+  device: trim an engine (`gpap_engine_trim`) before creating another, and reset it before a
+  `gpap_engine_apply` that follows a queued call. And a limit lowered below what an engine holds no
+  longer refuses its every later call.
 
 ### Command line
 - `gpap gate`, in a checkout: builds an old and a new version, gives both the same inputs, and

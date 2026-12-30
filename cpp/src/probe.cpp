@@ -379,9 +379,19 @@ extern "C" gpap_status gpap_assume_units(gpap_engine *e, const int32_t *lits, in
     }
     /* reset(1) + apply + recache: propagate the units on top of the current cache and make the
      * result the new baseline — the fixpoint a rebuilt formula's flush would reach. The engine's
-     * rows are kept for its next call, which no sizing of this one could have counted. */
-    GPAP_TRY(gpap::engine_reset_keeping(e, 1, e->K));
-    GPAP_TRY(gpap_engine_apply(e, row.data(), n));
+     * rows are kept for its next call, those past K too where they may stay. No sizing counted
+     * them beside the units' own buffer, so where the two do not fit together (a limit lowered
+     * since, many units) the rows go and the units are set once more. */
+    const auto set_units = [&](int32_t keep) {
+        const gpap_status st = gpap::engine_reset_keeping(e, 1, keep);
+        return st != GPAP_OK ? st : gpap_engine_apply(e, row.data(), n);
+    };
+    gpap_status st = set_units(gpap::rows_may_stay(e) ? std::numeric_limits<int32_t>::max() : e->K);
+    if (st == GPAP_ERR_MEMORY) {
+        e->refit_next = true;
+        st = set_units(1);
+    }
+    GPAP_TRY(st);
     return gpap_engine_recache_flush(e);
 }
 

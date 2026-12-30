@@ -109,3 +109,26 @@ def test_gpap_mem_reserve_sets_a_host_plugs_reserve():
     assert rows == 0 and "memory reserve of 1.0 GiB" in message, message
     (rows, _, _, message), = _sized((DEVICE, GiB, 0), reserve="25%")
     assert rows == 0 and "needs the device's total memory" in message, message
+
+
+@pytest.mark.core
+def test_a_queued_call_under_a_hosts_grant_holds_its_own_rows_alone():
+    """A host that runs several engines on a device reports a grant, and no engine sees the others:
+    so a queued call gives back the rows of a bigger one before it, which under a memory limit the
+    only engine there would keep. And after a host lowers the grant below what is held, the next
+    call runs, whose rows are all given back before one is taken, and so does one sized by what is
+    left then. Fails if a call keeps rows under a grant, or takes a buffer while the others still
+    hold the old rows: that was refused, on every later call."""
+    need_binary(HOST_MEMORY_BIN)
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GPAP_MEM_RESERVE", "GPAP_MEM_LIMIT", "GPAP_VRAM_BUDGET_MIB")}
+    run = subprocess.run([str(HOST_MEMORY_BIN), "lowered"], capture_output=True, text=True, env=env,
+                         timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+    calls = [line.split(" ", 4) for line in run.stdout.splitlines()]
+    assert [(int(n), st, why) for n, st, _, _, why in calls] == \
+        [(n, "0", "-") for n in (1000, 10, 1000, 10, 600)], run.stdout
+    held = [int(c[2]) for c in calls]
+    assert held[1] < 0.1 * held[0], "the small call kept the big one's rows"
+    assert int(calls[3][3]) < held[2], "precondition: the grant dropped below what was held"
+    assert all(h <= int(c[3]) for h, c in zip(held, calls)), run.stdout

@@ -164,6 +164,12 @@ int64_t engine_transient_room(gpap_engine *e, int64_t reuse);
  * its sizing counted, so its short last chunk does not give them back for the next call to take
  * again. gpap_engine_reset is this with keep = K. */
 gpap_status engine_reset_keeping(gpap_engine *e, int32_t K, int32_t keep);
+/* Under a memory limit, whether a queued call or gpap_assume_units may leave the engine more rows
+ * than it used: only while no other engine of GPAP's own (on its account) holds memory on the
+ * device, whose next call would find the limit full. Never under a host's grant: a host that runs
+ * several engines on a device reports one, and nothing tells an engine of the others. False
+ * without a limit too, where nothing is given back in the first place. */
+bool rows_may_stay(const gpap_engine *e);
 /* gpap_engine_update_clauses for clauses that each stand for the one they replace: remove the `n`
  * clauses `ids` and add `n`, clause i in place of ids[i], whose mark it takes. For gpap_vivify's
  * `replace`, which has checked the ids; `what` names it in an error. n == 0 does nothing. */
