@@ -38,6 +38,11 @@ libgpap 0.6.0 moves the soname to 3: rebuild C and C++ callers, and host plugs, 
   `VivifyOptions::mark` and `replace`, `Engine::clause_marks`; Python `BCPEngine.vivify(mark=,
   replace=)`, `clause_marks`, `clause_ids`, `next_clause_id` and `update_clauses`.
 
+### Command line
+- `gpap gate`, in a checkout: builds an old and a new version, gives both the same inputs, and
+  compares every answer of the library, on real formulas fetched by hash and on random ones, which
+  are also held to a pure-Python propagator (issue 135).
+
 ## 0.5.0 — 2026-12-14
 
 libgpap 0.5.0 moves the soname to 2: rebuild C and C++ callers against it. gpap no longer

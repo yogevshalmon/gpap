@@ -259,6 +259,7 @@ The experiments live outside the library:
   preprint is [arXiv:2610.28805](https://arxiv.org/abs/2610.28805).
 - `gpap bench`: benchmark a glob of instances, optionally against CMSGen
   (`scripts/build_cmsgen.sh`).
+- `gpap gate`: in a checkout, does a change keep every answer?
 
 ## Citation and licence
 

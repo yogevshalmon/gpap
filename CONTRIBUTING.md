@@ -44,6 +44,7 @@ gpap/                    the Python package
   sampling/              the sampler: pipeline, portfolios, preprocessing, output writers
   circuits/              .bench / AIGER parsing, simulation, unrolling, encoders
   mining.py              entailed-clause mining, built on LiteralProbe
+  gate/                  `gpap gate`: two versions, one set of inputs, every answer compared
   verdict.py             the soundness-verdict readers, importable without numpy
   cli.py, benchmark.py   the `gpap` command and the `gpap bench` suite driver
 examples/                runnable Python examples (C++ examples are in cpp/examples/)
@@ -184,9 +185,8 @@ The engine:
 Sampling and measurement:
 - The batch is not part of the seed. Before comparing counts or rates across runs or machines,
   pin the batch and a single configuration (`--portfolio b8|b1|s1`).
-- The no-change gate for a refactor: a fixed batch, one configuration and one seed (the CLI
-  default is 5) must give bit-identical model counts ([BENCHMARKING.md](docs/BENCHMARKING.md) §3).
-  Rates alone are noisy.
+- A change that should move no answer passes `gpap gate` ([BENCHMARKING.md](docs/BENCHMARKING.md)
+  §3); rates alone are noisy.
 - Optional self-checks bill their time to `phases_diag`, never to `phases`, so no rate depends on
   them.
 - The `soft` configuration stays opt-in (`--allow-soft`): it fails the uniformity test. Claims
@@ -211,6 +211,7 @@ The evaluation:
 - `pytest -m "not gpu and not slow"` passes, and `pytest` on a machine with a GPU. Run
   `pytest tests/experiments` if you touched `eval/`, and `GPAP_BACKEND=opencl pytest` if you
   touched a kernel, the GPU socket or a plug.
+- `gpap gate` (`--set wide` for the engine and kernels) says "same answers", or the PR says why not.
 - `ruff check .` is clean.
 - A performance claim comes with a measurement in `docs/findings/`;
   [BENCHMARKING.md](docs/BENCHMARKING.md) says how to take one.

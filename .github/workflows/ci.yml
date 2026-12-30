@@ -108,3 +108,7 @@ jobs:
         env:
           GPAP_BACKEND: opencl
         run: pytest -m "(engine or opencl or core) and not slow" -q -rs
+      - name: The gate on random formulas, this version alone
+        # Each answer held to the pure-Python propagator. Comparing two versions, and the settings,
+        # take a GPU to be worth their time.
+        run: gpap gate --no-base --head . --set none --random 24 --no-settings --backend opencl
