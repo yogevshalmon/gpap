@@ -172,6 +172,17 @@ def test_an_answer_that_lost_its_items_is_wrong(formula, call):
         assert (call, name) != ("mine", "clauses") or "must hold" in found[0]
 
 
+def test_nothing_to_vivify_is_no_refusal():
+    """The library answers a call of no clauses on a refuted formula too: there is nothing it could
+    refuse. With a clause to vivify it must."""
+    a = {"viv_lits": np.zeros(0, np.int32), "viv_off": np.zeros(1, np.int64), "check_off": [0],
+         "rows_n": 0, "apply_dec": []}
+    o, none = Oracle(1, [[-1], [1]]), {"keep": np.zeros(0, dtype=bool)}
+    assert o.check("vivify", a, none) == []
+    one = {**a, "viv_lits": np.array([1]), "viv_off": np.array([0, 1])}
+    assert "refuse" in o.check("vivify", one, {"keep": np.array([True])})[0]
+
+
 def test_the_oracle_reads_what_a_used_engine_answers(formula, monkeypatch):
     """A plain launch's own rows can be right and the sets checked after it wrong: rows still
     called clean show nowhere else."""
