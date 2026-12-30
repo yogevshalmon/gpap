@@ -16,7 +16,7 @@ again before relying on it, or before calling the direction closed.
 
 | topic | file |
 |---|---|
-| what `gpap gate` catches: thirteen planted mistakes, and which call or setting saw each (2026-12-29) | [GATE_FINDINGS.md](GATE_FINDINGS.md) |
+| what `gpap gate` catches: 23 planted mistakes, and which call or setting saw each (2026-12-29, 2026-12-30) | [GATE_FINDINGS.md](GATE_FINDINGS.md) |
 | the packed word's layout: a split passed at launch, and an int64 word (2026-12-14, 2026-12-18) | [PACKED_WORD_FINDINGS.md](PACKED_WORD_FINDINGS.md) |
 | vivification on the GPU: where its time goes, which rule and formula to choose, its speed against one core and CaDiCaL, on OpenCL (2026-12-08); short clauses in rounds (2026-12-23), dropping the unused ones and what a change of the clauses costs (2026-12-24) | [VIVIFY_FINDINGS.md](VIVIFY_FINDINGS.md) |
 | the width-1 failed-literal fixpoint in the core: folds, the chase, marks and kept states (2026-11-27) | [FIXPOINT_FINDINGS.md](FIXPOINT_FINDINGS.md) |
