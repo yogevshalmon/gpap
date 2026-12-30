@@ -57,13 +57,13 @@ include = ["gpap*"]
 
 # libgpap, when `scripts/build_core.sh --install` copies it into the package.
 [tool.setuptools.package-data]
-gpap = ["lib/libgpap.so*"]
+gpap = ["lib/libgpap.so*", "gate/formulas.tsv"]
 
 [tool.pytest.ini_options]
 # The default run: the engine, the applications on it, and the repo itself. The paper's
 # experiment layer is tested apart: `pytest tests/experiments`.
 testpaths = ["tests/engine", "tests/sampling", "tests/mining", "tests/circuits", "tests/cli",
-             "tests/repo"]
+             "tests/gate", "tests/repo"]
 pythonpath = ["."]   # `eval` and `tests` import from the repo root in any import mode
 markers = [
     "gpu: requires CUDA + a built libgpap (skipped without either)",

@@ -70,6 +70,12 @@ def benchmarks_dir() -> Path:
     return gpap_home() / "benchmarks"
 
 
+def gate_dir() -> Path:
+    """What `gpap gate` builds and writes: copies of the trees it compares, their libraries and
+    each run's report. The formulas it fetches are a benchmark set, in `benchmarks_dir()`."""
+    return gpap_home() / "gate"
+
+
 def tool(name: str) -> Path:
     """Path a GPAP-built tool would have, whether or not it exists yet."""
     return bin_dir() / name

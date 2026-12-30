@@ -18,7 +18,8 @@ def test_gpap_home_is_repo_local_and_the_env_var_wins(tmp_path, monkeypatch):
     monkeypatch.setenv("GPAP_HOME", str(tmp_path / "elsewhere"))
     assert paths.gpap_home() == tmp_path / "elsewhere"
     for accessor, leaf in ((paths.bin_dir, "bin"), (paths.src_dir, "src"),
-                           (paths.benchmarks_dir, "benchmarks"), (paths.tmp_dir, "tmp")):
+                           (paths.benchmarks_dir, "benchmarks"), (paths.tmp_dir, "tmp"),
+                           (paths.gate_dir, "gate")):
         assert accessor() == tmp_path / "elsewhere" / leaf, f"{leaf} did not follow the root"
 
 
