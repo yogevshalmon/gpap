@@ -6,12 +6,12 @@ stops testing rather than failing):
   * no skip mark sits on a helper, where pytest ignores it;
   * the conftest path anchors exist;
   * every repo-root constant resolves to the repo root;
-  * only the two paths modules name a managed directory;
+  * only the paths module names a managed directory;
   * every internal import resolves;
   * every shell ask for a path is guarded against an empty answer;
   * the no-git file walk sees what git sees;
-  * the default pytest run covers every test directory except tests/experiments;
-  * nothing but the compared samplers' check imports torch.
+  * the default pytest run covers every test directory;
+  * nothing imports torch.
 
 A test whose assertions hold for the wrong reason is not caught here. Host-only: this reads
 sources and runs nothing.
@@ -31,7 +31,7 @@ REPO = pathlib.Path(REPO_ROOT)
 TESTS = REPO / "tests"
 #: Directories a test may reach into. `tests/conftest.py` exports REPO_ROOT / BENCH_DIR /
 #: SEQ_DIR / COMB_DIR; a bare relative string used as a whole path is the bug.
-CHECKOUT_DIRS = ("benchmarks/", "eval/", "scripts/", "cpp/", "gpap/", "build/", "docs/")
+CHECKOUT_DIRS = ("benchmarks/", "scripts/", "cpp/", "gpap/", "build/", "docs/")
 
 
 def _unanchored_path_strings(path):
@@ -226,11 +226,10 @@ def test_every_repo_root_constant_is_the_repo_root():
 
 
 #: Managed directories and the one module allowed to name each. `gpap/paths.py` owns the
-#: disposable-machinery root; `eval/paths.py` the experiments root, the results record and a
-#: rented machine's layout. Their docstrings give the reasons.
-_MANAGED = {".gpap": "gpap/paths.py", ".experiments": "eval/paths.py",
-            "gpap-results": "eval/paths.py", "/content": "eval/paths.py",
-            "/tmp": "gpap/paths.py"}
+#: disposable-machinery root and scratch; nothing may name where a user keeps results, or a
+#: rented machine's layout (None).
+_MANAGED = {".gpap": "gpap/paths.py", "/tmp": "gpap/paths.py",
+            ".experiments": None, "gpap-results": None, "/content": None}
 #: Shell has no owner module: scripts ask (`python3 -m gpap.paths home`), so a script that
 #: re-derives one of these is drift.
 _SHELL_DERIVATIONS = ("${GPAP_HOME:-", "${GPAP_RESULTS:-", "${GPAP_EXPERIMENTS:-")
@@ -256,12 +255,10 @@ def _is_managed_path(value: str) -> bool:
     return False
 
 
-def test_only_the_paths_modules_name_a_managed_directory():
-    """Only the two paths modules (and their tests) spell a managed directory; everything else
-    asks them, so no copy of the rule can drift. Scans tracked `.py` and `.sh`, not workflow
-    YAML: CI's `/tmp` libcuda stub lives on an ephemeral runner and is none of these roots."""
-    exempt = set(_MANAGED.values()) | {"tests/repo/test_suite_hygiene.py",
-                                       "tests/experiments/test_eval_paths.py"}
+def test_only_the_paths_module_names_a_managed_directory():
+    """Only `gpap/paths.py` (and this test) spells a managed directory; everything else asks it, so
+    no copy of the rule can drift. Scans tracked `.py` and `.sh`, not workflow YAML."""
+    exempt = set(_MANAGED.values()) | {"tests/repo/test_suite_hygiene.py"}
     bad = []
     for rel in _tracked(".py"):
         if rel in exempt:
@@ -299,14 +296,14 @@ def test_only_the_paths_modules_name_a_managed_directory():
 
 
 def test_every_internal_import_resolves():
-    """Every internal import (gpap, eval, tests) names a module that exists. A stale one inside
+    """Every internal import (gpap, tests) names a module that exists. A stale one inside
     an `except` that prints a skip fails silently. Resolution only: importing would need a GPU and
     a built library."""
     import importlib.util
     broken = []
     for rel in _tracked(".py", ".ipynb"):
         text = (REPO / rel).read_text(errors="ignore")
-        for m in re.finditer(r"(?:^|\\n)\s*(?:from|import)\s+((?:gpap|eval|tests)[a-zA-Z0-9_.]*)",
+        for m in re.finditer(r"(?:^|\\n)\s*(?:from|import)\s+((?:gpap|tests)[a-zA-Z0-9_.]*)",
                              text, re.M):
             mod = m.group(1).rstrip(".")
             try:
@@ -318,18 +315,12 @@ def test_every_internal_import_resolves():
                         + "\n  ".join(sorted(set(broken))))
 
 
-#: The one place torch may be imported: rivals_setup.sh's `check` reports the compared samplers'
-#: torch, their dependency, which gpap does not have (GitHub issue 107).
-TORCH_ALLOWED = {"eval/rivals/rivals_setup.sh"}
-
-
-def test_nothing_but_the_rivals_check_imports_torch():
-    """gpap, its tests, eval/, the examples and the scripts never import torch, in a Python file
-    or in Python a shell script runs (GitHub issue 107): the Python face speaks numpy, and the
-    compared samplers that use torch run in their own processes. Python files are parsed, so a
-    string naming a rival's `src/pytorch/run.py` is not an import; in a shell script the import
-    may sit anywhere on a line (`$PY -c "import torch; ..."`), and the matcher is checked to fire
-    on each form."""
+def test_nothing_imports_torch():
+    """gpap, its tests, the examples and the scripts never import torch, in a Python file or in
+    Python a shell script runs (GitHub issue 107): the Python face speaks numpy. Python files are
+    parsed, so a string that names torch is not an import; in a shell script the import may sit
+    anywhere on a line (`$PY -c "import torch; ..."`), and the matcher is checked to fire on each
+    form."""
     found = []
     for rel in _tracked(".py"):
         for node in ast.walk(ast.parse((REPO / rel).read_text())):
@@ -342,17 +333,16 @@ def test_nothing_but_the_rivals_check_imports_torch():
         assert imports_torch.search(line), f"the matcher misses {line!r}"
     assert not imports_torch.search('cmd=(python ../src/pytorch/run.py)')
     for rel in _tracked(".sh"):
-        if rel not in TORCH_ALLOWED:
-            found += [f"{rel}:{i}" for i, line in enumerate((REPO / rel).read_text().splitlines(), 1)
-                      if imports_torch.search(line)]
+        found += [f"{rel}:{i}" for i, line in enumerate((REPO / rel).read_text().splitlines(), 1)
+                  if imports_torch.search(line)]
     assert not found, "torch is imported here:\n  " + "\n  ".join(found)
 
 
 def test_every_shell_ask_for_a_path_is_guarded():
-    """A shell script that asks a paths module for a directory refuses to continue without one.
-    The drivers run `set -uo pipefail` without `-e` (a campaign must survive a failing stage), so
-    a failed substitution leaves the variable empty and a later `rm -rf "$OUT/..."` would hit the
-    filesystem root. Scripts under `set -euo` abort at the assignment and are exempt."""
+    """A shell script that asks the paths module for a directory refuses to continue without one:
+    without `-e` a failed substitution leaves the variable empty, and a later `rm -rf "$OUT/..."`
+    would hit the filesystem root. Scripts under `set -euo` abort at the assignment and are
+    exempt."""
     missing = []
     for rel in _tracked(".sh"):
         text = (REPO / rel).read_text(errors="ignore")
@@ -360,7 +350,7 @@ def test_every_shell_ask_for_a_path_is_guarded():
             continue
         lines = text.splitlines()
         for i, line in enumerate(lines):
-            if not re.search(r"-m (?:gpap|eval)\.paths \w+", line):
+            if not re.search(r"-m gpap\.paths \w+", line):
                 continue
             var = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=", line)
             if not var:
@@ -385,12 +375,12 @@ def test_the_no_git_fallback_sees_what_git_sees():
     assert _walk(*suffixes) == by_git
 
 
-def test_the_default_run_covers_every_test_directory_but_eval():
-    """`testpaths` lists directories one by one, so every directory holding tests is listed,
-    except tests/experiments; a new unlisted one would never run."""
+def test_the_default_run_covers_every_test_directory():
+    """`testpaths` lists directories one by one, so every directory holding tests is listed; a new
+    unlisted one would never run."""
     block = re.search(r"^testpaths\s*=\s*\[(.*?)\]", (REPO / "pyproject.toml").read_text(),
                       re.M | re.S).group(1)
     listed = set(re.findall(r'"([^"]+)"', block))
     holding = {p.parent.relative_to(REPO).as_posix() for p in TESTS.rglob("test_*.py")}
-    assert holding - listed == {"tests/experiments"}, f"not in the default run: {holding - listed}"
+    assert holding <= listed, f"not in the default run: {holding - listed}"
     assert listed <= holding, f"testpaths names a directory with no tests: {listed - holding}"

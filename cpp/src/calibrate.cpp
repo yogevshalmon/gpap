@@ -39,9 +39,8 @@ constexpr int32_t kTrailSlack = 32;
  * grants. Capping the budget to the recorded card's makes both sides identical on any card at
  * least that large. It is a CEILING, never a floor: a smaller card still reports less.
  *
- * ONE CAP COVERS BOTH SIDES because this function is the only budget either side has: the rival
- * harnesses size their batch through eval/rivals/rival_common.rival_vram_budget, which calls
- * straight into here. Set the cap once and the comparison is capped, not half of it. */
+ * ONE CAP COVERS BOTH SIDES where the other side sizes its batch by gpap_mem_available, as the
+ * paper's harnesses do. Set the cap once and the comparison is capped, not half of it. */
 /* The grammar is deliberately narrow and is mirrored exactly by gpap.engine.calibrate: optional
  * surrounding blanks, an optional '+', then digits and nothing else. strtoll's own rule — take
  * the longest numeric PREFIX — is what a shared parser must not have here: "1e3" would cap the

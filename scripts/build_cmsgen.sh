@@ -34,7 +34,7 @@ BIN_DIR="$PREFIX/bin"
 
 # An already-built binary is reused, except when it predates a flag the harness depends on. The
 # binary is cached across VMs, so a stale one would silently reintroduce floored sample counts
-# (docs/findings/RIVAL_FAIRNESS_FINDINGS.md §7). Rebuild rather than reuse.
+# (docs/BENCHMARKING.md §4b). Rebuild rather than reuse.
 if [ -x "$BIN" ] && [ "${GPAP_CMSGEN_FORCE:-0}" != "1" ]; then
     if [ "$STOCK" != "1" ] && ! "$BIN" --help 2>&1 | grep -q -- --maxtime; then
         echo "cmsgen at $BIN predates --maxtime (its counts would be floored) — rebuilding"

@@ -209,7 +209,7 @@ def test_cmsgen_run_timeout_keeps_partial_progress(fake_cmsgen, tmp_path, monkey
 
 def test_maxtime_makes_the_count_exact_instead_of_a_cadence_multiple(fake_cmsgen, tmp_path):
     """With --maxtime CMSGen stops itself, so its final count is exact and lands wherever the
-    budget lands, not on a --statsevery multiple (RIVAL_FAIRNESS_FINDINGS.md §7)."""
+    budget lands, not on a --statsevery multiple (docs/BENCHMARKING.md §4b)."""
     cnf = tmp_path / "f.cnf"
     cnf.write_text("p cnf 3 1\n1 2 3 0\n")
     r = cmsgen_run(str(cnf), fake_cmsgen, 10_000_000, str(tmp_path), write=False, timeout=0.3)
@@ -222,7 +222,7 @@ def test_maxtime_makes_the_count_exact_instead_of_a_cadence_multiple(fake_cmsgen
 def test_maxtime_capability_is_probed_separately_from_nowrite(fake_cmsgen,
                                                               fake_cmsgen_no_maxtime, tmp_path):
     """An older binary with --nowrite but no --maxtime still runs, and its counts are marked
-    not exact so verify_artifact can refuse them as zeros."""
+    not exact, so a reader can refuse them as zeros."""
     from gpap.benchmark import cmsgen_supports_maxtime
     assert cmsgen_supports_nowrite(fake_cmsgen_no_maxtime) is True
     assert cmsgen_supports_maxtime(fake_cmsgen_no_maxtime) is False
@@ -278,8 +278,7 @@ def test_top_level_help_renders():
 
 
 # ---------------------------------------------------------------- quality pass metrics
-# Distinct-projection counting and 2-wise coverage. Neither is a uniformity test; that lives in
-# eval/uniformity/.
+# Distinct-projection counting and 2-wise coverage. Neither is a uniformity test.
 
 def test_two_wise_vectorized_matches_bruteforce():
     import itertools

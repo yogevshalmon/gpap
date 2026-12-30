@@ -1111,7 +1111,7 @@ def main(argv=None):
                    help="re-check on the GPU that EVERY emitted model satisfies EVERY clause. "
                         "Off by default, as everywhere else: it is a self-test, not part of "
                         "measuring throughput. Its wall is excluded from every rate, but it "
-                        "grows with the formula (eval/run_full_eval.sh turns it on)")
+                        "grows with the formula")
     _add_mem_limit(b)
     b.add_argument("--k-cap", type=_k_cap_arg, default="auto",
                    help="ceiling on the per-chunk batch K. 'auto' (default) is the library's "
