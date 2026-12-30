@@ -5,8 +5,8 @@ formula, what the engine's contract says the answer is. It looks at every random
 a run, and at the items where two sides differ. `check` says what is wrong; [] means that nothing it
 looked at was, which for the calls with many items is a sample of them. How many items an answer
 should have it takes from the inputs, never from the answer. An answer it cannot read is wrong, and
-never an exception: the run has more to report. `live` needs no propagator (`live_disagrees`), so
-that call is checked on every formula there is.
+never an exception: the run has more to report. `update` holds its engine to a fresh one and
+needs no propagator for it (`own_word`), so what it says is read on every formula there is.
 """
 from __future__ import annotations
 
@@ -33,12 +33,21 @@ def _ext(index: int) -> int:
     return (index // 2 + 1) * (1 - 2 * (index % 2))
 
 
-def live_disagrees(arrays) -> "list[str]":
-    """What `live` found by itself: the steps after which its engine and a fresh one on the same
-    clauses answered differently."""
-    fresh = np.asarray(arrays["fresh"], dtype=bool)
-    return [f"after step {i + 1} the live engine and a fresh one on its clauses disagree"
-            for i in np.flatnonzero(~fresh).tolist()]
+#: What a call says of itself (worker.py), and what it means where that is a no.
+OWN_WORD = {
+    "update": {"fresh": "the live engine and a fresh one on its clauses disagree"}}
+
+
+def own_word(call: str, arrays) -> "list[str]":
+    """What a call found wrong by itself, on the engine it had. Saying nothing is wrong too: on a
+    formula too large for the reference nobody else would say so."""
+    out = []
+    for name, wrong in OWN_WORD.get(call, {}).items():
+        said = np.atleast_1d(np.asarray(arrays.get(name, ()), dtype=bool))
+        out += [] if said.size else [f"{name}: not in the answer"]
+        out += [f"after step {i + 1} {wrong}" if said.size > 1 else wrong
+                for i in np.flatnonzero(~said).tolist()]
+    return out
 
 
 class Oracle:
@@ -54,7 +63,8 @@ class Oracle:
         self._checks = {"check": self._sets, "rows": self._sets, "apply": self._launch,
                         "probe1": self._singles, "probe2": self._pairs, "probe3": self._triples,
                         "fixpoint": self._fixpoint, "vivify": self._walk,
-                        "vivify_prefix": self._prefix, "mine": self._mined, "live": self._live,
+                        "vivify_prefix": self._prefix, "mine": self._mined,
+                        "update": self._update,
                         "sample": self._models, "sample_simplified": self._models}
 
     def can_check(self, call: str) -> bool:
@@ -87,7 +97,7 @@ class Oracle:
                 "apply": {**dict.fromkeys(("implied", "assignment", "counts"), launch),
                           "after": sets},
                 "vivify": {"keep": lits}, "vivify_prefix": {"keep": lits},
-                "live": {"fresh": 3, "implied": 3},
+                "update": {"fresh": 3, "implied": 3},
                 "fixpoint": {"root": None, "unsat": None, "exhausted": None},
                 "mine": {"clauses": None, "exhausted": 3},
                 **dict.fromkeys(("probe1", "probe2", "probe3"),
@@ -275,8 +285,8 @@ class Oracle:
     def _prefix(self, *a):
         return self._shortened(ref_prefix, *a)
 
-    def _live(self, inputs, arrays, also):
-        return live_disagrees(arrays)
+    def _update(self, inputs, arrays, also):
+        return own_word("update", arrays)
 
     # -------------------------------------------------------------- the sampler
 

@@ -346,8 +346,8 @@ def test_a_call_compared_on_no_case_is_no_pass(gated, monkeypatch):
 def test_a_call_the_old_version_does_not_have_is_named(gated):
     """A change that adds a call to the gate has nothing to compare it with. That is said, and does
     not keep the change from passing."""
-    r = gated({"behave": "if call == 'live': status = 'unknown'"}, {})
-    assert r.exit_code == 0 and "SAME ANSWERS" in r.line and "(new here: live)" in r.line
+    r = gated({"behave": "if call == 'update': status = 'unknown'"}, {})
+    assert r.exit_code == 0 and "SAME ANSWERS" in r.line and "(new here: update)" in r.line
 
 
 def test_a_set_without_its_files_does_not_start(gated, monkeypatch):
@@ -413,11 +413,11 @@ def test_a_lost_kernel_is_not_the_devices(gated, monkeypatch):
     old one answers it on that device, so the kernel was lost, not missing."""
     monkeypatch.setattr(gate_run, "SETTINGS", {"opencl": {"GPAP_BACKEND": "opencl"}})
     lost = {"behave": """
-        if os.environ['GPAP_BACKEND'] == 'opencl' and call == 'live':
+        if os.environ['GPAP_BACKEND'] == 'opencl' and call == 'update':
             status, code, notes = 'refused', 5, {'scalar_only': True}
     """}
     r = gated({}, lost, settings=True)
-    assert r.exit_code == 1 and "DIFFERENT: live" in r.line
+    assert r.exit_code == 1 and "DIFFERENT: update" in r.line
     r = gated(lost, lost, settings=True)
     assert r.exit_code == 0 and "opencl: 2 calls not taken" in r.line
 
@@ -538,15 +538,20 @@ def test_a_setting_that_changed_nothing_did_not_run(gated, monkeypatch):
     assert r.exit_code == 1 and "no effect" in r.text and "settings 0/1" in r.line
 
 
-def test_the_live_engines_own_check_is_read_on_every_formula(gated):
-    """`live` holds its engine to a fresh one and answers whether they agree. Both sides say that
-    they do not, on a real formula: the same answer twice, and wrong."""
-    no = {"behave": "if call == 'live': more = {'fresh': np.array([True, False, False])}"}
-    yes = {"behave": "if call == 'live': more = {'fresh': np.array([True, True, True])}"}
-    for old in (no, None):
-        r = gated(old, no, only="repo:10.sk_1_46", oracle=True)
+def test_what_a_call_says_of_itself_is_read_on_every_formula(gated):
+    """`update` holds its engine to a fresh one and answers whether they agree. Both sides say that they do not, on a real formula: the same
+    answer twice, and wrong."""
+    def says(*fresh):
+        return {"behave": f"if call == 'update': more = {{'fresh': np.array({list(fresh)})}}"}
+
+    def go(old, new):
+        return gated(old, new, only="repo:10.sk_1_46", oracle=True)
+
+    bad = says(True, False, False)
+    for old in (bad, None):
+        r = go(old, bad)
         assert r.exit_code == 1 and "WRONG: 1 case" in r.line and "step 2" in r.text
-    assert gated(yes, yes, only="repo:10.sk_1_46", oracle=True).exit_code == 0
+    assert go(says(True, True, True), says(True, True, True)).exit_code == 0
 
 
 def test_the_line_says_what_was_asked_for(gated, monkeypatch):
@@ -587,9 +592,9 @@ def test_a_refusal_is_a_rules_only_where_gpap_h_has_the_rule(gated):
 def test_a_call_that_went_is_named(gated):
     """A new call gives an answer a new form, and the old name goes: both are in the line, and
     neither keeps the change from passing."""
-    r = gated({"behave": "if call == 'live': status = 'unknown'", "calls": ["check", "live_1"]},
-              {"calls": ["check", "live"]})
-    assert r.exit_code == 0 and "(new here: live)  (gone here: live_1)" in r.line
+    r = gated({"behave": "if call == 'update': status = 'unknown'", "calls": ["check", "live"]},
+              {"calls": ["check", "update"]})
+    assert r.exit_code == 0 and "(new here: update)  (gone here: live)" in r.line
 
 
 def test_the_default_old_side_is_the_new_sides_own(gated, monkeypatch):
@@ -781,9 +786,9 @@ def test_what_is_not_made_is_said_with_its_reason(gated, monkeypatch):
     monkeypatch.setattr(gate_run, "SETTINGS", {k: gate_run.SETTINGS[k] for k in (
         "64-bit", "no-queue", "no-restore")})
     r = gated({}, {"behave": "notes = {'shift': 32}"}, settings=True)
-    assert "not made on 2 cases: mine, live: over 100 clauses" in r.text
-    assert "not made under no-queue, no-restore: vivify, vivify_prefix: refused there" in r.text
-    assert "mine (over 100 clauses), live (over 100 clauses)" in r.line
+    assert "not made on 2 cases: mine: over 100 clauses" in r.text
+    assert "not made under no-queue, no-restore: vivify, vivify_prefix, update: refused there" in r.text
+    assert "mine (over 100 clauses)" in r.line
     monkeypatch.setattr(gate_run, "SETTING_CLAUSES", 100)
     r = gated({}, {}, settings=True)
     assert "2 cases over 100 clauses ran under the default setting alone" in r.text

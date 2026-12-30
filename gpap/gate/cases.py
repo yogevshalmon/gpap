@@ -19,7 +19,7 @@ import numpy as np
 
 #: Every call the gate makes, in the order a worker makes them (gpap/gate/worker.py says how).
 CALLS = ("check", "rows", "apply", "probe1", "probe2", "probe3", "fixpoint", "vivify",
-         "vivify_prefix", "mine", "live", "sample", "sample_simplified", "encode")
+         "vivify_prefix", "mine", "update", "sample", "sample_simplified", "encode")
 
 SETS = 20_000                   # more than the queue has rows, or the call runs in chunks instead
 SET_WIDTH = 8
@@ -30,6 +30,7 @@ VIVIFY = 4096
 VIVIFY_LEN = 256                # a clause's vivification takes time quadratic in its length, so
 VIVIFY_WORK = 2_000_000         # the clauses of a call also stay under a sum of squared lengths
 ADD = 900                       # clauses added to the live engine, in three steps
+DROP = 30_000                   # clauses it was created with that go in them, a quarter at most
 LIVE_PROBES = 2048
 LIST_CLAUSES = 200_000          # above it, no call that holds the formula as Python lists
 PROBE_WORK = 50_000_000_000_000 # above it too, a search over every literal stops after this many
@@ -141,10 +142,17 @@ def _sets(rng, used, n):
     return rows
 
 
+def most_literals(nv: int) -> int:
+    """How many literals of a clause an int32 packed word counts in a formula of `nv` variables: the
+    bits that the value 2 * nv leaves (gpap_packed_shift). An engine on that word refuses a longer
+    clause for good, whatever the formula's own longest is."""
+    return (1 << (32 - (2 * nv).bit_length())) - 1
+
+
 def _implied(rng, nv, lits, off, n):
     """Up to `n` clauses the formula implies, each with something to lose: a clause of it, longer
     ones first choice, with two literals over other variables put in, shuffled. A superset of an
-    implied clause is implied."""
+    implied clause is implied. None is made longer than every engine on the formula takes."""
     lens = np.diff(off)
     fit = np.flatnonzero((lens >= 3) & (lens <= VIVIFY_LEN))
     if not fit.size:
@@ -158,7 +166,7 @@ def _implied(rng, nv, lits, off, n):
         if len(seen) < len(c):
             continue                                # always true: nothing it implies is a test
         for v in rng.integers(1, nv + 1, size=2).tolist():
-            if v not in seen:
+            if v not in seen and len(c) < most_literals(nv):
                 seen.add(v)
                 c.append(v if rng.random() < 0.5 else -v)
         out.append([c[j] for j in rng.permutation(len(c)).tolist()])
@@ -195,12 +203,15 @@ def write_case(case_id: str, cnf, out_dir, seed: int, *, answer: str = "unknown"
     a["add_lits"], a["add_off"] = flatten(added)
     a["add_step"] = np.linspace(0, len(added), 4).astype(np.int64)
     a["live_probes"] = _signed(rng, rng.choice(used, size=(LIVE_PROBES, 1)))
+    own = int((np.diff(off) > 0).sum())             # an empty clause has no id (gpap.h)
+    a["drop"] = rng.choice(own, size=min(DROP, own // 4), replace=False).astype(np.int64)
+    a["drop_step"] = np.linspace(0, len(a["drop"]), 4).astype(np.int64)
     a["batch"] = np.int64(2048 if m <= 100_000 else 256)
     a["max_probes"] = np.int64(PROBE_WORK // m if m > LIST_CLAUSES else 0)      # 0: no bound
 
     why = {}
     if m > LIST_CLAUSES:
-        why |= dict.fromkeys(("mine", "live", "sample_simplified"),
+        why |= dict.fromkeys(("mine", "sample_simplified"),
                              f"over {LIST_CLAUSES:,} clauses")
     if m > SAMPLE_CLAUSES:
         why |= {"sample": f"over {SAMPLE_CLAUSES:,} clauses"}

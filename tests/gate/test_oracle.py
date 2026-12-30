@@ -11,7 +11,7 @@ from gpap.gate import oracle as gate_oracle
 from gpap.gate import run as gate_run
 from gpap.gate.cases import split, write_case
 from gpap.gate.generate import random_formula
-from gpap.gate.oracle import Oracle, save_case
+from gpap.gate.oracle import Oracle, own_word, save_case
 from gpap.gate.reference import lit_idx, ref_bcp, ref_prefix, ref_walk
 from gpap.gate.run import Options, choose, write
 from gpap.gate.worker import _hash_rows
@@ -140,7 +140,7 @@ def spoil(call, right, nv):
 
 
 @pytest.mark.parametrize("call", ["check", "rows", "probe1", "vivify", "vivify_prefix", "fixpoint",
-                                  "mine", "sample", "live"])
+                                  "mine", "sample", "update"])
 def test_the_oracle_passes_the_right_answer_and_names_a_wrong_item(formula, call, monkeypatch):
     """Both directions for each call: an oracle that never complains, or always does, checks
     nothing."""
@@ -155,7 +155,7 @@ def test_the_oracle_passes_the_right_answer_and_names_a_wrong_item(formula, call
 
 
 @pytest.mark.parametrize("call", ["check", "rows", "apply", "probe1", "vivify", "vivify_prefix",
-                                  "fixpoint", "mine", "sample", "live"])
+                                  "fixpoint", "mine", "sample", "update"])
 def test_an_answer_that_lost_its_items_is_wrong(formula, call):
     """An engine that answered nothing has nothing wrong in what it answered: the oracle knows how
     many answers there should be, and that this formula has units to mine."""
@@ -170,6 +170,12 @@ def test_an_answer_that_lost_its_items_is_wrong(formula, call):
         found = o.check(call, a, {**right, name: np.asarray(right[name])[:0]})
         assert found, f"{name} is empty and nothing is wrong"
         assert (call, name) != ("mine", "clauses") or "must hold" in found[0]
+
+
+def test_a_call_that_says_nothing_of_itself_is_wrong():
+    """On a formula too large for the reference this is all that is read of it."""
+    assert own_word("update", {"fresh": np.array([True] * 3)}) == [] == own_word("check", {})
+    assert own_word("update", {}) and own_word("update", {"fresh": np.array([], dtype=bool)})
 
 
 def test_nothing_to_vivify_is_no_refusal():
