@@ -192,9 +192,10 @@ which still holds them.
 ## Sampler, mining and uniformity
 
 - **Clauses that fit the window, and rows kept under a memory limit (2026-12-30):** a vivify call on
-  clauses of at most 8 literals runs 1.1 times as fast when they skip the shared step, and calls
-  of 4,000 and 500 clauses in turn under 4 GB run 4.6 times as fast (1.1 to 18) when the small one
-  keeps the big one's rows; a laptop's RTX 4080. [VIVIFY](VIVIFY_FINDINGS.md), §13
+  clauses of at most 8 literals runs 1.1 to 1.2 times as fast when they skip the shared step, and
+  calls of 4,000 and 500 clauses in turn under 4 GB run 1.6 times as fast on an A100 (4.6 on a
+  laptop under WSL2) when the small one keeps the big one's rows. Mixed clauses gain nothing on the
+  A100. [VIVIFY](VIVIFY_FINDINGS.md), §13
 
 - **Changing a live engine's clauses on the device (2026-12-24):** 4,000 clauses added earlier out
   and 4,000 in take an A100 2 to 30 ms on formulas of 32,000 to 19 million clauses, where
