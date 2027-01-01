@@ -13,7 +13,7 @@
 > 2026-12-23, an Athena A100, one core of its AMD EPYC 7742 and one of an Intel Gold 6230, at main
 > `993082b`, §11 on 2026-12-24, an Athena A100 at `41ef2b8`, and §12 that day, the same card, at
 > `2ccec53`, the first commit of pull request 136, on their own inputs; §13 on 2026-12-30, the
-> laptop's RTX 4080, against main `de9c4d3`, on its own inputs. Inputs of §1 to §9:
+> laptop's RTX 4080 and an Athena A100, on its own inputs. Inputs of §1 to §9:
 > 14 formulas (§1 to §4) and 33 (§5 on), each with the clauses one CaDiCaL run learned, recorded
 > per epoch; the formula is the CNF, the units learned before the base epoch and the clauses of
 > at most 8 literals learned before it; the clauses to shorten are the next ones of 2 to 60
@@ -376,33 +376,36 @@ solver, an Athena A100, the engine held to 8 GB. Milliseconds, the median of six
 
 ## 13. Clauses that fit the window, and rows kept under a limit (2026-12-30)
 
-Two changes that leave every answer as it was, each against main `de9c4d3` on a laptop's RTX 4080
-(CUDA, WSL2), the old library timed before and after the new one. The clauses are what Glucose 4
-learned on each formula in 30,000 conflicts or 40 s, of 3 to 60 literals; the formulas are 13 of the
-gate's, of 8,300 to 1.1 million clauses. Geometric means of old time over new, with the worst and
-the best formula. Data: `$GPAP_RESULTS/viv_rounds_20261222/short_rows/`.
+Two changes that leave every answer as it was, each against main: on a laptop's RTX 4080 (CUDA,
+WSL2) against `de9c4d3`, and on an Athena A100 (40 GB; `600ed90` against `8d56d22`, two passes). The
+old library is timed before and after the new one. The clauses are what Glucose 4 learned on each
+formula in 30,000 conflicts or 40 s, of 3 to 60 literals; the formulas are 13 of the gate's, of
+8,300 to 1.1 million clauses. Geometric means of old time over new, with the worst and the best
+formula. Data: `$GPAP_RESULTS/viv_rounds_20261222/short_rows/`, the A100's in `a100/`.
 
 **A clause no longer than the window** has no literal outside it, so there is nothing for its tests
 to share. It now skips the base step (§3), and a launch of such clauses alone runs one row a clause,
-not two. One call, the best of 7:
+not two. **Rows kept under a memory limit:** a smaller queued call used to give a bigger one's rows
+back, and the next call took and filled them again. The last two lines time calls of 4,000 and 500
+clauses in turn, with no change of the formula between them, on five formulas of 218,000 to 1.1
+million clauses. One call is the best of 8, calls in turn the median of six.
 
-| clauses in the call | 500 | 4,000 |
+| | laptop | A100 |
 |---|---|---|
-| of 3 to 8 literals | 1.10x (0.96, 1.32) | 1.11x (1.04, 1.22), 10 formulas |
-| of 3 to 60 | 1.02x (0.92, 1.12) | 1.10x (0.90, 1.42) |
+| one call, 500 clauses of 3 to 8 literals | 1.10x (0.96, 1.32) | 1.18x (1.03, 1.38) |
+| 4,000 of them, 10 formulas | 1.11x (1.04, 1.22) | 1.18x (1.03, 1.45) |
+| one call, 500 clauses of 3 to 60 literals | 1.02x (0.92, 1.12) | 1.04x (0.99, 1.12) |
+| 4,000 of them | 1.10x (0.90, 1.42) | 0.99x (0.94, 1.03) |
+| 4,000 and 500 in turn, limit of 4 GB | 4.6x (1.1, 18) | 1.6x (1.03, 2.4) |
+| the same without a limit | 1.07x (0.94, 1.42) | 1.04x (0.99, 1.19) |
 
-The old library against itself moves by up to 30% on one formula, most on calls of a few
-milliseconds, so only the means say anything.
+Calls of a few milliseconds do not repeat well (the old library against itself moves by up to 30% on
+the laptop, once by half on the A100), so only the means say anything. Against the faster of the two
+old runs the A100's short clauses gain 1.07x and 1.14x. The laptop's 1.10x on 4,000 mixed clauses did
+not repeat there: four of the 13 formulas were 1 to 8% slower in both passes. Taking memory is slow
+under WSL2, which is the likely reason the laptop gains more from rows that stay.
 
-**Rows kept under a memory limit.** A smaller queued call used to give a bigger one's rows back,
-and the next call took and filled them again. Calls of 4,000 and 500 clauses in turn, with no change
-of the formula between them, on five formulas of 218,000 to 1.1 million clauses, medians of six: 4.6x
-(1.1, 18) under a limit of 4 GB, and 1.07x (0.94, 1.42) without one, where the rows stayed already.
-The two at 17x and 18x are those whose calls are the shortest: a pair of them took 240 ms, and now
-takes 13 to 14.
-
-**Not measured:** another card (taking memory is slow under WSL2, so expect less than 4.6x
-elsewhere), OpenCL, and calls with a change of the clauses between them, which still frees the rows
-(§12).
+**Not measured:** OpenCL, and calls with a change of the clauses between them, which still frees the
+rows (§12).
 
 Not measured: issue 109.
